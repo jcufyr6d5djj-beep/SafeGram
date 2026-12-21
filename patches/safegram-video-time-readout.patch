@@ -1,0 +1,196 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java b/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java
+index 0e96906..1fa0496 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java
+@@ -3875,22 +3875,19 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+         private int parentWidth;
+         private int parentHeight;
+ 
+-        private int lastTimeWidth;
+-        private FloatValueHolder timeValue = new FloatValueHolder(0);
+-        private SpringAnimation timeSpring = new SpringAnimation(timeValue)
++        private final TextPaint timeMeasurePaint = new TextPaint();
++        private final FloatValueHolder timeValue = new FloatValueHolder(0);
++        private final SpringAnimation timeSpring = new SpringAnimation(timeValue)
+                 .setSpring(new SpringForce(0)
+                         .setStiffness(750f)
+                         .setDampingRatio(SpringForce.DAMPING_RATIO_NO_BOUNCY))
+-                .addUpdateListener((animation, value, velocity) -> {
+-                    int extraWidth;
+-                    if (parentWidth > parentHeight) {
+-                        extraWidth = dp(48);
+-                    } else {
+-                        extraWidth = 0;
+-                    }
++                .addUpdateListener((animation, value, velocity) -> reserveTimeWidth(value));
+ 
+-                    videoPlayerSeekbar.setSize((int) (getMeasuredWidth() - dp(2 + 14) - value - extraWidth), getMeasuredHeight());
+-                });
++        private void reserveTimeWidth(float value) {
++            final int width = Math.max(0, getMeasuredWidth() - dp(2 + 14)
++                    - (parentWidth > parentHeight ? dp(48) : 0) - (int) Math.ceil(value));
++            videoPlayerSeekbar.setSize(width, getMeasuredHeight());
++        }
+ 
+         public VideoPlayerControlFrameLayout(@NonNull Context context) {
+             super(context);
+@@ -3914,8 +3911,8 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+         protected void onDetachedFromWindow() {
+             super.onDetachedFromWindow();
+ 
++            timeSpring.cancel();
+             timeValue.setValue(0);
+-            lastTimeWidth = 0;
+         }
+ 
+         @Override
+@@ -3928,53 +3925,70 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+ 
+         @Override
+         protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+-            int extraWidth;
+-            ignoreLayout = true;
+-            LayoutParams layoutParams = (LayoutParams) videoPlayerTime.getLayoutParams();
+-            if (parentWidth > parentHeight) {
+-                if (exitFullscreenButton.getVisibility() != VISIBLE) {
+-                    exitFullscreenButton.setVisibility(VISIBLE);
+-                }
+-                extraWidth = dp(48);
+-                layoutParams.rightMargin = dp(47);
+-            } else {
+-                if (exitFullscreenButton.getVisibility() != INVISIBLE) {
+-                    exitFullscreenButton.setVisibility(INVISIBLE);
+-                }
+-                extraWidth = 0;
+-                layoutParams.rightMargin = dp(12);
+-            }
+-            ignoreLayout = false;
+-            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
++            final boolean landscape = parentWidth > parentHeight;
++            final int extraWidth = landscape ? dp(48) : 0;
++            final int width = MeasureSpec.getSize(widthMeasureSpec);
++            final int height = MeasureSpec.getSize(heightMeasureSpec);
++
+             long duration;
+             if (videoPlayer != null) {
+                 duration = videoPlayer.getDuration();
+-                if (duration == C.TIME_UNSET) {
+-                    duration = 0;
+-                }
+             } else if (photoViewerWebView != null && photoViewerWebView.isControllable()) {
+                 duration = photoViewerWebView.getVideoDuration();
+             } else {
+                 duration = 0;
+             }
+-            duration /= 1000;
+-            String durationStr;
+-            if (duration / 60 > 60) {
+-                durationStr = String.format(Locale.ROOT, "%02d:%02d:%02d", (duration / 60) / 60, (duration / 60) % 60, duration % 60);
+-            } else {
+-                durationStr = String.format(Locale.ROOT, "%02d:%02d", duration / 60, duration % 60);
++
++            // Let the number scale with the system font, without taking the scrubber's touch space.
++            final int timeBudget = timeReadoutBudget(width, dp(2 + 14) + extraWidth, dp(96));
++            final int preferred = Math.max(1, Math.round(TypedValue.applyDimension(
++                    TypedValue.COMPLEX_UNIT_SP, 14, getResources().getDisplayMetrics())));
++            final CharSequence displayed = videoPlayerTime.getText();
++            final boolean longReadout = hasHourReadout(duration, displayed);
++            timeMeasurePaint.set(videoPlayerTime.getPaint());
++            timeMeasurePaint.setTextSize(preferred);
++            final Paint.FontMetricsInt metrics = timeMeasurePaint.getFontMetricsInt();
++            final int fontSize = fitTimeReadout(preferred, timeTextWidth(displayed, longReadout),
++                    metrics.descent - metrics.ascent, timeBudget - dp(2), height - dp(4));
++            timeMeasurePaint.setTextSize(fontSize);
++            final int readoutWidth = Math.min(timeBudget, (int) Math.ceil(timeTextWidth(displayed, longReadout)) + dp(2));
++
++            ignoreLayout = true;
++            final LayoutParams layoutParams = (LayoutParams) videoPlayerTime.getLayoutParams();
++            layoutParams.rightMargin = landscape ? dp(48) : dp(12);
++            layoutParams.width = readoutWidth;
++            videoPlayerTime.setTextSizePx(fontSize);
++            final int fullscreenVisibility = landscape ? VISIBLE : INVISIBLE;
++            if (exitFullscreenButton.getVisibility() != fullscreenVisibility) {
++                exitFullscreenButton.setVisibility(fullscreenVisibility);
+             }
++            ignoreLayout = false;
++            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+ 
+-            int size = (int) Math.ceil(videoPlayerTime.getPaint().measureText(String.format(Locale.ROOT, "%1$s / %1$s", durationStr)));
+             timeSpring.cancel();
+-            if (lastTimeWidth != 0 && timeValue.getValue() != size) {
+-                timeSpring.getSpring().setFinalPosition(size);
++            final float previous = Math.min(timeBudget, timeValue.getValue());
++            final boolean animate = Build.VERSION.SDK_INT < Build.VERSION_CODES.O || ValueAnimator.areAnimatorsEnabled();
++            // Growing text takes its room immediately; only animate giving excess room back.
++            if (animate && previous > readoutWidth) {
++                timeValue.setValue(previous);
++                reserveTimeWidth(previous);
++                timeSpring.getSpring().setFinalPosition(readoutWidth);
+                 timeSpring.start();
+             } else {
+-                videoPlayerSeekbar.setSize(getMeasuredWidth() - dp(2 + 14) - size - extraWidth, getMeasuredHeight());
+-                timeValue.setValue(size);
++                timeValue.setValue(readoutWidth);
++                reserveTimeWidth(readoutWidth);
++            }
++        }
++
++        private float timeTextWidth(CharSequence displayed, boolean longReadout) {
++            float digitWidth = 0;
++            for (int digit = 0; digit <= 9; ++digit) {
++                digitWidth = Math.max(digitWidth, timeMeasurePaint.measureText(CONTROL_TIME_DIGITS, digit, 1));
+             }
+-            lastTimeWidth = size;
++            final float templateWidth = digitWidth * (longReadout ? 12 : 8)
++                    + timeMeasurePaint.measureText(":") * (longReadout ? 4 : 2)
++                    + timeMeasurePaint.measureText(" / ");
++            return Math.max(templateWidth, timeMeasurePaint.measureText(displayed, 0, displayed.length()));
+         }
+ 
+         @Override
+@@ -4048,6 +4062,32 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+         }
+     }
+ 
++    private static final char[] CONTROL_TIME_DIGITS = "0123456789".toCharArray();
++
++    private static boolean hasHourReadout(long durationMs, CharSequence displayed) {
++        if (durationMs >= 3_600_000L) {
++            return true;
++        }
++        int colons = 0;
++        for (int i = 0; i < displayed.length(); ++i) {
++            if (displayed.charAt(i) == ':' && ++colons == 3) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    private static int timeReadoutBudget(int width, int insets, int preferredSeekWidth) {
++        return Math.max(0, width - insets - preferredSeekWidth);
++    }
++
++    private static int fitTimeReadout(int preferred, float labelWidth, int labelHeight, int width, int height) {
++        final float scale = Math.min(1f, Math.min(
++                Math.max(0, width) / Math.max(1f, labelWidth),
++                (float) Math.max(0, height) / Math.max(1, labelHeight)));
++        return Math.max(1, (int) (preferred * scale));
++    }
++
+     public static class CaptionTextViewSwitcher extends TextViewSwitcher {
+ 
+         private boolean inScrollView = false;
+@@ -10385,10 +10425,10 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+ 
+         videoPlayerTime = new SimpleTextView(containerView.getContext());
+         videoPlayerTime.setTextColor(0xffffffff);
+-        videoPlayerTime.setGravity(Gravity.RIGHT | Gravity.TOP);
++        videoPlayerTime.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+         videoPlayerTime.setTextSize(14);
+         videoPlayerTime.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+-        videoPlayerControlFrameLayout.addView(videoPlayerTime, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.RIGHT | Gravity.TOP, 0, 15, 12, 0));
++        videoPlayerControlFrameLayout.addView(videoPlayerTime, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.RIGHT | Gravity.CENTER_VERTICAL, 0, 0, 12, 0));
+ 
+         exitFullscreenButton = new ImageView(containerView.getContext());
+         exitFullscreenButton.setImageResource(R.drawable.msg_minvideo);

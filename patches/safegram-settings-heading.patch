@@ -1,0 +1,103 @@
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/MainPreferencesActivity.kt b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/MainPreferencesActivity.kt
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/MainPreferencesActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/MainPreferencesActivity.kt
+@@ -25,6 +25,7 @@
+ import android.content.Context
+ import android.graphics.Color
+ import android.graphics.drawable.GradientDrawable
++import android.text.Layout
+ import android.util.TypedValue
+ import android.view.Gravity
+ import android.view.HapticFeedbackConstants
+@@ -34,6 +35,7 @@
+ import androidx.core.graphics.ColorUtils
+ import androidx.core.view.ViewCompat
+ import com.exteragram.messenger.getSectionRadiusDp
++import com.exteragram.messenger.sectionsSeparatedHeaders
+ import com.exteragram.messenger.plugins.ui.PluginsActivity
+ import com.exteragram.messenger.preferences.appearance.AccessibilityPreferencesActivity
+ import com.exteragram.messenger.preferences.appearance.AppearancePreferencesActivity
+@@ -44,6 +46,7 @@
+ import com.exteragram.messenger.utils.system.VibratorUtils
+ import org.telegram.messenger.AndroidUtilities
+ import org.telegram.messenger.BuildVars
++import org.telegram.messenger.LocaleController
+ import org.telegram.messenger.LocaleController.formatPluralString
+ import org.telegram.messenger.LocaleController.getString
+ import org.telegram.messenger.NotificationCenter
+@@ -61,7 +64,6 @@
+ import org.telegram.ui.LaunchActivity
+ import org.telegram.ui.community.CommunitySheet
+ import java.util.ArrayList
+-import java.util.Locale
+ 
+ class MainPreferencesActivity : BasePreferencesActivity(), NotificationCenter.NotificationCenterDelegate {
+ 
+@@ -174,15 +176,59 @@
+             topMargin = dp(top)
+         }
+ 
++    private val sectionHeadingColors = object : Theme.ResourcesProvider {
++        override fun getColor(key: Int): Int {
++            val backdrop = ColorUtils.setAlphaComponent(getThemedColor(Theme.key_windowBackgroundGray), 255)
++            // UniversalRecyclerView excludes separated header rows from the section card.
++            val surface = if (sectionsSeparatedHeaders) backdrop else
++                ColorUtils.compositeColors(getThemedColor(Theme.key_windowBackgroundWhite), backdrop)
++            return readableSectionHeading(surface, getThemedColor(key), getThemedColor(Theme.key_windowBackgroundWhiteBlackText))
++        }
++
++        override fun isCompactMode() = false
++    }
++
+     private fun sectionTitle(title: String): UItem =
+-        UItem.asHeader(title.uppercase(Locale.getDefault())).onBind { view ->
+-            (view as? HeaderCell)?.getTextView()?.let { label ->
+-                label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+-                label.letterSpacing = 0.075f
+-                ThemeBind.textColor(label, Theme.key_windowBackgroundWhiteGrayText)
+-                ViewCompat.setAccessibilityHeading(label, true)
+-            }
+-        }
++        UItem.asHeader(title).onBind { view ->
++            val header = view as? HeaderCell ?: return@onBind
++            val label = header.textView ?: return@onBind
++            label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
++            label.letterSpacing = 0.075f
++            label.setSingleLine(false)
++            label.setHorizontallyScrolling(false)
++            label.maxLines = Int.MAX_VALUE
++            label.breakStrategy = Layout.BREAK_STRATEGY_HIGH_QUALITY
++            label.hyphenationFrequency = Layout.HYPHENATION_FREQUENCY_NORMAL
++            label.ellipsize = null
++            LocaleController.getInstance().currentLocale?.let { label.textLocale = it }
++            label.isAllCaps = true // the actual localized label remains in sentence case
++            if (label.layoutParams.height != LayoutHelper.WRAP_CONTENT) {
++                label.layoutParams = label.layoutParams.apply { height = LayoutHelper.WRAP_CONTENT }
++            }
++            ThemeBind.textColor(label, Theme.key_windowBackgroundWhiteGrayText, sectionHeadingColors)
++            // Keep a single heading node with real text, rather than the empty parent as well.
++            ViewCompat.setAccessibilityHeading(header, false)
++            header.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
++            label.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
++            ViewCompat.setAccessibilityHeading(label, true)
++        }
++
++    private fun readableSectionHeading(surface: Int, subtleColor: Int, primaryColor: Int): Int {
++        val subtle = ColorUtils.compositeColors(subtleColor, surface)
++        if (ColorUtils.calculateContrast(subtle, surface) >= 4.5) return subtle
++
++        val primary = ColorUtils.compositeColors(primaryColor, surface)
++        val fallback = when {
++            ColorUtils.calculateContrast(primary, surface) >= 4.5 -> primary
++            ColorUtils.calculateContrast(Color.BLACK, surface) >= ColorUtils.calculateContrast(Color.WHITE, surface) -> Color.BLACK
++            else -> Color.WHITE
++        }
++        for (step in 1..16) {
++            val candidate = ColorUtils.blendARGB(subtle, fallback, step / 16f)
++            if (ColorUtils.calculateContrast(candidate, surface) >= 4.5) return candidate
++        }
++        return fallback
++    }
+ 
+     private fun navigationRow(
+         density: Density, item: PreferenceItem, title: String, icon: Int, top: Int, bottom: Int, alias: String,

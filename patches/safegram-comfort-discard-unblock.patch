@@ -1,0 +1,35 @@
+--- a/TMessagesProj/src/main/java/io/safegram/appearance/ComfortSetupActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/ComfortSetupActivity.kt
+@@ -66,7 +66,7 @@
+             .setItems(presets.map { safeString(presetTitle(it)) }.toTypedArray()) { _, choice ->
+                 presets.getOrNull(choice)?.let {
+                     session.selectPreset(it)
+-                    notice = null
++                    if (!reloadRequired) notice = null
+                     panel?.render()
+                 }
+             }.create())
+@@ -101,7 +101,6 @@
+     private fun commit(session: ComfortSetup, plan: Plan) {
+         when (ComfortSetupHost.execute(session, plan, null)) {
+             Result.APPLIED, Result.UNDONE -> {
+-                reloadRequired = false
+                 resetDraft(session)
+                 notice = safeString(if (plan.undo) R.string.sg_comfort_setup_undone else R.string.sg_comfort_setup_applied)
+                 // The model is already committed and has its undo token before view recreation.
+@@ -133,7 +132,6 @@
+ 
+     private fun reload(session: ComfortSetup) {
+         resetDraft(session)
+-        reloadRequired = false
+         notice = safeString(R.string.sg_comfort_setup_reloaded)
+         panel?.render(focusNotice = true)
+     }
+@@ -143,6 +141,7 @@
+         session.reviewCurrent(live)
+         session.selectCustom(live)
+         session.setAllSelected(false)
++        reloadRequired = false
+     }
+ 
+     private inner class SetupPanel(context: Context, private val session: ComfortSetup) :

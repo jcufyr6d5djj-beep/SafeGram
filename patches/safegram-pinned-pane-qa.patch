@@ -1,0 +1,139 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+@@ -11887,6 +11887,11 @@
+         scrimAnimatorSet.start();
+     }
+ 
++    private static final int PINNED_ACTION_HEIGHT_DP = 28;
++    private static final int PINNED_ACTION_END_DP = 14;
++    private static final int PINNED_ACTION_GAP_DP = 8;
++    private static final int PINNED_PREVIEW_END_DP = 48;
++
+     private class PinnedMessageButton extends TextView implements Theme.Colorable {
+         public PinnedMessageButton(Context context) {
+             super(context);
+@@ -11904,13 +11909,15 @@
+         }
+ 
+         @Override
+-        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+-            super.onMeasure(
+-                    View.MeasureSpec.makeMeasureSpec(Math.min(View.MeasureSpec.getSize(widthMeasureSpec), (int) (AndroidUtilities.displaySize.x * 0.45f)), View.MeasureSpec.AT_MOST),
+-                    heightMeasureSpec
+-            );
+-        }
+-    
++        public void setVisibility(int visibility) {
++            final boolean wasVisible = getVisibility() == View.VISIBLE;
++            super.setVisibility(visibility);
++            if (wasVisible != (visibility == View.VISIBLE)) {
++                // Remap the shared preview gutter when the outgoing action finishes fading.
++                requestLayout();
++            }
++        }
++
+         private Drawable appliedBackground;
+         private int appliedColor;
+         private boolean appliedDark;
+@@ -12443,6 +12450,41 @@
+         contentView.addView(topUndoView, 17, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP | Gravity.LEFT, 8, 8, 8, 0));
+     }
+ 
++    private static int pinnedActionMaxWidth(int headerWidth, int previewStart) {
++        final int usable = Math.max(0, headerWidth - previewStart - dp(PINNED_ACTION_END_DP + PINNED_ACTION_GAP_DP));
++        // In a split pane, divide limited space instead of pushing the preview offscreen.
++        final int protectedAction = Math.min(dp(48), usable / 2);
++        return Math.min((int) (headerWidth * 0.45f), Math.max(protectedAction, usable - dp(72)));
++    }
++
++    private void measurePinnedHeaderActions(int headerWidth) {
++        int previewStart = 0;
++        for (int i = 0; i < pinnedMessageButton.length; i++) {
++            previewStart = Math.max(previewStart, ((ViewGroup.MarginLayoutParams) pinnedNameTextView[i].getLayoutParams()).leftMargin);
++        }
++        final int cap = pinnedActionMaxWidth(headerWidth, previewStart);
++        final int widthSpec = View.MeasureSpec.makeMeasureSpec(cap, View.MeasureSpec.AT_MOST);
++        final int heightSpec = View.MeasureSpec.makeMeasureSpec(dp(PINNED_ACTION_HEIGHT_DP), View.MeasureSpec.EXACTLY);
++        int widestAction = 0;
++        for (PinnedMessageButton button : pinnedMessageButton) {
++            if (button.getVisibility() == View.VISIBLE) {
++                button.measure(widthSpec, heightSpec);
++                final int measured = button.getMeasuredWidth();
++                // FrameLayout remeasures the button at this exact width in the same pass.
++                button.getLayoutParams().width = measured;
++                widestAction = Math.max(widestAction, measured);
++            }
++        }
++        final int previewEnd = widestAction > 0
++                ? widestAction + dp(PINNED_ACTION_END_DP + PINNED_ACTION_GAP_DP)
++                : dp(PINNED_PREVIEW_END_DP);
++        for (int i = 0; i < pinnedMessageButton.length; i++) {
++            ((ViewGroup.MarginLayoutParams) pinnedNameTextView[i].getLayoutParams()).rightMargin = previewEnd;
++            ((ViewGroup.MarginLayoutParams) pinnedMessageTextView[i].getLayoutParams()).rightMargin = previewEnd;
++        }
++        ((ViewGroup.MarginLayoutParams) pinnedCounterTextView.getLayoutParams()).rightMargin = previewEnd;
++    }
++
+     private void createPinnedMessageView() {
+         if (currentEncryptedChat != null || pinnedMessageView != null || getContext() == null) {
+             return;
+@@ -12481,6 +12523,7 @@
+ 
+             @Override
+             protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
++                measurePinnedHeaderActions(View.MeasureSpec.getSize(widthMeasureSpec));
+                 super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+                 if (setPinnedTextTranslationX) {
+                     for (int a = 0; a < pinnedNextAnimation.length; a++) {
+@@ -12555,14 +12598,14 @@
+         pinnedCounterTextView.setTextSize(14);
+         pinnedCounterTextView.setTextColor(getThemedColor(Theme.key_chat_topPanelTitle));
+         pinnedCounterTextView.setTypeface(AndroidUtilities.bold());
+-        pinnedMessageView.addView(pinnedCounterTextView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 18, Gravity.TOP | Gravity.LEFT, 23, 7, 48 + possibleLeftMarginDp, 0));
++        pinnedMessageView.addView(pinnedCounterTextView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 18, Gravity.TOP | Gravity.LEFT, 23, 7, PINNED_PREVIEW_END_DP + possibleLeftMarginDp, 0));
+ 
+         for (int a = 0; a < 2; a++) {
+             pinnedNameTextView[a] = new TrackingWidthSimpleTextView(getContext());
+             pinnedNameTextView[a].setTextSize(14);
+             ThemeBind.textColor(pinnedNameTextView[a], Theme.key_chat_topPanelTitle, getResourceProvider());
+             pinnedNameTextView[a].setTypeface(AndroidUtilities.bold());
+-            pinnedMessageView.addView(pinnedNameTextView[a], LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 18, Gravity.TOP | Gravity.LEFT, 23, 7.3f, 48 + possibleLeftMarginDp, 0));
++            pinnedMessageView.addView(pinnedNameTextView[a], LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 18, Gravity.TOP | Gravity.LEFT, 23, 7.3f, PINNED_PREVIEW_END_DP + possibleLeftMarginDp, 0));
+ 
+             pinnedMessageTextView[a] = new SimpleTextView(getContext()) {
+                 @Override
+@@ -12579,10 +12622,10 @@
+             };
+             pinnedMessageTextView[a].setTextSize(14);
+             ThemeBind.textColor(pinnedMessageTextView[a], Theme.key_chat_topPanelMessage, getResourceProvider());
+-            pinnedMessageView.addView(pinnedMessageTextView[a], LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 18, Gravity.TOP | Gravity.LEFT, 23, 25.3f, 48 + possibleLeftMarginDp, 0));
++            pinnedMessageView.addView(pinnedMessageTextView[a], LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 18, Gravity.TOP | Gravity.LEFT, 23, 25.3f, PINNED_PREVIEW_END_DP + possibleLeftMarginDp, 0));
+ 
+             pinnedMessageButton[a] = new PinnedMessageButton(getContext());
+-            pinnedMessageView.addView(pinnedMessageButton[a], LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, 28, Gravity.TOP | Gravity.RIGHT, 0, 10, 14, 0));
++            pinnedMessageView.addView(pinnedMessageButton[a], LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, PINNED_ACTION_HEIGHT_DP, Gravity.TOP | Gravity.RIGHT, 0, 10, PINNED_ACTION_END_DP, 0));
+ 
+             pinnedMessageImageView[a] = new BackupImageView(getContext()) {
+                 private SpoilerEffect spoilerEffect = new SpoilerEffect();
+@@ -31140,20 +31183,6 @@
+                     buttonTextView.setText(null);
+                     buttonTextView.setOnClickListener(null);
+                 }
+-                buttonTextView.measure(View.MeasureSpec.makeMeasureSpec(999999, View.MeasureSpec.AT_MOST), View.MeasureSpec.makeMeasureSpec(dp(28), View.MeasureSpec.EXACTLY));
+-                if (messageTextView.getLayoutParams() instanceof ViewGroup.MarginLayoutParams) {
+-                    ((ViewGroup.MarginLayoutParams) messageTextView.getLayoutParams()).rightMargin = (
+-                            (botButton == null && TextUtils.isEmpty(callLink) ? dp(48) : buttonTextView.getMeasuredWidth() + dp(14 + 8)) +
+-                         0 /*(isSideMenued() ? dp(SIDE_MENU_WIDTH) : 0)*/
+-                    );
+-                }
+-                if (nameTextView.getLayoutParams() instanceof ViewGroup.MarginLayoutParams) {
+-                    ((ViewGroup.MarginLayoutParams) nameTextView.getLayoutParams()).rightMargin = (
+-                            (botButton == null && TextUtils.isEmpty(callLink) ? dp(48) : buttonTextView.getMeasuredWidth() + dp(14 + 8)) +
+-                        0 /*(isSideMenued() ? dp(SIDE_MENU_WIDTH) : 0) */
+-                    );
+-                }
+-
+                 FrameLayout.LayoutParams layoutParams1 = (FrameLayout.LayoutParams) pinnedNameTextView[0].getLayoutParams();
+                 FrameLayout.LayoutParams layoutParams2 = (FrameLayout.LayoutParams) pinnedNameTextView[1].getLayoutParams();
+                 FrameLayout.LayoutParams layoutParams3 = (FrameLayout.LayoutParams) pinnedCounterTextView.getLayoutParams();
