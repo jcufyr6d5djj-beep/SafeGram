@@ -1,0 +1,175 @@
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookPolicy.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookPolicy.java
+@@ -68,6 +68,10 @@
+         return value > TAG && value <= TAG + ALL;
+     }
+ 
++    public static int approvedMask(int configured, int requested) {
++        return configured & requested & ALL;
++    }
++
+     public static int fromReview(int value) {
+         return isReview(value) ? value - TAG : 0;
+     }
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java
+@@ -25,18 +25,24 @@
+     }
+ 
+     public static int enabled(Context context) {
+-        return prefs(context).getInt("enabled", 0) & configured(context);
++        return SafeHookPolicy.approvedMask(configured(context), prefs(context).getInt("enabled", 0));
+     }
+ 
+     public static void install(Context context, int review) {
+         int mask = SafeHookPolicy.fromReview(review);
+-        if (mask != 0) prefs(context).edit().putInt("configured", mask).putInt("enabled", mask).apply();
++        if (mask != 0) prefs(context).edit().putInt("configured", mask).putInt("enabled", 0).apply();
+     }
+ 
+     public static void setEnabled(Context context, SafeHookPolicy.Event event, boolean value) {
+         if ((configured(context) & event.bit) == 0) return;
+         int mask = enabled(context);
+         prefs(context).edit().putInt("enabled", value ? mask | event.bit : mask & ~event.bit).apply();
++    }
++
++    public static void setAllEnabled(Context context, boolean value) {
++        final int mask = configured(context);
++        if (mask != 0) prefs(context).edit().putInt("enabled",
++                SafeHookPolicy.approvedMask(mask, value ? SafeHookPolicy.ALL : 0)).apply();
+     }
+ 
+     public static void remove(Context context) {
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -55,7 +55,7 @@
+ 
+ /** Also handles the inherited plugin menu routes; none open the old installer. */
+ class PluginsActivity : BasePreferencesActivity() {
+-    enum class PreferenceItem { STYLE, INVENTORY, IMPORT, REMOVE_HOOKS; val id: Int get() = ordinal + 1 }
++    enum class PreferenceItem { STYLE, INVENTORY, IMPORT, REMOVE_HOOKS, GRANT_HOOKS, REVOKE_HOOKS; val id: Int get() = ordinal + 1 }
+ 
+     override fun getTitle(): String = safeString(R.string.SafeGramPluginProtection)
+ 
+@@ -88,6 +88,14 @@
+                             (enabled and event.bit) != 0, searchable = false))
+                     }
+                 }
++                if (enabled != configured) {
++                    items.add(uButton(PreferenceItem.GRANT_HOOKS, safeString(R.string.SafeGramHooksGrantAll),
++                        R.drawable.outline_shield_check, searchable = false))
++                }
++                if (enabled != 0) {
++                    items.add(uButton(PreferenceItem.REVOKE_HOOKS, safeString(R.string.SafeGramHooksRevokeAll),
++                        R.drawable.outline_shield_check, searchable = false))
++                }
+                 items.add(uButton(PreferenceItem.REMOVE_HOOKS, safeString(R.string.SafeGramHooksRemove),
+                     R.drawable.msg_delete, searchable = false))
+             }
+@@ -99,6 +107,24 @@
+         val event = SafeHookPolicy.Event.values().getOrNull(item.id - HOOK_ITEM_START)
+         if (event != null) {
+             SafeHookUi.setEnabled(activity, event, (SafeHookUi.enabled(activity) and event.bit) == 0)
++            listView.adapter?.update(false)
++            return
++        }
++        if (item.id == PreferenceItem.GRANT_HOOKS.id) {
++            showDialog(AlertDialog.Builder(activity)
++                .setTitle(safeString(R.string.SafeGramHooksGrantAll))
++                .setMessage(safeString(R.string.SafeGramHooksGrantBody))
++                .setNegativeButton(getString(R.string.Cancel), null)
++                .setPositiveButton(safeString(R.string.SafeGramHooksGrantAll)) { _, _ ->
++                    if (parentActivity === activity && !activity.isFinishing) {
++                        SafeHookUi.setAllEnabled(activity, true)
++                        listView.adapter?.update(false)
++                    }
++                }.create())
++            return
++        }
++        if (item.id == PreferenceItem.REVOKE_HOOKS.id) {
++            SafeHookUi.setAllEnabled(activity, false)
+             listView.adapter?.update(false)
+             return
+         }
+@@ -302,7 +328,7 @@
+                     .setTitle(safeString(R.string.SafeGramHooksTitle))
+                     .setMessage(safeString(R.string.SafeGramHooksConfirm) + "\n\n" + names)
+                     .setNegativeButton(getString(R.string.Cancel), null)
+-                    .setPositiveButton(safeString(R.string.SafeGramApply)) { _, _ ->
++                    .setPositiveButton(safeString(R.string.SafeGramHooksImportOff)) { _, _ ->
+                         if (fragment.parentActivity === activity && !activity.isFinishing) {
+                             SafeHookUi.install(activity, review)
+                             if (fragment is PluginsActivity) fragment.listView.adapter?.update(false)
+--- a/TMessagesProj/src/main/res/values/safegram.xml
++++ b/TMessagesProj/src/main/res/values/safegram.xml
+@@ -75,9 +75,9 @@
+     <string name="SafeGramV3ReplyEmojiOff">Hide decorative emoji in replies</string>
+     <string name="SafeGramV3ReplyBackgroundOn">Show reply background</string>
+     <string name="SafeGramV3ReplyBackgroundOff">Use a plain reply background</string>
+-    <string name="SafeGramHooksTitle">Screen event hints</string>
++    <string name="SafeGramHooksTitle">Hook permissions</string>
+     <string name="SafeGramHooksRemove">Remove hint preset</string>
+-    <string name="SafeGramHooksConfirm">Enable built-in hints on the selected screens? This replaces the previous hint preset. Nothing runs and the file receives no data.</string>
++    <string name="SafeGramHooksConfirm">Import this preset with all actions off? It replaces the previous preset and revokes its permissions. To enable an allowed action, open Plugins and Protection.</string>
+     <string name="SafeGramHookLabelChats">Chat list</string>
+     <string name="SafeGramHookHintChats">Browse your conversations or search from the top.</string>
+     <string name="SafeGramHookLabelChat">Conversation</string>
+@@ -96,4 +96,8 @@
+     <string name="SafeGramDraftTrimNoChange">No changes offered: text is already trimmed, only whitespace, or too long.</string>
+     <string name="SafeGramPluginRiskTitle">Warning: static checks are not a guarantee</string>
+     <string name="SafeGramPluginRiskBody">The check can miss hidden behavior. SafeGram does not run unsupported executable files or grant them access to your session. A file that asks for a forbidden capability is blocked from activation.</string>
++    <string name="SafeGramHooksGrantAll">Allow all listed actions</string>
++    <string name="SafeGramHooksGrantBody">This applies only to the listed built-in actions. It does not grant access to your account or run external code.</string>
++    <string name="SafeGramHooksRevokeAll">Revoke all</string>
++    <string name="SafeGramHooksImportOff">Import disabled</string>
+ </resources>
+--- a/TMessagesProj/src/main/res/values-ru/safegram.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram.xml
+@@ -75,9 +75,9 @@
+     <string name="SafeGramV3ReplyEmojiOff">Скрывать декоративные эмодзи в ответах</string>
+     <string name="SafeGramV3ReplyBackgroundOn">Показывать фон ответов</string>
+     <string name="SafeGramV3ReplyBackgroundOff">Использовать простой фон ответов</string>
+-    <string name="SafeGramHooksTitle">Подсказки по событиям</string>
++    <string name="SafeGramHooksTitle">Разрешения хуков</string>
+     <string name="SafeGramHooksRemove">Удалить набор подсказок</string>
+-    <string name="SafeGramHooksConfirm">Включить системные подсказки на указанных экранах? Новый набор заменит прошлый. Плагин не получит данные и не запустит код.</string>
++    <string name="SafeGramHooksConfirm">Импортировать набор без разрешений? Он заменит прежний набор и отзовёт его разрешения. Включить допустимое действие можно в разделе «Плагины и защита».</string>
+     <string name="SafeGramHookLabelChats">Список чатов</string>
+     <string name="SafeGramHookHintChats">Открой нужный чат или воспользуйся поиском сверху.</string>
+     <string name="SafeGramHookLabelChat">Переписка</string>
+@@ -96,4 +96,8 @@
+     <string name="SafeGramDraftTrimNoChange">Нет правки: пробелов по краям нет, в поле только пробелы или черновик слишком длинный.</string>
+     <string name="SafeGramPluginRiskTitle">Внимание: проверка не гарантирует безопасность</string>
+     <string name="SafeGramPluginRiskBody">Проверка может не заметить скрытое поведение. SafeGram не запускает неподдерживаемые исполняемые файлы и не выдаёт им доступ к сессии. Запрос запрещённых прав блокирует включение плагина.</string>
++    <string name="SafeGramHooksGrantAll">Разрешить все указанные действия</string>
++    <string name="SafeGramHooksGrantBody">Разрешаются только перечисленные встроенные действия. Это не даёт доступа к аккаунту и не запускает сторонний код.</string>
++    <string name="SafeGramHooksRevokeAll">Отозвать все разрешения</string>
++    <string name="SafeGramHooksImportOff">Импортировать выключенным</string>
+ </resources>
+--- a/Tools/safegram/VisualPolicyTest.java
++++ b/Tools/safegram/VisualPolicyTest.java
+@@ -53,7 +53,10 @@
+         String hooks = "safegram-hooks-v1\nopen_chat=hint\nopen_profile=off\n";
+         int h = review(hooks);
+         check(SafeHookPolicy.isReview(h) && SafePluginReview.isResult(h), "typed hook preset");
+-        check(SafeHookPolicy.fromReview(h) == SafeHookPolicy.Event.CHAT.bit, "only approved event enabled");
++        check(SafeHookPolicy.fromReview(h) == SafeHookPolicy.Event.CHAT.bit, "only declared event accepted");
++        check(SafeHookPolicy.approvedMask(SafeHookPolicy.fromReview(h), 0) == 0, "no default rights");
++        check(SafeHookPolicy.approvedMask(SafeHookPolicy.fromReview(h), Integer.MAX_VALUE)
++                == SafeHookPolicy.Event.CHAT.bit, "grant all cannot add forbidden or undeclared rights");
+         check(!SafeVisualPolicy.isApprovedReview(h), "hook tag distinct from styles");
+         check(!SafeHookPolicy.isReview(review(hooks + "open_chat=off\n")), "duplicate event rejected");
+         check(!SafeHookPolicy.isReview(review(hooks.replace("hint", "send"))), "unapproved action rejected");
+--- a/gradle.properties
++++ b/gradle.properties
+@@ -11,8 +11,8 @@
+ # When configured, Gradle will run in incubating parallel mode.
+ # This option should only be used with decoupled projects. More details, visit
+ # http://www.gradle.org/docs/current/userguide/multi_project_builds.html#sec:decoupled_projects
+-APP_VERSION_CODE=7307
+-APP_VERSION_NAME=0.1.4-safegram
++APP_VERSION_CODE=7308
++APP_VERSION_NAME=0.1.5-safegram
+ APP_PACKAGE=io.github.safegram.messenger
+ 
+ org.gradle.jvmargs=-Xmx8192M -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8 -XX:+UseParallelGC
