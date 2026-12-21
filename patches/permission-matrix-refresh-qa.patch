@@ -1,0 +1,55 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/matrix/SafeGramPermissionMatrixActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/matrix/SafeGramPermissionMatrixActivity.kt
+index 75b51fc..534d495 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/matrix/SafeGramPermissionMatrixActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/matrix/SafeGramPermissionMatrixActivity.kt
+@@ -74,6 +74,15 @@ class SafeGramPermissionMatrixActivity : BasePreferencesActivity() {
+         filter = Status.values().firstOrNull { it.name == args.getString(KEY_FILTER) }
+     }
+ 
++    override fun clearViews() {
++        rows.clear()
++        dismissCurrentDialog()
++        super.clearViews()
++    }
++
++    private fun report(context: Context, pack: Pack, mask: Long): Report =
++        SafePermissionReadiness.inspect(pack, mask, SafeGrantReporting.readiness(context.applicationContext, pack))
++
+     override fun fillItems(items: ArrayList<UItem>, adapter: UniversalAdapter) {
+         rows.clear()
+         val activity = parentActivity ?: return
+@@ -97,9 +106,7 @@ class SafeGramPermissionMatrixActivity : BasePreferencesActivity() {
+         val selected = if (recipeState == RecipeState.VALID) recipePack else group
+         val requestedGroups = selected?.let { listOf(it) } ?: Pack.values().toList()
+         val reports = requestedGroups.associateWith { pack ->
+-            SafePermissionReadiness.inspect(pack,
+-                if (recipeState == RecipeState.VALID) recipeMask else supportedMask(pack),
+-                SafeGrantReporting.readiness(activity.applicationContext, pack))
++            report(activity, pack, if (recipeState == RecipeState.VALID) recipeMask else supportedMask(pack))
+         }
+         items.add(row(FILTER, text(R.string.SafeGramMatrixFilter), statusName(filter)))
+         items.add(UItem.asHeader(text(R.string.SafeGramMatrixSummary)))
+@@ -125,6 +132,9 @@ class SafeGramPermissionMatrixActivity : BasePreferencesActivity() {
+ 
+     override fun onClick(item: UItem, view: View, position: Int, x: Float, y: Float) {
+         val activity = parentActivity ?: return
++        if (fragmentView == null || !isLastFragment() || isFinished || isPaused() ||
++            isFinishing() || isRemovingFromStack || activity.isFinishing || activity.isDestroyed ||
++            visibleDialog?.isShowing == true) return
+         when (item.id) {
+             GROUP -> {
+                 if (recipeState != RecipeState.NONE) return
+@@ -147,6 +157,13 @@ class SafeGramPermissionMatrixActivity : BasePreferencesActivity() {
+         }
+         val (pack, permission) = rows[item.id] ?: return
+         if (item.text != capabilityName(pack, permission) || item.textValue != statusName(permission.status)) return
++        // A list refresh on resume may still be posted while RecyclerView is laying out.
++        // Re-read only this visible capability; a stale tap refreshes the report, never opens old details.
++        val latest = report(activity, pack, permission.capability.bit).rows.singleOrNull()
++        if (latest?.status != permission.status) {
++            listView.adapter?.update(false)
++            return
++        }
+         val description = buildString {
+             append(groupName(pack)).append("\n")
+             append(format(R.string.SafeGramMatrixKey, permission.capability.key)).append("\n\n")

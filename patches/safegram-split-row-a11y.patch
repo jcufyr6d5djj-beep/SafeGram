@@ -1,0 +1,349 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/NotificationsCheckCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/NotificationsCheckCell.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/NotificationsCheckCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/NotificationsCheckCell.java
+@@ -14,9 +14,11 @@
+ import android.graphics.Canvas;
+ import android.graphics.Color;
+ import android.graphics.PorterDuff;
++import android.os.Bundle;
+ import android.text.TextUtils;
+ import android.util.TypedValue;
+ import android.view.Gravity;
++import android.view.KeyEvent;
+ import android.view.View;
+ import android.view.accessibility.AccessibilityNodeInfo;
+ import android.widget.FrameLayout;
+@@ -30,6 +32,9 @@
+ 
+ import org.telegram.messenger.AndroidUtilities;
+ import org.telegram.messenger.LocaleController;
++import org.telegram.messenger.R;
++
++import io.safegram.SafeGramStrings;
+ import org.telegram.ui.ActionBar.Theme;
+ import org.telegram.ui.ActionBar.ThemeBind;
+ import org.telegram.ui.Components.AnimatedTextView;
+@@ -49,6 +54,13 @@
+     private boolean drawLine = true;
+     private boolean isMultiline;
+     private boolean readableLabels;
++    private NonTouchAction nonTouchAction;
++    private int nonTouchBinding;
++    private int keyBinding;
++
++    public interface NonTouchAction {
++        boolean run(boolean toggle);
++    }
+     private int currentHeight;
+     private boolean animationsEnabled;
+     private Theme.ResourcesProvider resourcesProvider;
+@@ -201,6 +213,56 @@
+         multilineValueTextView.setTextColor(ink);
+     }
+ 
++    /** The host validates the live row, then dispatches its existing detail or toggle action. */
++    public void setNonTouchAction(NonTouchAction action) {
++        nonTouchAction = action;
++        setFocusable(action != null);
++        setImportantForAccessibility(action != null ? IMPORTANT_FOR_ACCESSIBILITY_YES : IMPORTANT_FOR_ACCESSIBILITY_AUTO);
++        checkBox.setImportantForAccessibility(action != null ? IMPORTANT_FOR_ACCESSIBILITY_NO : IMPORTANT_FOR_ACCESSIBILITY_AUTO);
++    }
++
++    private boolean canDispatchNonTouchAction() {
++        return readableLabels && nonTouchAction != null && isEnabled() && isAttachedToWindow() && isShown();
++    }
++
++    @Override
++    public boolean onKeyDown(int keyCode, KeyEvent event) {
++        final SplitSettingsAction action = SplitSettingsAction.fromKey(keyCode);
++        if (!canDispatchNonTouchAction() || !event.hasNoModifiers() || action == null) {
++            return super.onKeyDown(keyCode, event);
++        }
++        if (event.getRepeatCount() == 0) {
++            keyBinding = nonTouchBinding;
++            event.startTracking();
++        }
++        return true;
++    }
++
++    @Override
++    public boolean onKeyUp(int keyCode, KeyEvent event) {
++        final SplitSettingsAction action = SplitSettingsAction.fromKey(keyCode);
++        if (canDispatchNonTouchAction() && action != null && event.hasNoModifiers() && event.isTracking()) {
++            if (!event.isCanceled() && nonTouchBinding == keyBinding) {
++                nonTouchAction.run(action == SplitSettingsAction.TOGGLE);
++            }
++            return true;
++        }
++        return super.onKeyUp(keyCode, event);
++    }
++
++    @Override
++    public boolean performAccessibilityAction(int action, Bundle arguments) {
++        if (canDispatchNonTouchAction()) {
++            if (action == AccessibilityNodeInfo.ACTION_CLICK) {
++                return nonTouchAction.run(true);
++            }
++            if (action == R.id.safegram_accessibility_open_setting_details) {
++                return nonTouchAction.run(false);
++            }
++        }
++        return super.performAccessibilityAction(action, arguments);
++    }
++
+     public Switch getCheckBox() {
+         return checkBox;
+     }
+@@ -235,6 +297,7 @@
+     }
+ 
+     public void setTextAndValueAndIconAndCheck(CharSequence text, CharSequence value, int iconResId, boolean checked, int iconType, boolean multiline, boolean divider, boolean animated) {
++        ++nonTouchBinding;
+         textView.setText(text);
+         if (imageView != null) {
+             imageView.setImageResource(iconResId);
+@@ -335,6 +398,15 @@
+         info.setContentDescription(sb);
+         info.setCheckable(true);
+         info.setChecked(checkBox.isChecked());
++        if (canDispatchNonTouchAction()) {
++            // This labels the native accessibility action; it does not change touch clickability.
++            info.setClickable(true);
++            info.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK);
++            info.addAction(new AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK,
++                    SafeGramStrings.text(R.string.SafeGramAccSwitchSetting)));
++            info.addAction(new AccessibilityNodeInfo.AccessibilityAction(R.id.safegram_accessibility_open_setting_details,
++                    SafeGramStrings.text(R.string.SafeGramAccOpenSettingDetails)));
++        }
+     }
+ 
+     public TextView getMultilineValue() {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/DataSettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/DataSettingsActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/DataSettingsActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/DataSettingsActivity.java
+@@ -27,6 +27,7 @@
+ import androidx.recyclerview.widget.RecyclerView;
+ 
+ import org.telegram.messenger.AndroidUtilities;
++import org.telegram.messenger.Utilities;
+ import org.telegram.messenger.BuildVars;
+ import org.telegram.messenger.DownloadController;
+ import org.telegram.messenger.ImageLoader;
+@@ -68,6 +69,7 @@
+ 
+     private ListAdapter listAdapter;
+     private RecyclerListView listView;
++    private Utilities.Callback3<View, Integer, Boolean> dispatchSettingsRow;
+     @SuppressWarnings("FieldCanBeLocal")
+     private LinearLayoutManager layoutManager;
+ 
+@@ -304,7 +306,7 @@
+         frameLayout.addView(listView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.TOP | Gravity.LEFT));
+         listView.setAdapter(listAdapter);
+         listView.setSectionsDrawBackground(true);
+-        listView.setOnItemClickListener((view, position, x, y) -> {
++        dispatchSettingsRow = (view, position, toggle) -> {
+             if (position == saveToGalleryGroupsRow || position == saveToGalleryChannelsRow || position == saveToGalleryPeerRow) {
+                 int flag;
+                 if (position == saveToGalleryGroupsRow) {
+@@ -314,7 +316,7 @@
+                 } else {
+                     flag = SharedConfig.SAVE_TO_GALLERY_FLAG_PEER;
+                 }
+-                if (LocaleController.isRTL && x <= AndroidUtilities.dp(76) || !LocaleController.isRTL && x >= view.getMeasuredWidth() - AndroidUtilities.dp(76)) {
++                if (toggle) {
+                     SaveToGallerySettingsHelper.getSettings(flag).toggle();
+                     AndroidUtilities.updateVisibleRows(listView);
+                 } else {
+@@ -324,7 +326,7 @@
+                 }
+ 
+             } else if (position == mobileRow || position == roamingRow || position == wifiRow) {
+-                if (LocaleController.isRTL && x <= AndroidUtilities.dp(76) || !LocaleController.isRTL && x >= view.getMeasuredWidth() - AndroidUtilities.dp(76)) {
++                if (toggle) {
+                     boolean wasEnabled = listAdapter.isRowEnabled(resetDownloadRow);
+ 
+                     NotificationsCheckCell cell = (NotificationsCheckCell) view;
+@@ -598,7 +600,9 @@
+                     ThemeBind.textColor(button, Theme.key_text_RedBold);
+                 }
+             }
+-        });
++        };
++        listView.setOnItemClickListener((view, position, x, y) -> dispatchSettingsRow.run(view, position,
++                LocaleController.isRTL && x <= AndroidUtilities.dp(76) || !LocaleController.isRTL && x >= view.getMeasuredWidth() - AndroidUtilities.dp(76)));
+         DefaultItemAnimator itemAnimator = new DefaultItemAnimator();
+         itemAnimator.setDurations(350);
+         itemAnimator.setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT);
+@@ -923,6 +927,19 @@
+                 case 5: {
+                     NotificationsCheckCell cell = new NotificationsCheckCell(mContext);
+                     cell.enableReadableLabels();
++                    cell.setNonTouchAction(toggle -> {
++                        if (listView == null || listView.getAdapter() != this || dispatchSettingsRow == null || getParentActivity() == null) {
++                            return false;
++                        }
++                        final RecyclerView.ViewHolder holder = listView.findContainingViewHolder(cell);
++                        final int position = listView.getChildAdapterPosition(cell);
++                        if (holder == null || holder.getItemViewType() != 5 || position == RecyclerView.NO_POSITION
++                                || position >= getItemCount() || getItemViewType(position) != 5 || !isEnabled(holder)) {
++                            return false;
++                        }
++                        dispatchSettingsRow.run(cell, position, toggle);
++                        return true;
++                    });
+                     view = cell;
+                     break;
+                 }
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/NotificationsSettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/NotificationsSettingsActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/NotificationsSettingsActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/NotificationsSettingsActivity.java
+@@ -90,6 +90,7 @@
+     }
+ 
+     private RecyclerListView listView;
++    private Utilities.Callback3<View, Integer, Boolean> dispatchSettingsRow;
+     private boolean reseting = false;
+     private ListAdapter adapter;
+     @SuppressWarnings("FieldCanBeLocal")
+@@ -511,7 +512,7 @@
+         listView.setVerticalScrollBarEnabled(false);
+         frameLayout.addView(listView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+         listView.setAdapter(adapter = new ListAdapter(context));
+-        listView.setOnItemClickListener((view, position, x, y) -> {
++        dispatchSettingsRow = (view, position, toggle) -> {
+             boolean enabled = false;
+             if (getParentActivity() == null) {
+                 return;
+@@ -547,7 +548,7 @@
+                 }
+ 
+                 NotificationsCheckCell checkCell = (NotificationsCheckCell) view;
+-                if (LocaleController.isRTL && x <= dp(76) || !LocaleController.isRTL && x >= view.getMeasuredWidth() - dp(76)) {
++                if (toggle) {
+                     final boolean enabledFinal = enabled;
+                     showExceptionsAlert(position, () -> {
+                         if (type == NotificationsController.TYPE_STORIES) {
+@@ -812,7 +813,9 @@
+             if (view instanceof TextCheckCell) {
+                 ((TextCheckCell) view).setChecked(!enabled);
+             }
+-        });
++        };
++        listView.setOnItemClickListener((view, position, x, y) -> dispatchSettingsRow.run(view, position,
++                LocaleController.isRTL && x <= dp(76) || !LocaleController.isRTL && x >= view.getMeasuredWidth() - dp(76)));
+ 
+         return fragmentView;
+     }
+@@ -970,6 +973,19 @@
+                 case 3: {
+                     NotificationsCheckCell cell = new NotificationsCheckCell(mContext, 21, 64, true, resourceProvider);
+                     cell.enableReadableLabels();
++                    cell.setNonTouchAction(toggle -> {
++                        if (listView == null || listView.getAdapter() != this || dispatchSettingsRow == null || getParentActivity() == null) {
++                            return false;
++                        }
++                        final RecyclerView.ViewHolder holder = listView.findContainingViewHolder(cell);
++                        final int position = listView.getChildAdapterPosition(cell);
++                        if (holder == null || holder.getItemViewType() != 3 || position == RecyclerView.NO_POSITION
++                                || position >= getItemCount() || getItemViewType(position) != 3 || !isEnabled(holder)) {
++                            return false;
++                        }
++                        dispatchSettingsRow.run(cell, position, toggle);
++                        return true;
++                    });
+                     view = cell;
+                     break;
+                 }
+diff --git a/Tools/safegram-tests/check-safegram-data-labels.py b/Tools/safegram-tests/check-safegram-data-labels.py
+--- a/Tools/safegram-tests/check-safegram-data-labels.py
++++ b/Tools/safegram-tests/check-safegram-data-labels.py
+@@ -8,7 +8,9 @@
+     widget = (shared_repo / path / "Cells/NotificationsCheckCell.java").read_text()
+     assert screen.count("enableReadableLabels();") == 1
+     assert "case 5: {\n                    NotificationsCheckCell cell = new NotificationsCheckCell(mContext);\n                    cell.enableReadableLabels();" in screen
+-    assert screen.count("LocaleController.isRTL && x <= AndroidUtilities.dp(76) || !LocaleController.isRTL && x >= view.getMeasuredWidth() - AndroidUtilities.dp(76)") == 2
++    assert screen.count("LocaleController.isRTL && x <= AndroidUtilities.dp(76) || !LocaleController.isRTL && x >= view.getMeasuredWidth() - AndroidUtilities.dp(76)") == 1
++    assert screen.count("if (toggle)") == 2
++    assert "dispatchSettingsRow.run(cell, position, toggle)" in screen
+     assert "if (position == mobileRow || position == wifiRow || position == roamingRow || position == saveToGalleryGroupsRow || position == saveToGalleryPeerRow || position == saveToGalleryChannelsRow)" in screen
+     for label in ["WhenUsingMobileData", "WhenConnectedOnWiFi", "WhenRoaming",
+                   "AutoDownloadPhotosOn", "AutoDownloadVideosOn", "AutoDownloadFilesOn", "NoMediaAutoDownload"]:
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/SplitSettingsAction.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/SplitSettingsAction.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/SplitSettingsAction.java
+@@ -0,0 +1,21 @@
++package org.telegram.ui.Cells;
++
++import android.view.KeyEvent;
++
++/** Non-touch equivalents of the two existing regions of a split settings row. */
++enum SplitSettingsAction {
++    OPEN, TOGGLE;
++
++    static SplitSettingsAction fromKey(int code) {
++        switch (code) {
++            case KeyEvent.KEYCODE_ENTER:
++            case KeyEvent.KEYCODE_NUMPAD_ENTER:
++            case KeyEvent.KEYCODE_DPAD_CENTER:
++                return OPEN;
++            case KeyEvent.KEYCODE_SPACE:
++                return TOGGLE;
++            default:
++                return null;
++        }
++    }
++}
+diff --git a/Tools/safegram-tests/SplitSettingsActionTest.java b/Tools/safegram-tests/SplitSettingsActionTest.java
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram-tests/SplitSettingsActionTest.java
+@@ -0,0 +1,28 @@
++package org.telegram.ui.Cells;
++
++import android.view.KeyEvent;
++
++public final class SplitSettingsActionTest {
++    private static int checks;
++
++    public static void main(String[] args) {
++        for (int key = KeyEvent.KEYCODE_UNKNOWN; key <= 512; key++) {
++            final SplitSettingsAction expected = key == KeyEvent.KEYCODE_ENTER || key == KeyEvent.KEYCODE_NUMPAD_ENTER
++                    || key == KeyEvent.KEYCODE_DPAD_CENTER ? SplitSettingsAction.OPEN
++                    : key == KeyEvent.KEYCODE_SPACE ? SplitSettingsAction.TOGGLE : null;
++            equal(expected, SplitSettingsAction.fromKey(key));
++        }
++        equal(null, SplitSettingsAction.fromKey(-1));
++        equal(null, SplitSettingsAction.fromKey(KeyEvent.KEYCODE_BACK));
++        equal(null, SplitSettingsAction.fromKey(KeyEvent.KEYCODE_ESCAPE));
++        equal(null, SplitSettingsAction.fromKey(KeyEvent.KEYCODE_TAB));
++        equal(null, SplitSettingsAction.fromKey(KeyEvent.KEYCODE_DPAD_UP));
++        equal(null, SplitSettingsAction.fromKey(KeyEvent.KEYCODE_DPAD_DOWN));
++        System.out.println(checks + " non-touch row key routing checks passed");
++    }
++
++    private static void equal(SplitSettingsAction expected, SplitSettingsAction actual) {
++        if (expected != actual) throw new AssertionError("Expected " + expected + ", got " + actual);
++        checks++;
++    }
++}
+diff --git a/TMessagesProj/src/main/res/values/safegram_a11y_setting_actions.xml b/TMessagesProj/src/main/res/values/safegram_a11y_setting_actions.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_a11y_setting_actions.xml
+@@ -0,0 +1,5 @@
++<resources>
++    <item type="id" name="safegram_accessibility_open_setting_details" />
++    <string name="SafeGramAccSwitchSetting">Toggle setting</string>
++    <string name="SafeGramAccOpenSettingDetails">Open settings</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_a11y_setting_actions.xml b/TMessagesProj/src/main/res/values-ru/safegram_a11y_setting_actions.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_a11y_setting_actions.xml
+@@ -0,0 +1,4 @@
++<resources>
++    <string name="SafeGramAccSwitchSetting">Переключить</string>
++    <string name="SafeGramAccOpenSettingDetails">Открыть настройки</string>
++</resources>

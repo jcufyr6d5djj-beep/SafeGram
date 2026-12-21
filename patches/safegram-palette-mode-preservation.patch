@@ -1,0 +1,107 @@
+--- a/TMessagesProj/src/main/java/io/safegram/appearance/PalettePlaygroundActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/PalettePlaygroundActivity.kt
+@@ -40,6 +40,15 @@
+     private var sourceLabel = R.string.sg_palette_day
+     private lateinit var prefs: PalettePrefs
+     private var panel: Playground? = null
++    private var retainedEditorDraft: EditorDraft? = null
++
++    private data class EditorDraft(
++        val role: Role,
++        val text: String,
++        val selectionStart: Int,
++        val selectionEnd: Int,
++        val invalid: Boolean,
++    )
+ 
+     override fun createView(context: Context): View {
+         prefs = PalettePrefs.open(context)
+@@ -51,10 +60,13 @@
+                 override fun onItemClick(id: Int) { if (id == -1) finishFragment() }
+             })
+         }
+-        return Playground(context).also { panel = it; fragmentView = it }
++        val editorDraft = panel?.captureEditorDraft() ?: retainedEditorDraft
++        retainedEditorDraft = null
++        return Playground(context, editorDraft).also { panel = it; fragmentView = it }
+     }
+ 
+     override fun clearViews() {
++        panel?.let { retainedEditorDraft = it.captureEditorDraft() }
+         panel = null
+         super.clearViews()
+     }
+@@ -65,8 +77,11 @@
+             .setTitle(safeString(R.string.sg_palette_pick_role))
+             .setItems(available.map { roleName(it) }.toTypedArray()) { _, choice ->
+                 available.getOrNull(choice)?.let {
+-                    role = it
+-                    panel?.redraw()
++                    if (role != it) {
++                        role = it
++                        resetEditorDraft()
++                        panel?.redraw()
++                    }
+                 }
+             }.create())
+     }
+@@ -90,9 +105,15 @@
+     private fun updatePalette(next: Palette, label: Int = R.string.sg_palette_edited) {
+         palette = next
+         sourceLabel = label
++        resetEditorDraft()
+         panel?.redraw()
+     }
+ 
++    private fun resetEditorDraft() {
++        retainedEditorDraft = null
++        panel?.restoreEditorDraft(null)
++    }
++
+     private fun save(context: Context) {
+         val saved = prefs.load()
+         if (saved != null && saved != palette) {
+@@ -143,7 +164,7 @@
+             }.create())
+     }
+ 
+-    private inner class Playground(context: Context) : ScrollView(context), Theme.Colorable {
++    private inner class Playground(context: Context, editorDraft: EditorDraft?) : ScrollView(context), Theme.Colorable {
+         private val body = column(context)
+         private val intro = label(context, safeString(R.string.sg_palette_intro))
+         private val mode = button(context, "") { pickPreset(context) }
+@@ -204,6 +225,7 @@
+             hex.setOnEditorActionListener { _, action, _ ->
+                 if (action == EditorInfo.IME_ACTION_DONE) { setColorFromInput(); true } else false
+             }
++            restoreEditorDraft(editorDraft)
+             updateColors()
+         }
+ 
+@@ -238,11 +260,24 @@
+             say(safeString(R.string.sg_palette_preview_only))
+         }
+ 
++        fun captureEditorDraft() = EditorDraft(
++            role, hex.text.toString(), hex.selectionStart, hex.selectionEnd, hex.error != null,
++        )
++
++        fun restoreEditorDraft(state: EditorDraft?) {
++            val draft = state?.takeIf { it.role == role }
++            val value = draft?.text ?: PalettePlayground.formatHex(palette.get(role))
++            hex.setText(value)
++            val from = draft?.selectionStart?.coerceIn(0, value.length) ?: value.length
++            val to = draft?.selectionEnd?.coerceIn(0, value.length) ?: value.length
++            hex.setSelection(from, to)
++            hex.error = if (draft?.invalid == true) safeString(R.string.sg_palette_invalid_hex) else null
++        }
++
+         fun redraw() {
++            // ThemeBind can call this during a mode transition; keep the live editor untouched.
+             mode.text = safeFormat(R.string.sg_palette_current_preset, safeString(sourceLabel))
+             roleButton.text = safeFormat(R.string.sg_palette_current_role, roleName(role))
+-            hex.setText(PalettePlayground.formatHex(palette.get(role)))
+-            hex.error = null
+             val results = PalettePlayground.evaluate(palette)
+             summary.text = safeFormat(R.string.sg_palette_report_count, results.count { it.aa }, results.size)
+             sample.render(palette)
