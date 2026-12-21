@@ -1,0 +1,489 @@
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraConfig.kt b/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraConfig.kt
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraConfig.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraConfig.kt
+@@ -46,6 +46,7 @@
+ import com.exteragram.messenger.utils.network.RemoteUtils
+ import com.google.gson.Gson
+ import com.google.gson.reflect.TypeToken
++import io.safegram.SafeGramStorage
+ import org.telegram.messenger.AndroidUtilities.dp
+ import org.telegram.messenger.ApplicationLoader
+ import org.telegram.messenger.BuildVars
+@@ -230,7 +231,7 @@
+     doNotUseProxy = if (disable) doNotUseProxy or condition.flag else doNotUseProxy and condition.flag.inv()
+ }
+ 
+-var customSavePath by StringPref("exteraGram")
++var customSavePath by StringPref(SafeGramStorage.FOLDER)
+ 
+ var doNotMarkAsNew = ArrayList<String>()
+ var newFeaturesShowedAt = HashMap<String, Long>()
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/pillstack/ui/pills/weather/WeatherSettingsActivity.kt b/TMessagesProj/src/main/java/com/exteragram/messenger/pillstack/ui/pills/weather/WeatherSettingsActivity.kt
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/pillstack/ui/pills/weather/WeatherSettingsActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/pillstack/ui/pills/weather/WeatherSettingsActivity.kt
+@@ -188,7 +188,7 @@
+             items.add(UItem.asShadow(getString(R.string.WeatherSettingsInfo)))
+             if (!Weather.isLocationPermissionGranted()) {
+                 items.add(UItem.asButton(ITEM_USE_CURRENT_LOCATION, R.drawable.report, getString(R.string.WeatherLocationPermissionGrant)).red())
+-                items.add(UItem.asShadow(getString(R.string.WeatherLocationPermissionNo)))
++                items.add(UItem.asShadow(getString(R.string.safegram_weather_location_needed)))
+             } else if (!Weather.isLocationEnabled()) {
+                 items.add(UItem.asButton(ITEM_ENABLE_LOCATION, R.drawable.filled_location, getString(R.string.WeatherLocationServicesEnable)).accent())
+                 items.add(UItem.asShadow(getString(R.string.GpsDisabledAlertText)))
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AppearancePreferencesActivity.kt b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AppearancePreferencesActivity.kt
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AppearancePreferencesActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AppearancePreferencesActivity.kt
+@@ -33,7 +33,6 @@
+ import com.exteragram.messenger.preferences.utils.SettingsRegistry
+ import com.exteragram.messenger.utils.addIf
+ import com.exteragram.messenger.utils.folders.FolderCounters
+-import com.exteragram.messenger.utils.network.RemoteUtils
+ import com.exteragram.messenger.utils.text.LocaleUtils
+ import org.telegram.messenger.AndroidUtilities
+ import org.telegram.messenger.LocaleController
+@@ -163,7 +162,7 @@
+     }
+ 
+     override fun createView(context: Context): View {
+-        avatarCornersPreviewCell = AvatarCornersPreviewCell(context, this, resourceProvider, RemoteUtils.getIntConfigValue(RemoteUtils.PREFERENCES_PREVIEW_STYLE, 0))
++        avatarCornersPreviewCell = AvatarCornersPreviewCell(context, this, resourceProvider, AvatarCornersPreviewCell.Mode.MOCK.ordinal)
+         chatListPreviewCell = ChatListPreviewCell(context)
+         filterTabsPreviewCell = FilterTabsPreviewCell(context)
+         fabShapeCell = object : FabShapeCell(context) {
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/chats/ChatsPreferencesActivity.kt b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/chats/ChatsPreferencesActivity.kt
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/chats/ChatsPreferencesActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/chats/ChatsPreferencesActivity.kt
+@@ -422,7 +422,7 @@
+         items.add(uCheck(ChatsItem.SWIPE_TO_PIP, getString(R.string.SwipeToPip), swipeToPip, linkAlias = "swipeToPip"))
+         items.add(uCheck(ChatsItem.UNMUTE_WITH_VOLUME_BUTTONS, getString(R.string.UnmuteWithVolumeButtons), unmuteWithVolumeButtons, getString(R.string.UnmuteWithVolumeButtonsInfo), linkAlias = "unmuteWithVolumeButtons"))
+         pauseOnMinimize.fill(items)
+-        items.add(UItem.asShadow(getString(R.string.PauseOnMinimizeInfo)))
++        items.add(UItem.asShadow(getString(R.string.safegram_pause_minimize_info)))
+     }
+ 
+     override fun onClick(item: UItem, view: View, position: Int, x: Float, y: Float) {
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/utils/text/LocaleUtils.java b/TMessagesProj/src/main/java/com/exteragram/messenger/utils/text/LocaleUtils.java
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/utils/text/LocaleUtils.java
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/utils/text/LocaleUtils.java
+@@ -270,7 +270,7 @@
+         try {
+             return ApplicationLoader.applicationContext.getString(R.string.exteraAppName);
+         } catch (Exception e) {
+-            return "exteraGram";
++            return "SafeGram";
+         }
+     }
+ 
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/AndroidUtilities.java b/TMessagesProj/src/main/java/org/telegram/messenger/AndroidUtilities.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/AndroidUtilities.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/AndroidUtilities.java
+@@ -201,6 +201,8 @@
+ import org.telegram.ui.ThemePreviewActivity;
+ import org.telegram.ui.WallpapersListActivity;
+ 
++import io.safegram.SafeGramStorage;
++
+ import java.io.BufferedInputStream;
+ import java.io.BufferedOutputStream;
+ import java.io.BufferedReader;
+@@ -3790,7 +3792,7 @@
+         }
+         File storageDir = null;
+         if (Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState())) {
+-            storageDir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "exteraGram");
++            storageDir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), SafeGramStorage.FOLDER);
+             if (!storageDir.mkdirs()) {
+                 if (!storageDir.exists()) {
+                     if (BuildVars.LOGS_ENABLED) {
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/ImageLoader.java b/TMessagesProj/src/main/java/org/telegram/messenger/ImageLoader.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/ImageLoader.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/ImageLoader.java
+@@ -60,6 +60,8 @@
+ import org.telegram.ui.Components.SlotsDrawable;
+ import org.telegram.ui.Components.ThemePreviewDrawable;
+ import org.telegram.ui.web.WebInstantView;
++
++import io.safegram.SafeGramStorage;
+ 
+ import java.io.BufferedReader;
+ import java.io.ByteArrayOutputStream;
+@@ -2483,14 +2485,14 @@
+                     try {
+                         if (ApplicationLoader.applicationContext.getExternalMediaDirs().length > 0) {
+                             publicMediaDir = getPublicStorageDir();
+-                            publicMediaDir = new File(publicMediaDir, "exteraGram");
++                            publicMediaDir = new File(publicMediaDir, SafeGramStorage.FOLDER);
+                             publicMediaDir.mkdirs();
+                         }
+                     } catch (Exception e) {
+                         FileLog.e(e);
+                     }
+                     newPath = ApplicationLoader.applicationContext.getExternalFilesDir(null);
+-                    telegramPath = new File(newPath, "exteraGram");
++                    telegramPath = new File(newPath, SafeGramStorage.FOLDER);
+                 } else {
+                     boolean isSdCard = !TextUtils.isEmpty(SharedConfig.storageCacheDir) && path.getAbsolutePath().startsWith(SharedConfig.storageCacheDir);
+                     if (!isSdCard) {
+@@ -2499,7 +2501,7 @@
+                             path = ApplicationLoader.applicationContext.getExternalFilesDir(null);
+                         }
+                     }
+-                    telegramPath = new File(path, "exteraGram");
++                    telegramPath = new File(path, SafeGramStorage.FOLDER);
+                 }
+                 telegramPath.mkdirs();
+ 
+@@ -2509,7 +2511,7 @@
+                         File dir = dirs.get(a);
+                         if (dir != null && !TextUtils.isEmpty(SharedConfig.storageCacheDir) && dir.getAbsolutePath().startsWith(SharedConfig.storageCacheDir)) {
+                             path = dir;
+-                            telegramPath = new File(path, "exteraGram");
++                            telegramPath = new File(path, SafeGramStorage.FOLDER);
+                             telegramPath.mkdirs();
+                             break;
+                         }
+@@ -2518,7 +2520,7 @@
+ 
+                 if (telegramPath.isDirectory()) {
+                     try {
+-                        File imagePath = new File(telegramPath, "exteraGram Images");
++                        File imagePath = new File(telegramPath, SafeGramStorage.FOLDER + " Images");
+                         imagePath.mkdir();
+                         if (imagePath.isDirectory() && canMoveFiles(cachePath, imagePath, FileLoader.MEDIA_DIR_IMAGE)) {
+                             mediaDirs.put(FileLoader.MEDIA_DIR_IMAGE, imagePath);
+@@ -2531,7 +2533,7 @@
+                     }
+ 
+                     try {
+-                        File videoPath = new File(telegramPath, "exteraGram Video");
++                        File videoPath = new File(telegramPath, SafeGramStorage.FOLDER + " Video");
+                         videoPath.mkdir();
+                         if (videoPath.isDirectory() && canMoveFiles(cachePath, videoPath, FileLoader.MEDIA_DIR_VIDEO)) {
+                             mediaDirs.put(FileLoader.MEDIA_DIR_VIDEO, videoPath);
+@@ -2544,7 +2546,7 @@
+                     }
+ 
+                     try {
+-                        File audioPath = new File(telegramPath, "exteraGram Audio");
++                        File audioPath = new File(telegramPath, SafeGramStorage.FOLDER + " Audio");
+                         audioPath.mkdir();
+                         if (audioPath.isDirectory() && canMoveFiles(cachePath, audioPath, FileLoader.MEDIA_DIR_AUDIO)) {
+                             AndroidUtilities.createEmptyFile(new File(audioPath, ".nomedia"));
+@@ -2558,7 +2560,7 @@
+                     }
+ 
+                     try {
+-                        File documentPath = new File(telegramPath, "exteraGram Documents");
++                        File documentPath = new File(telegramPath, SafeGramStorage.FOLDER + " Documents");
+                         documentPath.mkdir();
+                         if (documentPath.isDirectory() && canMoveFiles(cachePath, documentPath, FileLoader.MEDIA_DIR_DOCUMENT)) {
+                             AndroidUtilities.createEmptyFile(new File(documentPath, ".nomedia"));
+@@ -2572,7 +2574,7 @@
+                     }
+ 
+                     try {
+-                        File normalNamesPath = new File(telegramPath, "exteraGram Files");
++                        File normalNamesPath = new File(telegramPath, SafeGramStorage.FOLDER + " Files");
+                         normalNamesPath.mkdir();
+                         if (normalNamesPath.isDirectory() && canMoveFiles(cachePath, normalNamesPath, FileLoader.MEDIA_DIR_FILES)) {
+                             AndroidUtilities.createEmptyFile(new File(normalNamesPath, ".nomedia"));
+@@ -2586,7 +2588,7 @@
+                     }
+ 
+                     try {
+-                        File normalNamesPath = new File(telegramPath, "exteraGram Stories");
++                        File normalNamesPath = new File(telegramPath, SafeGramStorage.FOLDER + " Stories");
+                         normalNamesPath.mkdir();
+                         if (normalNamesPath.isDirectory() && canMoveFiles(cachePath, normalNamesPath, FileLoader.MEDIA_DIR_STORIES)) {
+                             AndroidUtilities.createEmptyFile(new File(normalNamesPath, ".nomedia"));
+@@ -2601,7 +2603,7 @@
+                 }
+                 if (publicMediaDir != null && publicMediaDir.isDirectory()) {
+                     try {
+-                        File imagePath = new File(publicMediaDir, "exteraGram Images");
++                        File imagePath = new File(publicMediaDir, SafeGramStorage.FOLDER + " Images");
+                         imagePath.mkdir();
+                         if (imagePath.isDirectory() && canMoveFiles(cachePath, imagePath, FileLoader.MEDIA_DIR_IMAGE)) {
+                             mediaDirs.put(FileLoader.MEDIA_DIR_IMAGE_PUBLIC, imagePath);
+@@ -2614,7 +2616,7 @@
+                     }
+ 
+                     try {
+-                        File videoPath = new File(publicMediaDir, "exteraGram Video");
++                        File videoPath = new File(publicMediaDir, SafeGramStorage.FOLDER + " Video");
+                         videoPath.mkdir();
+                         if (videoPath.isDirectory() && canMoveFiles(cachePath, videoPath, FileLoader.MEDIA_DIR_VIDEO)) {
+                             mediaDirs.put(FileLoader.MEDIA_DIR_VIDEO_PUBLIC, videoPath);
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/LocaleController.java b/TMessagesProj/src/main/java/org/telegram/messenger/LocaleController.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/LocaleController.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/LocaleController.java
+@@ -1613,7 +1613,8 @@
+             return "LOC_ERR:" + key;
+         }
+         if (res == R.string.AppUpdate || "AppUpdate".equals(key)) {
+-            value = value.replaceAll("Telegram", "exteraGram");
++            String appName = LocaleUtils.getAppName();
++            value = value.replace("Telegram", appName).replace("exteraGram", appName);
+         }
+         return value;
+     }
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java b/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java
+@@ -39,6 +39,8 @@
+ import org.telegram.ui.ActionBar.BaseFragment;
+ import org.telegram.ui.Components.SwipeGestureSettingsView;
+ import org.telegram.ui.LaunchActivity;
++
++import io.safegram.SafeGramStorage;
+ 
+ import java.io.File;
+ import java.io.RandomAccessFile;
+@@ -1440,10 +1442,10 @@
+     public static void checkSaveToGalleryFiles() {
+         Utilities.globalQueue.postRunnable(() -> {
+             try {
+-                File telegramPath = new File(Environment.getExternalStorageDirectory(), "exteraGram");
+-                File imagePath = new File(telegramPath, "exteraGram Images");
++                File telegramPath = new File(Environment.getExternalStorageDirectory(), SafeGramStorage.FOLDER);
++                File imagePath = new File(telegramPath, SafeGramStorage.FOLDER + " Images");
+                 imagePath.mkdir();
+-                File videoPath = new File(telegramPath, "exteraGram Video");
++                File videoPath = new File(telegramPath, SafeGramStorage.FOLDER + " Video");
+                 videoPath.mkdir();
+ 
+                 if (!BuildVars.NO_SCOPED_STORAGE) {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ArticleViewer.java b/TMessagesProj/src/main/java/org/telegram/ui/ArticleViewer.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ArticleViewer.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ArticleViewer.java
+@@ -17016,7 +17016,7 @@
+         public void set(String url, int code, String description) {
+             if (code == 590) {
+                 titleView.setText(getString(R.string.PageBlocked));
+-                descriptionView.setText(AndroidUtilities.replaceTags(formatString(R.string.PageBlockedDescription, url)));
++                descriptionView.setText(AndroidUtilities.replaceTags(formatString(R.string.safegram_page_blocked_description, url)));
+ 
+                 codeView.setVisibility(GONE);
+                 buttonView.setVisibility(GONE);
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/SessionCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/SessionCell.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/SessionCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/SessionCell.java
+@@ -255,8 +255,9 @@
+             detailExTextView.setText(spannableStringBuilder);
+ 
+             stringBuilder = new StringBuilder();
+-            stringBuilder.append(session.app_name);
+-            stringBuilder.append(" ").append(session.app_version);
++            boolean currentDevice = (session.flags & 1) != 0;
++            stringBuilder.append(currentDevice ? LocaleController.getString(R.string.AppName) : session.app_name);
++            stringBuilder.append(" ").append(currentDevice ? org.telegram.messenger.BuildVars.BUILD_VERSION_STRING : session.app_version);
+ 
+             detailTextView.setText(stringBuilder);
+         } else if (object instanceof TLRPC.TL_webAuthorization) {
+@@ -408,12 +409,12 @@
+             colorKey = Theme.key_avatar_backgroundPink;
+             colorKey2 = Theme.key_avatar_background2Pink;
+         }
+-        boolean isExtera = session.app_name.toLowerCase().contains("exteragram");
+-        Drawable iconDrawable = ContextCompat.getDrawable(ApplicationLoader.applicationContext, isExtera ? R.drawable.ic_foreground : iconId).mutate();
+-        if (!isExtera) {
++        boolean isLocalSafeGram = (session.flags & 1) != 0;
++        Drawable iconDrawable = ContextCompat.getDrawable(ApplicationLoader.applicationContext, isLocalSafeGram ? R.drawable.safegram_mark : iconId).mutate();
++        if (!isLocalSafeGram) {
+             iconDrawable.setColorFilter(new PorterDuffColorFilter(Theme.getColor(Theme.key_avatar_text), PorterDuff.Mode.SRC_IN));
+         }
+-        Drawable bgDrawable = new CircleGradientDrawable(dp(sz), isExtera ? ContextCompat.getColor(ApplicationLoader.applicationContext, R.color.ic_background) : colorKey == -1 ? 0xFF000000 : Theme.getColor(colorKey), isExtera ? ContextCompat.getColor(ApplicationLoader.applicationContext, R.color.ic_background) : colorKey2 == -1 ? 0xFF000000 : Theme.getColor(colorKey2));
++        Drawable bgDrawable = new CircleGradientDrawable(dp(sz), isLocalSafeGram ? 0xFF2458B0 : colorKey == -1 ? 0xFF000000 : Theme.getColor(colorKey), isLocalSafeGram ? 0xFF2458B0 : colorKey2 == -1 ? 0xFF000000 : Theme.getColor(colorKey2));
+         CombinedDrawable combinedDrawable = new CombinedDrawable(bgDrawable, iconDrawable);
+         if (platform.contains("fragment")) {
+             combinedDrawable.setIconSize((int) (iconDrawable.getIntrinsicWidth() / 44.0f * sz), (int) (iconDrawable.getIntrinsicHeight() / 44.0f * sz));
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertDocumentLayout.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertDocumentLayout.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertDocumentLayout.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertDocumentLayout.java
+@@ -79,6 +79,8 @@
+ import org.telegram.ui.FilteredSearchView;
+ import org.telegram.ui.PhotoPickerActivity;
+ 
++import io.safegram.SafeGramStorage;
++
+ import java.io.BufferedReader;
+ import java.io.File;
+ import java.io.FileReader;
+@@ -975,7 +977,7 @@
+                     FileLog.e(e);
+                 }
+             } else {
+-                checkDirectory(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS));
++                checkDirectory(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), true);
+                 sortRecentItems();
+             }
+         } catch (Exception e) {
+@@ -983,14 +985,26 @@
+         }
+     }
+ 
+-    private void checkDirectory(File rootDir) {
++    private void addAppFolderShortcut(File folder, String title) {
++        if (!folder.isDirectory()) {
++            return;
++        }
++        ListItem item = new ListItem();
++        item.title = title;
++        item.subtitle = LocaleController.getString(R.string.AppFolderInfo);
++        item.icon = R.drawable.files_folder;
++        item.file = folder;
++        listAdapter.items.add(item);
++    }
++
++    private void checkDirectory(File rootDir, boolean includeAppFolders) {
+         File[] files = rootDir.listFiles();
+         File storiesDir = FileLoader.checkDirectory(FileLoader.MEDIA_DIR_STORIES);
+         if (files != null) {
+             for (int a = 0; a < files.length; a++) {
+                 File file = files[a];
+-                if (file.isDirectory() && file.getName().equals("exteraGram")) {
+-                    checkDirectory(file);
++                if (includeAppFolders && file.isDirectory() && SafeGramStorage.isKnownFolder(file.getName())) {
++                    checkDirectory(file, false);
+                     continue;
+                 }
+                 if (file.equals(storiesDir)) {
+@@ -1363,14 +1377,10 @@
+ 
+         ListItem fs;
+         try {
+-            File telegramPath = new File(ApplicationLoader.applicationContext.getExternalFilesDir(null), "exteraGram");
+-            if (telegramPath.exists()) {
+-                fs = new ListItem();
+-                fs.title = LocaleController.getString("AppName");
+-                fs.subtitle = LocaleController.getString(R.string.AppFolderInfo);
+-                fs.icon = R.drawable.files_folder;
+-                fs.file = telegramPath;
+-                listAdapter.items.add(fs);
++            File appFiles = ApplicationLoader.applicationContext.getExternalFilesDir(null);
++            if (appFiles != null) {
++                addAppFolderShortcut(new File(appFiles, SafeGramStorage.FOLDER), LocaleController.getString(R.string.AppName));
++                addAppFolderShortcut(new File(appFiles, SafeGramStorage.LEGACY_FOLDER), LocaleController.getString(R.string.safegram_older_files));
+             }
+         } catch (Exception e) {
+             FileLog.e(e);
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/EmojiView.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/EmojiView.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/EmojiView.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/EmojiView.java
+@@ -1461,7 +1461,7 @@
+                         String finalEmoticon = emoticon;
+                         factory.createEmojiBulletin(
+                                 document,
+-                                LocaleController.getString(R.string.LocalPremiumEmojiHint),
++                                LocaleController.getString(R.string.safegram_local_premium_emoji_hint),
+                                 LocaleController.getString(R.string.OK),
+                                 () -> {
+                                     ExteraConfig.getPreferences().edit().putBoolean("local_premium_emoji_hint" + currentAccount, true).apply();
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/SessionBottomSheet.java b/TMessagesProj/src/main/java/org/telegram/ui/SessionBottomSheet.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/SessionBottomSheet.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/SessionBottomSheet.java
+@@ -116,8 +116,9 @@
+ 
+         ItemView applicationItemView = new ItemView(context, false);
+         stringBuilder = new StringBuilder();
+-        stringBuilder.append(session.app_name);
+-        stringBuilder.append(" ").append(session.app_version);
++        boolean currentDevice = (session.flags & 1) != 0;
++        stringBuilder.append(currentDevice ? LocaleController.getString(R.string.AppName) : session.app_name);
++        stringBuilder.append(" ").append(currentDevice ? org.telegram.messenger.BuildVars.BUILD_VERSION_STRING : session.app_version);
+         applicationItemView.valueText.setText(stringBuilder);
+         Drawable drawable = ContextCompat.getDrawable(context, R.drawable.menu_devices).mutate();
+         ThemeBind.drawableColorFilter(applicationItemView.iconView, drawable, Theme.key_windowBackgroundWhiteGrayIcon, PorterDuff.Mode.SRC_IN);
+@@ -379,18 +380,18 @@
+                 colorKey2 = Theme.key_avatar_background2Pink;
+             }
+         }
+-        boolean isExtera = session.app_name.toLowerCase().contains("exteragram");
+-        if (isExtera) {
+-            imageView.setBackground(Theme.createCircleDrawable(dp(42), ContextCompat.getColor(ApplicationLoader.applicationContext, R.color.ic_background)));
++        boolean isLocalSafeGram = (session.flags & 1) != 0;
++        if (isLocalSafeGram) {
++            imageView.setBackground(Theme.createCircleDrawable(dp(42), 0xFF2458B0));
+         } else {
+             imageView.setBackground(new SessionCell.CircleGradientDrawable(AndroidUtilities.dp(42), Theme.getColor(colorKey), Theme.getColor(colorKey2)));
+         }
+-        if (animation && !isExtera) {
++        if (animation && !isLocalSafeGram) {
+             int[] colors = new int[]{0x000000, Theme.getColor(colorKey)};
+             imageView.setAnimation(iconId, 50, 50, colors);
+         } else {
+-            var icon = ContextCompat.getDrawable(getContext(), isExtera ? R.drawable.ic_foreground : iconId).mutate();
+-            if (isExtera) {
++            var icon = ContextCompat.getDrawable(getContext(), isLocalSafeGram ? R.drawable.safegram_mark : iconId).mutate();
++            if (isLocalSafeGram) {
+                 icon = new BitmapDrawable(ApplicationLoader.applicationContext.getResources(), UIUtil.drawableToBitmap(icon, dp(70), dp(70)));
+             }
+             imageView.setImageDrawable(icon);
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java
+@@ -852,7 +852,8 @@
+             items.add(UItem.asShadow(null));
+         }
+ 
+-        items.add(SettingCell.Factory.of(-1, 0xFFE83030, 0xFFE83030, Theme.isCurrentThemeMonet() ? R.drawable.ic_foreground_solid : R.drawable.ic_foreground, getString(R.string.Preferences)));
++        items.add(SettingCell.Factory.of(-1, 0xFF426FC6, 0xFF274F9C,
++                R.drawable.safegram_settings_shield, io.safegram.SafeGramStrings.text(R.string.safegram_settings_title)));
+ 
+         items.add(UItem.asShadow(null));
+ 
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Stories/recorder/Weather.java b/TMessagesProj/src/main/java/org/telegram/ui/Stories/recorder/Weather.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Stories/recorder/Weather.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Stories/recorder/Weather.java
+@@ -572,7 +572,7 @@
+         }
+ 
+         requestingLocation = true;
+-        PermissionRequest.ensureEitherPermission(R.raw.permission_request_location, R.string.WeatherLocationPermissionNo,
++        PermissionRequest.ensureEitherPermission(R.raw.permission_request_location, R.string.safegram_weather_location_needed,
+             new String[] { Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION },
+             new String[] { Manifest.permission.ACCESS_COARSE_LOCATION }, granted -> {
+ 
+diff --git a/TMessagesProj/src/main/java/io/safegram/SafeGramStorage.java b/TMessagesProj/src/main/java/io/safegram/SafeGramStorage.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/SafeGramStorage.java
+@@ -0,0 +1,14 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram;
++
++/** Stable non-localized folder names; the legacy name is read-only compatibility. */
++public final class SafeGramStorage {
++    public static final String FOLDER = "SafeGram";
++    public static final String LEGACY_FOLDER = "exteraGram";
++
++    private SafeGramStorage() {}
++
++    public static boolean isKnownFolder(String name) {
++        return FOLDER.equals(name) || LEGACY_FOLDER.equals(name);
++    }
++}
+diff --git a/TMessagesProj/src/main/res/values/safegram_brand_storage.xml b/TMessagesProj/src/main/res/values/safegram_brand_storage.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_brand_storage.xml
+@@ -0,0 +1,7 @@
++<resources>
++    <string name="safegram_older_files">Previously saved files</string>
++    <string name="safegram_weather_location_needed">To show the current weather, allow SafeGram to access your location.</string>
++    <string name="safegram_pause_minimize_info">Pauses playback when the device is locked or the app goes into the background.</string>
++    <string name="safegram_page_blocked_description">SafeGram blocked this page:\n**%1$s**</string>
++    <string name="safegram_local_premium_emoji_hint">Without Telegram Premium, only compatible clients can see this emoji.</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_brand_storage.xml b/TMessagesProj/src/main/res/values-ru/safegram_brand_storage.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_brand_storage.xml
+@@ -0,0 +1,7 @@
++<resources>
++    <string name="safegram_older_files">Ранее сохранённые файлы</string>
++    <string name="safegram_weather_location_needed">Чтобы показать текущую погоду, разрешите SafeGram доступ к геопозиции.</string>
++    <string name="safegram_pause_minimize_info">Останавливает воспроизведение, когда устройство заблокировано или приложение свёрнуто.</string>
++    <string name="safegram_page_blocked_description">SafeGram заблокировал эту страницу:\n**%1$s**</string>
++    <string name="safegram_local_premium_emoji_hint">Без Telegram Premium этот эмодзи увидят только пользователи совместимых приложений.</string>
++</resources>
