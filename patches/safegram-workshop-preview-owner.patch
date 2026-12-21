@@ -1,0 +1,81 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramTextWorkshopActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramTextWorkshopActivity.kt
+index d1f5296..62a7618 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramTextWorkshopActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramTextWorkshopActivity.kt
+@@ -302,7 +302,7 @@ class SafeGramTextWorkshopActivity : BaseFragment() {
+                     renderReport()
+                     val target = outputCard
+                     screen.post {
+-                        if (target != null && fragmentView === screen && result === computed && !isPaused()) {
++                        if (target != null && fragmentView === screen && result === computed && active()) {
+                             screen.smoothScrollTo(0, target.top)
+                         }
+                     }
+@@ -330,7 +330,7 @@ class SafeGramTextWorkshopActivity : BaseFragment() {
+         }
+         preview.steps.forEachIndexed { index, step ->
+             val caption = format(R.string.SafeGramWorkshopStepSummary, numbered(index, step.action), stepLabel(step.status))
+-            box.addView(button(box.context, caption) { inspectStep(preview, index, step) })
++            box.addView(button(box.context, caption) { inspectStep(box, preview, index, step) })
+         }
+         val output = preview.output
+         if (!output.isNullOrEmpty()) {
+@@ -341,16 +341,16 @@ class SafeGramTextWorkshopActivity : BaseFragment() {
+                 setPaddingRelative(dp(10f), dp(8f), dp(10f), dp(8f))
+                 background = rounded(12f, getThemedColor(Theme.key_windowBackgroundGray))
+             }, width().apply { topMargin = dp(7f) })
+-            box.addView(button(box.context, text(R.string.SafeGramWorkshopFull)) { inspectWhole(preview) })
++            box.addView(button(box.context, text(R.string.SafeGramWorkshopFull)) { inspectWhole(box, preview) })
+         }
+         if (preview.canCopy()) {
+-            box.addView(button(box.context, text(R.string.SafeGramWorkshopCopy), primary = true) { copy(preview) })
++            box.addView(button(box.context, text(R.string.SafeGramWorkshopCopy), primary = true) { copy(box, preview) })
+         }
+     }
+ 
+-    private fun inspectStep(preview: Result, index: Int, step: Step) {
++    private fun inspectStep(owner: LinearLayout, preview: Result, index: Int, step: Step) {
+         val activity = parentActivity ?: return
+-        if (!current(preview)) return
++        if (!current(owner, preview)) return
+         val detail = buildString {
+             append(actionDetail(step.action)).append("\n\n").append(stepLabel(step.status))
+             step.before?.let { append("\n\n").append(text(R.string.SafeGramWorkshopBefore)).append("\n").append(it) }
+@@ -361,17 +361,17 @@ class SafeGramTextWorkshopActivity : BaseFragment() {
+             .setPositiveButton(text(R.string.SafeGramWorkshopClose), null).create())
+     }
+ 
+-    private fun inspectWhole(preview: Result) {
++    private fun inspectWhole(owner: LinearLayout, preview: Result) {
+         val activity = parentActivity ?: return
+-        if (!current(preview)) return
++        if (!current(owner, preview)) return
+         showDialog(AlertDialog.Builder(activity, resourceProvider)
+             .setTitle(text(R.string.SafeGramWorkshopFull)).setMessage(preview.output)
+             .setPositiveButton(text(R.string.SafeGramWorkshopClose), null).create())
+     }
+ 
+-    private fun copy(preview: Result) {
++    private fun copy(owner: LinearLayout, preview: Result) {
+         val activity = parentActivity ?: return
+-        if (!current(preview) || !preview.canCopy()) return
++        if (!current(owner, preview) || !preview.canCopy()) return
+         val copied = try {
+             val clipboard = activity.getSystemService(ClipboardManager::class.java)
+             if (clipboard == null) false
+@@ -392,10 +392,13 @@ class SafeGramTextWorkshopActivity : BaseFragment() {
+ 
+     private fun active(): Boolean {
+         val activity = parentActivity ?: return false
+-        return !isFinished && !isPaused() && !activity.isFinishing && !activity.isDestroyed
++        // During animated navigation the child is top before this fragment receives onPause().
++        return isLastFragment() && !isFinished && !isPaused() && !isFinishing() && !isRemovingFromStack
++                && !activity.isFinishing && !activity.isDestroyed
+     }
+ 
+-    private fun current(candidate: Result) = active() && result === candidate && model.snapshot().revision == candidate.revision
++    private fun current(owner: LinearLayout, candidate: Result) =
++        report === owner && active() && result === candidate && model.snapshot().revision == candidate.revision
+ 
+     private fun statusLabel(status: Status) = text(when (status) {
+         Status.READY -> R.string.SafeGramWorkshopReady
