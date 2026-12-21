@@ -2,6 +2,8 @@ name: SafeGram checks and ARM64 build
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
@@ -22,8 +24,11 @@ jobs:
           "$JAVA_HOME_17_X64/bin/javac" -d "$RUNNER_TEMP/safegram-check" \
             "$p"/SafeVisualPolicy.java "$p"/SafePluginInventory.java \
             "$p"/SafePluginProvenance.java "$p"/SafeDexEnvelope.java "$p"/SafePluginEvents.java "$p"/SafePluginReview.java "$p"/SafeHookPolicy.java "$p"/SafeDraftTrim.java \
-            Tools/safegram/VisualPolicyTest.java
-          "$JAVA_HOME_17_X64/bin/java" -cp "$RUNNER_TEMP/safegram-check" io.safegram.plugins.VisualPolicyTest
+            "$p"/SafeAbilityPolicy.java "$p"/SafeDraftTools.java "$p"/SafeVisualCapabilities.java \
+            Tools/safegram/{VisualPolicyTest,SafeDraftToolsTest,SafeVisualCapabilitiesTest}.java
+          for suite in VisualPolicyTest SafeDraftToolsTest SafeVisualCapabilitiesTest; do
+            "$JAVA_HOME_17_X64/bin/java" -ea -cp "$RUNNER_TEMP/safegram-check" "io.safegram.plugins.$suite"
+          done
   apk:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Build sealed SafeGram ARM64 test APK'))
     needs: check

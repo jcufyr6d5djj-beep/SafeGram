@@ -1,0 +1,1489 @@
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeAbilityPolicy.java
+@@ -0,0 +1,82 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import java.nio.charset.StandardCharsets;
++
++/** Data-only lists of built-in capabilities. Neither group has user-supplied parameters. */
++public final class SafeAbilityPolicy {
++    public enum Group {
++        DRAFT("safegram-tools-v1", 2L << 60),
++        VISUAL("safegram-controls-v1", 3L << 60);
++
++        public final String header;
++        final long tag;
++        Group(String header, long tag) { this.header = header; this.tag = tag; }
++
++        public int count() {
++            return this == DRAFT ? SafeDraftTools.Action.values().length : SafeVisualCapabilities.Entry.values().length;
++        }
++
++        public long mask() {
++            int count = count();
++            if (count < 1 || count > 59) throw new IllegalStateException("Invalid capability catalog size");
++            return (1L << count) - 1L;
++        }
++
++        public String key(int index) {
++            return this == DRAFT ? SafeDraftTools.Action.values()[index].key
++                    : SafeVisualCapabilities.Entry.values()[index].id;
++        }
++
++        public String label(int index, boolean ru) {
++            if (this == VISUAL) return SafeVisualCapabilities.Entry.values()[index].label(ru);
++            SafeDraftTools.Action action = SafeDraftTools.Action.values()[index];
++            return ru ? action.labelRu : action.labelEn;
++        }
++
++        long parse(String[] lines) {
++            long selected = 0, seen = 0;
++            if (lines.length < 2 || lines.length > count() + 1) return 0;
++            for (int i = 1; i < lines.length; i++) {
++                int equals = lines[i].indexOf('=');
++                if (equals <= 0) return 0;
++                String key = lines[i].substring(0, equals);
++                int index = 0;
++                while (index < count() && !key(index).equals(key)) index++;
++                if (index == count()) return 0;
++                long bit = 1L << index;
++                if ((seen & bit) != 0) return 0;
++                seen |= bit;
++                String action = lines[i].substring(equals + 1);
++                if ("request".equals(action)) selected |= bit;
++                else if (!"off".equals(action)) return 0;
++            }
++            return selected == 0 ? 0 : tag | selected;
++        }
++
++        public long fromReview(long review) {
++            return review > tag && review <= tag + mask() ? review - tag : 0L;
++        }
++
++        public long approved(long configured, long granted) {
++            return configured & granted & mask();
++        }
++    }
++
++    private SafeAbilityPolicy() {}
++
++    public static long review(byte[] bytes) {
++        if (bytes == null || bytes.length == 0 || bytes.length > 4096) return 0;
++        for (byte b : bytes) if (b != '\n' && b != '\r' && (b < 32 || b > 126)) return 0;
++        String text = new String(bytes, StandardCharsets.US_ASCII).replace("\r\n", "\n");
++        if (text.endsWith("\n")) text = text.substring(0, text.length() - 1);
++        String[] lines = text.split("\n", -1);
++        for (Group group : Group.values()) if (group.header.equals(lines[0])) return group.parse(lines);
++        return 0;
++    }
++
++    public static Group group(long review) {
++        for (Group group : Group.values()) if (group.fromReview(review) != 0) return group;
++        return null;
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeAbilityGrants.java
+@@ -0,0 +1,66 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++import java.util.Collections;
++import java.util.HashSet;
++import java.util.Set;
++import io.safegram.plugins.SafeAbilityPolicy.Group;
++
++/** Stores stable IDs, never source bytes or ordinal-indexed permissions. */
++public final class SafeAbilityGrants {
++    private SafeAbilityGrants() {}
++
++    private static SharedPreferences prefs(Context context, Group group) {
++        return context.getApplicationContext().getSharedPreferences(
++                group == Group.DRAFT ? "safegram_draft_tools_v1" : "safegram_visual_controls_v1", Context.MODE_PRIVATE);
++    }
++
++    private static long readMask(Context context, Group group, String key) {
++        final Set<String> ids;
++        try { ids = prefs(context, group).getStringSet(key, Collections.emptySet()); }
++        catch (ClassCastException invalid) { return 0L; }
++        long mask = 0L;
++        for (int i = 0; i < group.count(); i++) if (ids.contains(group.key(i))) mask |= 1L << i;
++        return mask;
++    }
++
++    private static Set<String> ids(Group group, long mask) {
++        Set<String> result = new HashSet<>();
++        for (int i = 0; i < group.count(); i++) if ((mask & (1L << i)) != 0) result.add(group.key(i));
++        return result;
++    }
++
++    public static long configured(Context context, Group group) {
++        return readMask(context, group, "configured");
++    }
++
++    public static long enabled(Context context, Group group) {
++        return group.approved(configured(context, group), readMask(context, group, "enabled"));
++    }
++
++    public static boolean granted(Context context, Group group, int index) {
++        return index >= 0 && index < group.count() && (enabled(context, group) & (1L << index)) != 0;
++    }
++
++    public static void install(Context context, long review) {
++        Group group = SafeAbilityPolicy.group(review);
++        if (group == null) return;
++        prefs(context, group).edit().putStringSet("configured", ids(group, group.fromReview(review)))
++                .remove("enabled").apply();
++    }
++
++    public static void setEnabled(Context context, Group group, int index, boolean value) {
++        if (index < 0 || index >= group.count()) return;
++        long bit = 1L << index;
++        if ((configured(context, group) & bit) == 0) return;
++        long before = enabled(context, group);
++        prefs(context, group).edit().putStringSet("enabled",
++                ids(group, value ? before | bit : before & ~bit)).apply();
++    }
++
++    public static void remove(Context context, Group group) {
++        prefs(context, group).edit().remove("configured").remove("enabled").apply();
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeDraftTools.java
+@@ -0,0 +1,270 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import java.text.Normalizer;
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.LinkedHashSet;
++import java.util.List;
++import java.util.Locale;
++import java.util.regex.Pattern;
++
++/** Fixed, on-device draft actions. They never read app state or cause side effects. */
++public final class SafeDraftTools {
++    public static final int MAX_INPUT = 4096;
++    public static final int MAX_OUTPUT = 8192;
++    private static final Pattern HORIZONTAL = Pattern.compile("[\\t\\p{Zs}]+");
++    private static final Pattern QUOTE_PREFIX = Pattern.compile("^>[ \\t]?");
++    private static final Pattern HORIZONTAL_ASCII = Pattern.compile("[ \\t]+");
++    private static final Pattern LINEBREAK = Pattern.compile("\\r\\n|[\\r\\u0085\\u2028\\u2029]");
++    private static final Pattern SPACED_DOUBLE_HYPHEN = Pattern.compile("(?<= )--(?= )");
++
++    public enum Action {
++        TRIM("trim", "Убрать пробелы по краям", "Trim outer whitespace", "Удаляет пробельные символы только с начала и конца.", "Removes whitespace only at the start and end."),
++        LINE_ENDINGS("line_endings", "Нормализовать переносы", "Normalize line endings", "Заменяет CR, CRLF и нестандартные разделители строк на LF.", "Converts CR, CRLF and uncommon line separators to LF."),
++        EXPAND_TABS("expand_tabs", "Заменить табуляцию отступами", "Expand tabs", "Разворачивает табуляцию до следующей позиции, кратной четырём.", "Expands tabs to the next four-column tab stop."),
++        COLLAPSE_SPACES("collapse_spaces", "Сжать горизонтальные пробелы", "Collapse horizontal whitespace", "Заменяет серии пробелов и табуляций одним пробелом, не трогая переносы.", "Replaces horizontal whitespace runs with a single space without changing line breaks."),
++        TRIM_LINES("trim_lines", "Подровнять края строк", "Trim line edges", "Убирает горизонтальные пробелы с обоих концов каждой строки.", "Removes horizontal whitespace from both ends of each line."),
++        DROP_BLANK_LINES("drop_blank_lines", "Удалить пустые строки", "Drop blank lines", "Оставляет только строки с текстом.", "Keeps only lines containing text."),
++        COMPACT_PARAGRAPHS("compact_paragraphs", "Сжать пустые строки", "Compact paragraph gaps", "Между абзацами оставляет не более одной пустой строки.", "Keeps at most one empty line between paragraphs."),
++        DEDUP_LINES("dedup_lines", "Убрать повторы строк", "Deduplicate lines", "Оставляет первое вхождение каждой точно совпадающей строки.", "Retains the first occurrence of each identical line."),
++        SORT_LINES("sort_lines", "Отсортировать строки", "Sort lines", "Сортирует строки по кодовым единицам UTF-16.", "Sorts lines by UTF-16 code unit order."),
++        REVERSE_LINES("reverse_lines", "Развернуть порядок строк", "Reverse line order", "Меняет порядок строк, не меняя текст внутри.", "Reverses line order without changing line contents."),
++        NUMBER_LINES("number_lines", "Пронумеровать строки", "Number lines", "Добавляет номера непустым строкам.", "Adds sequential numbers to nonblank lines."),
++        BULLET_LINES("bullet_lines", "Сделать маркированный список", "Make a bullet list", "Добавляет маркер непустым строкам.", "Adds a bullet to each nonblank line."),
++        QUOTE_LINES("quote_lines", "Добавить знаки цитаты", "Quote lines", "Добавляет один уровень цитаты Markdown.", "Adds one Markdown quote level."),
++        UNQUOTE_LINES("unquote_lines", "Снять знаки цитаты", "Unquote lines", "Снимает один уровень цитаты Markdown.", "Removes one Markdown quote level."),
++        WRAP_LINES("wrap_lines", "Перенести длинные строки", "Wrap long lines", "Переносит длинные строки по словам на 72 символах; внутри слова не разрывает.", "Wraps long lines at 72 characters without breaking words."),
++        JOIN_PARAGRAPH_LINES("join_paragraph_lines", "Собрать строки в абзацы", "Join lines within paragraphs", "Склеивает соседние непустые строки пробелом; пустые строки разделяют абзацы.", "Joins adjacent nonblank lines with spaces; blank lines separate paragraphs."),
++        UPPERCASE("uppercase", "В верхний регистр", "Convert to uppercase", "Переводит текст в верхний регистр по общим правилам Unicode.", "Uppercases text using language-neutral Unicode casing."),
++        LOWERCASE("lowercase", "В нижний регистр", "Convert to lowercase", "Переводит текст в нижний регистр по общим правилам Unicode.", "Lowercases text using language-neutral Unicode casing."),
++        NORMALIZE_NFC("normalize_nfc", "Собрать составные символы", "Compose Unicode characters", "Приводит текст к Unicode NFC без транслитерации.", "Normalizes text to Unicode NFC without transliteration."),
++        TYPOGRAPHIC_DASH("typographic_dash", "Заменить двойной дефис на тире", "Replace spaced double hyphens", "Меняет « -- » на « — »; дефисы внутри слов не трогает.", "Changes spaced double hyphens into an em dash, not hyphens inside words."),
++        CHARACTER_COUNT("character_count", "Посчитать символы Unicode", "Count Unicode code points", "Показывает число кодовых точек, не меняя текст.", "Reports code points without changing the draft.", true),
++        WORD_COUNT("word_count", "Посчитать слова", "Count words", "Считает последовательности букв и цифр, включая слова с апострофом.", "Counts letter or digit groups, including words with apostrophes.", true),
++        LINE_COUNT("line_count", "Посчитать строки", "Count lines", "Показывает число строк с учётом пустых.", "Reports the line count, including blank lines.", true),
++        UTF8_SIZE("utf8_size", "Измерить объём в UTF-8", "Measure UTF-8 size", "Показывает, сколько байтов занимает черновик в UTF-8.", "Reports how many bytes the draft takes in UTF-8.", true);
++
++        public final String key, labelRu, labelEn, detailRu, detailEn;
++        public final boolean analysis;
++
++        Action(String key, String labelRu, String labelEn, String detailRu, String detailEn) {
++            this(key, labelRu, labelEn, detailRu, detailEn, false);
++        }
++
++        Action(String key, String labelRu, String labelEn, String detailRu, String detailEn, boolean analysis) {
++            this.key = key;
++            this.labelRu = labelRu;
++            this.labelEn = labelEn;
++            this.detailRu = detailRu;
++            this.detailEn = detailEn;
++            this.analysis = analysis;
++        }
++
++        public static Action fromKey(String key) {
++            for (Action action : values()) if (action.key.equals(key)) return action;
++            return null;
++        }
++    }
++
++    private SafeDraftTools() {}
++
++    public static Action fromKey(String key) { return Action.fromKey(key); }
++
++    public static String preview(Action action, String input) { return preview(action, input, false); }
++
++    /** Null means invalid input, no change, or a result outside safety bounds. Analysis is display-only. */
++    public static String preview(Action action, String input, boolean russian) {
++        if (action == null || input == null || input.length() > MAX_INPUT || !validUnicode(input)) return null;
++        if (action.analysis) return analysis(action, input, russian);
++        String result;
++        switch (action) {
++            case TRIM: result = trimWhitespace(input); break;
++            case LINE_ENDINGS: result = linesNormalized(input); break;
++            case EXPAND_TABS: result = expandTabs(input); break;
++            case COLLAPSE_SPACES: result = HORIZONTAL.matcher(input).replaceAll(" "); break;
++            case UPPERCASE: result = input.toUpperCase(Locale.ROOT); break;
++            case LOWERCASE: result = input.toLowerCase(Locale.ROOT); break;
++            case NORMALIZE_NFC: result = Normalizer.normalize(input, Normalizer.Form.NFC); break;
++            case TYPOGRAPHIC_DASH: result = SPACED_DOUBLE_HYPHEN.matcher(input).replaceAll("—"); break;
++            default: result = transformLines(action, linesNormalized(input)); break;
++        }
++        return result == null || result.equals(input) || result.length() > MAX_OUTPUT
++                || trimWhitespace(result).isEmpty() ? null : result;
++    }
++
++    private static String analysis(Action action, String input, boolean ru) {
++        int count;
++        switch (action) {
++            case CHARACTER_COUNT: count = input.codePointCount(0, input.length()); break;
++            case WORD_COUNT: count = wordCount(input); break;
++            case LINE_COUNT: count = input.isEmpty() ? 0 : linesNormalized(input).split("\\n", -1).length; break;
++            case UTF8_SIZE: count = input.getBytes(java.nio.charset.StandardCharsets.UTF_8).length; break;
++            default: return null;
++        }
++        return (ru ? action.labelRu : action.labelEn) + ": " + count;
++    }
++
++    private static boolean wordCharacter(int cp) {
++        int kind = Character.getType(cp);
++        return Character.isLetter(cp) || kind == Character.DECIMAL_DIGIT_NUMBER
++                || kind == Character.LETTER_NUMBER || kind == Character.OTHER_NUMBER;
++    }
++
++    private static int wordCount(String input) {
++        int count = 0;
++        boolean word = false;
++        for (int i = 0; i < input.length();) {
++            int cp = input.codePointAt(i);
++            i += Character.charCount(cp);
++            if (wordCharacter(cp)) {
++                if (!word) count++;
++                word = true;
++            } else if (!(word && (cp == 0x27 || cp == '’') && i < input.length()
++                    && wordCharacter(input.codePointAt(i)))) {
++                int kind = Character.getType(cp);
++                if (kind != Character.NON_SPACING_MARK && kind != Character.COMBINING_SPACING_MARK
++                        && kind != Character.ENCLOSING_MARK) word = false;
++            }
++        }
++        return count;
++    }
++
++    private static boolean horizontal(int cp) {
++        return cp == '\t' || Character.getType(cp) == Character.SPACE_SEPARATOR;
++    }
++
++    private static String trimHorizontal(String text) {
++        int a = 0, b = text.length();
++        while (a < b && horizontal(text.codePointAt(a))) a += Character.charCount(text.codePointAt(a));
++        while (b > a && horizontal(text.codePointBefore(b))) b -= Character.charCount(text.codePointBefore(b));
++        return text.substring(a, b);
++    }
++
++    private static String linesNormalized(String input) { return LINEBREAK.matcher(input).replaceAll("\n"); }
++
++    private static boolean validUnicode(String input) {
++        for (int i = 0; i < input.length(); i++) {
++            char c = input.charAt(i);
++            if (Character.isHighSurrogate(c)) {
++                if (++i >= input.length() || !Character.isLowSurrogate(input.charAt(i))) return false;
++            } else if (Character.isLowSurrogate(c) || c == 0) {
++                return false;
++            }
++        }
++        return true;
++    }
++
++    private static boolean whitespace(int cp) {
++        return Character.isWhitespace(cp) || Character.isSpaceChar(cp) || cp == 0x85;
++    }
++
++    private static String trimWhitespace(String s) {
++        int a = 0, b = s.length();
++        while (a < b) {
++            int cp = s.codePointAt(a);
++            if (!whitespace(cp)) break;
++            a += Character.charCount(cp);
++        }
++        while (b > a) {
++            int cp = s.codePointBefore(b);
++            if (!whitespace(cp)) break;
++            b -= Character.charCount(cp);
++        }
++        return s.substring(a, b);
++    }
++
++    private static String expandTabs(String input) {
++        StringBuilder result = new StringBuilder(input.length());
++        int col = 0;
++        for (int i = 0; i < input.length();) {
++            final int cp = input.codePointAt(i);
++            i += Character.charCount(cp);
++            if (cp == '\t') {
++                int spaces = 4 - (col & 3);
++                for (int j = 0; j < spaces; j++) result.append(' ');
++                col += spaces;
++            } else {
++                result.appendCodePoint(cp);
++                col = cp == '\n' || cp == '\r' || cp == 0x85 || cp == 0x2028 || cp == 0x2029 ? 0 : col + 1;
++            }
++            if (result.length() > MAX_OUTPUT) return null;
++        }
++        return result.toString();
++    }
++
++    private static String transformLines(Action action, String input) {
++        String[] lines = input.split("\\n", -1);
++        if (action == Action.SORT_LINES) {
++            Arrays.sort(lines);
++            return String.join("\n", lines);
++        }
++        if (action == Action.DEDUP_LINES) return String.join("\n", new LinkedHashSet<>(Arrays.asList(lines)));
++        if (action == Action.REVERSE_LINES) {
++            List<String> reversed = Arrays.asList(lines);
++            java.util.Collections.reverse(reversed);
++            return String.join("\n", reversed);
++        }
++        StringBuilder joined = new StringBuilder();
++        if (action == Action.JOIN_PARAGRAPH_LINES) {
++            String previous = null;
++            for (String line : lines) {
++                String item = trimWhitespace(line);
++                if (previous != null) joined.append(previous.isEmpty() || item.isEmpty() ? '\n' : ' ');
++                joined.append(item);
++                previous = item;
++            }
++            return joined.toString();
++        }
++        List<String> out = new ArrayList<>(lines.length);
++        int number = 0;
++        int bound = 0;
++        for (String line : lines) {
++            boolean blank = trimWhitespace(line).isEmpty();
++            String item;
++            switch (action) {
++                case DROP_BLANK_LINES: if (blank) continue; item = line; break;
++                case COMPACT_PARAGRAPHS:
++                    if (blank && (out.isEmpty() || out.get(out.size() - 1).isEmpty())) continue;
++                    item = blank ? "" : line; break;
++                case TRIM_LINES: item = trimHorizontal(line); break;
++                case NUMBER_LINES: item = blank ? line : (++number) + ". " + line; break;
++                case BULLET_LINES: item = blank ? line : "• " + line; break;
++                case QUOTE_LINES: item = blank ? ">" : "> " + line; break;
++                case UNQUOTE_LINES: item = QUOTE_PREFIX.matcher(line).replaceFirst(""); break;
++                case WRAP_LINES: item = wrapLine(line); break;
++                default: return null;
++            }
++            bound += item.length() + (out.isEmpty() ? 0 : 1);
++            if (bound > MAX_OUTPUT) return null;
++            out.add(item);
++        }
++        if (action == Action.COMPACT_PARAGRAPHS && !out.isEmpty() && out.get(out.size() - 1).isEmpty()) {
++            out.remove(out.size() - 1);
++        }
++        return String.join("\n", out);
++    }
++
++    private static String wrapLine(String line) {
++        if (line.codePointCount(0, line.length()) <= 72 || trimWhitespace(line).isEmpty()) return line;
++        String[] words = HORIZONTAL_ASCII.split(trimWhitespace(line));
++        if (words.length < 2) return line;
++        StringBuilder output = new StringBuilder(line.length());
++        int col = 0;
++        for (String word : words) {
++            int width = word.codePointCount(0, word.length());
++            if (col != 0) {
++                if (col + 1 + width > 72) {
++                    output.append('\n');
++                    col = 0;
++                } else {
++                    output.append(' ');
++                    col++;
++                }
++            }
++            output.append(word);
++            col += width;
++        }
++        return output.toString();
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualCapabilities.java
+@@ -0,0 +1,93 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++
++/** Stable, local presentation capability IDs. No Android dependencies or access to settings. */
++public final class SafeVisualCapabilities {
++    public enum Entry {
++        NUMBERS_EXACT("numbers_exact", "Числа без округления", "Unrounded numbers", "off", "on"),
++        CLOCK_SECONDS("clock_seconds", "Секунды в отметках времени", "Seconds in timestamps", "off", "on"),
++        LAST_SEEN_RELATIVE("last_seen_relative", "Относительное время последней активности", "Relative last-seen time", "off", "on"),
++        AVATAR_CORNERS("avatar_corners", "Скругление аватаров", "Avatar rounding", "0", "4", "8", "12", "16", "20", "24", "28"),
++        SECTION_DIVIDERS("section_dividers", "Разделители секций", "Section dividers", "hidden", "line", "segments"),
++        HEADER_STATUS_HIDDEN("header_status_hidden", "Скрыть статус в шапке", "Hide header status", "off", "on"),
++        COMPOSE_BUTTON_HIDDEN("compose_button_hidden", "Скрыть плавающую кнопку", "Hide floating button", "off", "on"),
++        CHAT_SEARCH_BAR_HIDDEN("chat_search_bar_hidden", "Скрыть строку поиска чатов", "Hide chat search bar", "off", "on"),
++        SENDER_AVATARS("sender_avatars", "Мини-аватары отправителей", "Sender mini-avatars", "off", "on"),
++        FOLDER_TAB_LABELS("folder_tab_labels", "Подписи вкладок папок", "Folder tab labels", "icons_and_titles", "titles_only", "icons_only"),
++        FOLDER_TAB_COUNTERS("folder_tab_counters", "Счётчики вкладок папок", "Folder tab counters", "all", "unmuted", "hidden"),
++        ALL_CHATS_TAB_HIDDEN("all_chats_tab_hidden", "Скрыть вкладку «Все чаты»", "Hide All Chats tab", "off", "on"),
++        SQUARE_ACTION_BUTTON("square_action_button", "Квадратная плавающая кнопка", "Square floating button", "off", "on"),
++        LOADING_STYLE("loading_style", "Новый индикатор загрузки", "New loading indicator", "off", "on"),
++        SLIDER_STYLE("slider_style", "Новый вид ползунков", "New slider design", "off", "on"),
++        SWITCH_STYLE("switch_style", "Новый вид переключателей", "New switch design", "off", "on"),
++        CHAT_HEADER_STYLE("chat_header_style", "Новый вид шапки чата", "New chat header design", "off", "on"),
++        BOTTOM_NAV_STYLE("bottom_nav_style", "Новый вид нижней панели", "New bottom navigation design", "off", "on"),
++        ACTION_BUTTON_STYLE("action_button_style", "Новый стиль плавающей кнопки", "New floating button style", "off", "on"),
++        PROFILE_ACTIONS_STYLE("profile_actions_style", "Новый вид действий профиля", "New profile actions design", "off", "on"),
++        PLAYER_STYLE("player_style", "Новый вид плеера", "New player design", "off", "on"),
++        PLAYER_COVER_COLORS("player_cover_colors", "Цвет плеера по обложке", "Player colors from artwork", "off", "on"),
++        SYSTEM_FONTS("system_fonts", "Системные шрифты", "System fonts", "off", "on"),
++        AVATAR_ANIMATION("avatar_animation", "Плавная анимация аватара", "Fluid avatar animation", "off", "on"),
++        PREDICTIVE_BACK_INTENSITY("predictive_back_intensity", "Интенсивность анимации «Назад»", "Predictive back intensity", "0", "0.5", "1", "1.5", "2"),
++        TRANSITION_ANIMATION("transition_animation", "Анимация переходов", "Screen transition animation", "default", "aosp", "spring"),
++        BOTTOM_NAV_LABELS_HIDDEN("bottom_nav_labels_hidden", "Скрыть подписи нижней панели", "Hide bottom navigation labels", "off", "on"),
++        STICKER_SCALE("sticker_scale", "Размер стикеров", "Sticker size", "4", "6", "8", "10", "12", "14", "16", "18", "20"),
++        STICKER_TIMESTAMP("sticker_timestamp", "Отметка времени на стикере", "Sticker timestamp", "default", "side", "hidden"),
++        STICKER_CORNERS("sticker_corners", "Скругление стикеров", "Sticker corners", "default", "rounded", "bubble"),
++        CHANNEL_POSTS_WIDE("channel_posts_wide", "Широкие публикации в каналах", "Wide posts in channels", "off", "on"),
++        KEYBOARD_ON_SCROLL("keyboard_on_scroll", "Скрывать клавиатуру при прокрутке", "Hide keyboard on scroll", "off", "on"),
++        MENTIONS_COMMAS("mentions_commas", "Запятая после упоминания", "Comma after a mention", "off", "on"),
++        MESSAGE_MENU_GROUPS("message_menu_groups", "Группировать действия меню сообщения", "Group message menu actions", "off", "on"),
++        FORWARD_COUNT("forward_count", "Показывать число пересылок", "Show forward count", "off", "on"),
++        SHARE_BUTTON_HIDDEN("share_button_hidden", "Скрыть кнопку «Поделиться»", "Hide the Share button", "off", "on"),
++        VIDEO_SEEK_STEP("video_seek_step", "Шаг перемотки видео двойным нажатием", "Video double-tap seek step", "5", "10", "15", "30"),
++        VIDEO_PAUSE_ON_MINIMIZE("video_pause_on_minimize", "Пауза видео при сворачивании", "Pause video on minimize", "off", "on"),
++        VOICE_PAUSE_ON_MINIMIZE("voice_pause_on_minimize", "Пауза голосовых при сворачивании", "Pause voice messages on minimize", "off", "on"),
++        ROUND_VIDEO_PAUSE_ON_MINIMIZE("round_video_pause_on_minimize", "Пауза видеосообщений при сворачивании", "Pause round video messages on minimize", "off", "on"),
++        SNOW_ANIMATION("snow_animation", "Снежная анимация", "Snow animation", "off", "on"),
++        PROFILE_START_TAB("profile_start_tab", "Начальная вкладка профиля", "Initial profile tab", "default", "media", "common_groups"),
++        TABLET_LEFT_PANE_WIDTH("tablet_left_pane_width", "Ширина списка чатов на планшете", "Tablet chat list width", "0.30", "0.35", "0.40", "0.45"),
++        CHATS_HEADER_TITLE("chats_header_title", "Заголовок списка чатов", "Chat list header title", "app", "chats"),
++        VOLUME_UNMUTE_VIDEO("volume_unmute_video", "Включать звук видео кнопками громкости", "Unmute videos with volume buttons", "off", "on"),
++        GREETING_STICKER_HIDDEN("greeting_sticker_hidden", "Скрыть стикер приветствия", "Hide the greeting sticker", "off", "on"),
++        COPY_PHOTO_ACTION_VISIBLE("copy_photo_action_visible", "Показывать действие «Копировать фото»", "Show the Copy Photo action", "off", "on");
++
++        public final String id;
++        private final String ru, en;
++        private final List<String> values;
++
++        Entry(String id, String ru, String en, String... values) {
++            this.id = id;
++            this.ru = ru;
++            this.en = en;
++            ArrayList<String> choices = new ArrayList<>(values.length);
++            Collections.addAll(choices, values);
++            this.values = Collections.unmodifiableList(choices);
++        }
++        public String label(boolean russian) { return russian ? ru : en; }
++        public List<String> choices() { return values; }
++        public boolean accepts(String candidate) { return candidate != null && values.contains(candidate); }
++    }
++
++    private static final Map<String, Entry> BY_ID;
++    private static final List<Entry> ENTRIES;
++    static {
++        Map<String, Entry> lookup = new LinkedHashMap<>();
++        for (Entry entry : Entry.values()) {
++            if (lookup.put(entry.id, entry) != null) throw new IllegalStateException("Duplicate preset capability");
++        }
++        BY_ID = Collections.unmodifiableMap(lookup);
++        ENTRIES = Collections.unmodifiableList(new ArrayList<>(lookup.values()));
++    }
++
++    private SafeVisualCapabilities() {}
++
++    public static Entry find(String id) { return id == null ? null : BY_ID.get(id); }
++    public static List<Entry> entries() { return ENTRIES; }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualCapabilityHost.java
+@@ -0,0 +1,291 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import android.os.Looper;
++import com.exteragram.messenger.DefaultProfileTab;
++import com.exteragram.messenger.DividerStyle;
++import com.exteragram.messenger.ExteraConfig;
++import com.exteragram.messenger.StickerTimeMode;
++import com.exteragram.messenger.TabCounterMode;
++import com.exteragram.messenger.TabIconsMode;
++import com.exteragram.messenger.TransitionAnimation;
++import java.util.Set;
++
++/** App-owned preference bridge. The file never receives this API or the preferences. */
++public final class SafeVisualCapabilityHost {
++    private SafeVisualCapabilityHost() {}
++
++    /**
++     * Applies exactly one user-selected setting. The host must supply the currently enabled
++     * grant set (never the file's requested capability list) and call on the UI thread.
++     * Invalid candidates cannot change any local settings. Existing screens may require reopening.
++     */
++    public static boolean apply(
++            SafeVisualCapabilities.Entry entry, String value, Set<SafeVisualCapabilities.Entry> grants) {
++        if (entry == null || !entry.accepts(value) || grants == null || !grants.contains(entry)
++                || Looper.myLooper() != Looper.getMainLooper()) return false;
++        switch (entry) {
++            case NUMBERS_EXACT: ExteraConfig.setDisableNumberRounding("on".equals(value)); return true;
++            case CLOCK_SECONDS: ExteraConfig.setFormatTimeWithSeconds("on".equals(value)); return true;
++            case LAST_SEEN_RELATIVE: ExteraConfig.setRelativeLastSeen("on".equals(value)); return true;
++            case AVATAR_CORNERS:
++                switch (value) {
++                    case "0": ExteraConfig.setAvatarCorners(0f); return true;
++                    case "4": ExteraConfig.setAvatarCorners(4f); return true;
++                    case "8": ExteraConfig.setAvatarCorners(8f); return true;
++                    case "12": ExteraConfig.setAvatarCorners(12f); return true;
++                    case "16": ExteraConfig.setAvatarCorners(16f); return true;
++                    case "20": ExteraConfig.setAvatarCorners(20f); return true;
++                    case "24": ExteraConfig.setAvatarCorners(24f); return true;
++                    case "28": ExteraConfig.setAvatarCorners(28f); return true;
++                    default: return false;
++                }
++            case SECTION_DIVIDERS:
++                switch (value) {
++                    case "hidden": ExteraConfig.setDividerStyle(DividerStyle.HIDDEN); return true;
++                    case "line": ExteraConfig.setDividerStyle(DividerStyle.LINE); return true;
++                    case "segments": ExteraConfig.setDividerStyle(DividerStyle.SEGMENTS); return true;
++                    default: return false;
++                }
++            case HEADER_STATUS_HIDDEN: ExteraConfig.setHideActionBarStatus("on".equals(value)); return true;
++            case COMPOSE_BUTTON_HIDDEN: ExteraConfig.setHideFloatingButton("on".equals(value)); return true;
++            case CHAT_SEARCH_BAR_HIDDEN: ExteraConfig.setHideDialogsSearchBar("on".equals(value)); return true;
++            case SENDER_AVATARS: ExteraConfig.setSenderMiniAvatars("on".equals(value)); return true;
++            case FOLDER_TAB_LABELS:
++                switch (value) {
++                    case "icons_and_titles": ExteraConfig.setTabIcons(TabIconsMode.ICONS_AND_TITLES); return true;
++                    case "titles_only": ExteraConfig.setTabIcons(TabIconsMode.TITLES_ONLY); return true;
++                    case "icons_only": ExteraConfig.setTabIcons(TabIconsMode.ICONS_ONLY); return true;
++                    default: return false;
++                }
++            case FOLDER_TAB_COUNTERS:
++                switch (value) {
++                    case "all": ExteraConfig.setTabCounterMode(TabCounterMode.ALL); return true;
++                    case "unmuted": ExteraConfig.setTabCounterMode(TabCounterMode.UNMUTED); return true;
++                    case "hidden": ExteraConfig.setTabCounterMode(TabCounterMode.HIDDEN); return true;
++                    default: return false;
++                }
++            case ALL_CHATS_TAB_HIDDEN: ExteraConfig.setHideAllChats("on".equals(value)); return true;
++            case SQUARE_ACTION_BUTTON: ExteraConfig.setSquareFab("on".equals(value)); return true;
++            case LOADING_STYLE: ExteraConfig.setNewLoadingStyle("on".equals(value)); return true;
++            case SLIDER_STYLE: ExteraConfig.setNewSliderStyle("on".equals(value)); return true;
++            case SWITCH_STYLE: ExteraConfig.setNewSwitchStyle("on".equals(value)); return true;
++            case CHAT_HEADER_STYLE: ExteraConfig.setNewChatHeaderStyle("on".equals(value)); return true;
++            case BOTTOM_NAV_STYLE: ExteraConfig.setNewNavigationBarStyle("on".equals(value)); return true;
++            case ACTION_BUTTON_STYLE: ExteraConfig.setNewFabStyle("on".equals(value)); return true;
++            case PROFILE_ACTIONS_STYLE: ExteraConfig.setNewProfileActionsStyle("on".equals(value)); return true;
++            case PLAYER_STYLE: ExteraConfig.setNewPlayerStyle("on".equals(value)); return true;
++            case PLAYER_COVER_COLORS: ExteraConfig.setPlayerCoverColors("on".equals(value)); return true;
++            case SYSTEM_FONTS: ExteraConfig.setUseSystemFonts("on".equals(value)); return true;
++            case AVATAR_ANIMATION: ExteraConfig.setGooeyAvatarAnimation("on".equals(value)); return true;
++            case PREDICTIVE_BACK_INTENSITY:
++                switch (value) {
++                    case "0": ExteraConfig.setPredictiveBackIntensity(0f); return true;
++                    case "0.5": ExteraConfig.setPredictiveBackIntensity(0.5f); return true;
++                    case "1": ExteraConfig.setPredictiveBackIntensity(1f); return true;
++                    case "1.5": ExteraConfig.setPredictiveBackIntensity(1.5f); return true;
++                    case "2": ExteraConfig.setPredictiveBackIntensity(2f); return true;
++                    default: return false;
++                }
++            case TRANSITION_ANIMATION:
++                switch (value) {
++                    case "default": ExteraConfig.setTransitionAnimation(TransitionAnimation.DEFAULT); return true;
++                    case "aosp": ExteraConfig.setTransitionAnimation(TransitionAnimation.AOSP); return true;
++                    case "spring": ExteraConfig.setTransitionAnimation(TransitionAnimation.SPRING); return true;
++                    default: return false;
++                }
++            case BOTTOM_NAV_LABELS_HIDDEN: ExteraConfig.setHideNavigationBarLabels("on".equals(value)); return true;
++            case STICKER_SCALE:
++                switch (value) {
++                    case "4": ExteraConfig.setStickerSize(4f); return true;
++                    case "6": ExteraConfig.setStickerSize(6f); return true;
++                    case "8": ExteraConfig.setStickerSize(8f); return true;
++                    case "10": ExteraConfig.setStickerSize(10f); return true;
++                    case "12": ExteraConfig.setStickerSize(12f); return true;
++                    case "14": ExteraConfig.setStickerSize(14f); return true;
++                    case "16": ExteraConfig.setStickerSize(16f); return true;
++                    case "18": ExteraConfig.setStickerSize(18f); return true;
++                    case "20": ExteraConfig.setStickerSize(20f); return true;
++                    default: return false;
++                }
++            case STICKER_TIMESTAMP:
++                switch (value) {
++                    case "default": ExteraConfig.setStickerTimeMode(StickerTimeMode.DEFAULT); return true;
++                    case "side": ExteraConfig.setStickerTimeMode(StickerTimeMode.SIDE); return true;
++                    case "hidden": ExteraConfig.setStickerTimeMode(StickerTimeMode.HIDDEN); return true;
++                    default: return false;
++                }
++            case STICKER_CORNERS:
++                switch (value) {
++                    case "default": ExteraConfig.setStickerShape(0); return true;
++                    case "rounded": ExteraConfig.setStickerShape(1); return true;
++                    case "bubble": ExteraConfig.setStickerShape(2); return true;
++                    default: return false;
++                }
++            case CHANNEL_POSTS_WIDE: ExteraConfig.setWidePostsInChannels("on".equals(value)); return true;
++            case KEYBOARD_ON_SCROLL: ExteraConfig.setHideKeyboardOnScroll("on".equals(value)); return true;
++            case MENTIONS_COMMAS: ExteraConfig.setAddCommaAfterMention("on".equals(value)); return true;
++            case MESSAGE_MENU_GROUPS: ExteraConfig.setGroupMessageMenu("on".equals(value)); return true;
++            case FORWARD_COUNT: ExteraConfig.setShowForwardsCount("on".equals(value)); return true;
++            case SHARE_BUTTON_HIDDEN: ExteraConfig.setHideShareButton("on".equals(value)); return true;
++            case VIDEO_SEEK_STEP:
++                switch (value) {
++                    case "5": ExteraConfig.setDoubleTapSeekDuration(0); return true;
++                    case "10": ExteraConfig.setDoubleTapSeekDuration(1); return true;
++                    case "15": ExteraConfig.setDoubleTapSeekDuration(2); return true;
++                    case "30": ExteraConfig.setDoubleTapSeekDuration(3); return true;
++                    default: return false;
++                }
++            case VIDEO_PAUSE_ON_MINIMIZE: ExteraConfig.setPauseOnMinimizeVideo("on".equals(value)); return true;
++            case VOICE_PAUSE_ON_MINIMIZE: ExteraConfig.setPauseOnMinimizeVoice("on".equals(value)); return true;
++            case ROUND_VIDEO_PAUSE_ON_MINIMIZE: ExteraConfig.setPauseOnMinimizeRound("on".equals(value)); return true;
++            case SNOW_ANIMATION: ExteraConfig.setForceSnow("on".equals(value)); return true;
++            case PROFILE_START_TAB:
++                switch (value) {
++                    case "default": ExteraConfig.setDefaultProfileTab(DefaultProfileTab.DEFAULT); return true;
++                    case "media": ExteraConfig.setDefaultProfileTab(DefaultProfileTab.MEDIA); return true;
++                    case "common_groups": ExteraConfig.setDefaultProfileTab(DefaultProfileTab.COMMON_GROUPS); return true;
++                    default: return false;
++                }
++            case TABLET_LEFT_PANE_WIDTH:
++                switch (value) {
++                    case "0.30": ExteraConfig.setTabletLeftFraction(0.30f); return true;
++                    case "0.35": ExteraConfig.setTabletLeftFraction(0.35f); return true;
++                    case "0.40": ExteraConfig.setTabletLeftFraction(0.40f); return true;
++                    case "0.45": ExteraConfig.setTabletLeftFraction(0.45f); return true;
++                    default: return false;
++                }
++            case CHATS_HEADER_TITLE:
++                switch (value) {
++                    case "app": ExteraConfig.setTitleText(0); return true;
++                    case "chats": ExteraConfig.setTitleText(3); return true;
++                    default: return false;
++                }
++            case VOLUME_UNMUTE_VIDEO: ExteraConfig.setUnmuteWithVolumeButtons("on".equals(value)); return true;
++            case GREETING_STICKER_HIDDEN: ExteraConfig.setDisableGreetingSticker("on".equals(value)); return true;
++            case COPY_PHOTO_ACTION_VISIBLE: ExteraConfig.setShowCopyPhotoButton("on".equals(value)); return true;
++            default: return false;
++        }
++    }
++
++    /** Host UI only. Null means an existing setting lies outside our safe preset choices. */
++    public static String current(SafeVisualCapabilities.Entry entry) {
++        if (entry == null || Looper.myLooper() != Looper.getMainLooper()) return null;
++        switch (entry) {
++            case NUMBERS_EXACT: return ExteraConfig.getDisableNumberRounding() ? "on" : "off";
++            case CLOCK_SECONDS: return ExteraConfig.getFormatTimeWithSeconds() ? "on" : "off";
++            case LAST_SEEN_RELATIVE: return ExteraConfig.getRelativeLastSeen() ? "on" : "off";
++            case AVATAR_CORNERS:
++                if (ExteraConfig.getAvatarCorners() == 0f) return "0";
++                if (ExteraConfig.getAvatarCorners() == 4f) return "4";
++                if (ExteraConfig.getAvatarCorners() == 8f) return "8";
++                if (ExteraConfig.getAvatarCorners() == 12f) return "12";
++                if (ExteraConfig.getAvatarCorners() == 16f) return "16";
++                if (ExteraConfig.getAvatarCorners() == 20f) return "20";
++                if (ExteraConfig.getAvatarCorners() == 24f) return "24";
++                if (ExteraConfig.getAvatarCorners() == 28f) return "28";
++                return null;
++            case SECTION_DIVIDERS:
++                if (ExteraConfig.getDividerStyle() == DividerStyle.HIDDEN) return "hidden";
++                if (ExteraConfig.getDividerStyle() == DividerStyle.LINE) return "line";
++                if (ExteraConfig.getDividerStyle() == DividerStyle.SEGMENTS) return "segments";
++                return null;
++            case HEADER_STATUS_HIDDEN: return ExteraConfig.getHideActionBarStatus() ? "on" : "off";
++            case COMPOSE_BUTTON_HIDDEN: return ExteraConfig.getHideFloatingButton() ? "on" : "off";
++            case CHAT_SEARCH_BAR_HIDDEN: return ExteraConfig.getHideDialogsSearchBar() ? "on" : "off";
++            case SENDER_AVATARS: return ExteraConfig.getSenderMiniAvatars() ? "on" : "off";
++            case FOLDER_TAB_LABELS:
++                if (ExteraConfig.getTabIcons() == TabIconsMode.ICONS_AND_TITLES) return "icons_and_titles";
++                if (ExteraConfig.getTabIcons() == TabIconsMode.TITLES_ONLY) return "titles_only";
++                if (ExteraConfig.getTabIcons() == TabIconsMode.ICONS_ONLY) return "icons_only";
++                return null;
++            case FOLDER_TAB_COUNTERS:
++                if (ExteraConfig.getTabCounterMode() == TabCounterMode.ALL) return "all";
++                if (ExteraConfig.getTabCounterMode() == TabCounterMode.UNMUTED) return "unmuted";
++                if (ExteraConfig.getTabCounterMode() == TabCounterMode.HIDDEN) return "hidden";
++                return null;
++            case ALL_CHATS_TAB_HIDDEN: return ExteraConfig.getHideAllChats() ? "on" : "off";
++            case SQUARE_ACTION_BUTTON: return ExteraConfig.getSquareFab() ? "on" : "off";
++            case LOADING_STYLE: return ExteraConfig.getNewLoadingStyle() ? "on" : "off";
++            case SLIDER_STYLE: return ExteraConfig.getNewSliderStyle() ? "on" : "off";
++            case SWITCH_STYLE: return ExteraConfig.getNewSwitchStyle() ? "on" : "off";
++            case CHAT_HEADER_STYLE: return ExteraConfig.getNewChatHeaderStyle() ? "on" : "off";
++            case BOTTOM_NAV_STYLE: return ExteraConfig.getNewNavigationBarStyle() ? "on" : "off";
++            case ACTION_BUTTON_STYLE: return ExteraConfig.getNewFabStyle() ? "on" : "off";
++            case PROFILE_ACTIONS_STYLE: return ExteraConfig.getNewProfileActionsStyle() ? "on" : "off";
++            case PLAYER_STYLE: return ExteraConfig.getNewPlayerStyle() ? "on" : "off";
++            case PLAYER_COVER_COLORS: return ExteraConfig.getPlayerCoverColors() ? "on" : "off";
++            case SYSTEM_FONTS: return ExteraConfig.getUseSystemFonts() ? "on" : "off";
++            case AVATAR_ANIMATION: return ExteraConfig.getGooeyAvatarAnimation() ? "on" : "off";
++            case PREDICTIVE_BACK_INTENSITY:
++                if (ExteraConfig.getPredictiveBackIntensity() == 0f) return "0";
++                if (ExteraConfig.getPredictiveBackIntensity() == 0.5f) return "0.5";
++                if (ExteraConfig.getPredictiveBackIntensity() == 1f) return "1";
++                if (ExteraConfig.getPredictiveBackIntensity() == 1.5f) return "1.5";
++                if (ExteraConfig.getPredictiveBackIntensity() == 2f) return "2";
++                return null;
++            case TRANSITION_ANIMATION:
++                if (ExteraConfig.getTransitionAnimation() == TransitionAnimation.DEFAULT) return "default";
++                if (ExteraConfig.getTransitionAnimation() == TransitionAnimation.AOSP) return "aosp";
++                if (ExteraConfig.getTransitionAnimation() == TransitionAnimation.SPRING) return "spring";
++                return null;
++            case BOTTOM_NAV_LABELS_HIDDEN: return ExteraConfig.getHideNavigationBarLabels() ? "on" : "off";
++            case STICKER_SCALE:
++                if (ExteraConfig.getStickerSize() == 4f) return "4";
++                if (ExteraConfig.getStickerSize() == 6f) return "6";
++                if (ExteraConfig.getStickerSize() == 8f) return "8";
++                if (ExteraConfig.getStickerSize() == 10f) return "10";
++                if (ExteraConfig.getStickerSize() == 12f) return "12";
++                if (ExteraConfig.getStickerSize() == 14f) return "14";
++                if (ExteraConfig.getStickerSize() == 16f) return "16";
++                if (ExteraConfig.getStickerSize() == 18f) return "18";
++                if (ExteraConfig.getStickerSize() == 20f) return "20";
++                return null;
++            case STICKER_TIMESTAMP:
++                if (ExteraConfig.getStickerTimeMode() == StickerTimeMode.DEFAULT) return "default";
++                if (ExteraConfig.getStickerTimeMode() == StickerTimeMode.SIDE) return "side";
++                if (ExteraConfig.getStickerTimeMode() == StickerTimeMode.HIDDEN) return "hidden";
++                return null;
++            case STICKER_CORNERS:
++                if (ExteraConfig.getStickerShape() == 0) return "default";
++                if (ExteraConfig.getStickerShape() == 1) return "rounded";
++                if (ExteraConfig.getStickerShape() == 2) return "bubble";
++                return null;
++            case CHANNEL_POSTS_WIDE: return ExteraConfig.getWidePostsInChannels() ? "on" : "off";
++            case KEYBOARD_ON_SCROLL: return ExteraConfig.getHideKeyboardOnScroll() ? "on" : "off";
++            case MENTIONS_COMMAS: return ExteraConfig.getAddCommaAfterMention() ? "on" : "off";
++            case MESSAGE_MENU_GROUPS: return ExteraConfig.getGroupMessageMenu() ? "on" : "off";
++            case FORWARD_COUNT: return ExteraConfig.getShowForwardsCount() ? "on" : "off";
++            case SHARE_BUTTON_HIDDEN: return ExteraConfig.getHideShareButton() ? "on" : "off";
++            case VIDEO_SEEK_STEP:
++                if (ExteraConfig.getDoubleTapSeekDuration() == 0) return "5";
++                if (ExteraConfig.getDoubleTapSeekDuration() == 1) return "10";
++                if (ExteraConfig.getDoubleTapSeekDuration() == 2) return "15";
++                if (ExteraConfig.getDoubleTapSeekDuration() == 3) return "30";
++                return null;
++            case VIDEO_PAUSE_ON_MINIMIZE: return ExteraConfig.getPauseOnMinimizeVideo() ? "on" : "off";
++            case VOICE_PAUSE_ON_MINIMIZE: return ExteraConfig.getPauseOnMinimizeVoice() ? "on" : "off";
++            case ROUND_VIDEO_PAUSE_ON_MINIMIZE: return ExteraConfig.getPauseOnMinimizeRound() ? "on" : "off";
++            case SNOW_ANIMATION: return ExteraConfig.getForceSnow() ? "on" : "off";
++            case PROFILE_START_TAB:
++                if (ExteraConfig.getDefaultProfileTab() == DefaultProfileTab.DEFAULT) return "default";
++                if (ExteraConfig.getDefaultProfileTab() == DefaultProfileTab.MEDIA) return "media";
++                if (ExteraConfig.getDefaultProfileTab() == DefaultProfileTab.COMMON_GROUPS) return "common_groups";
++                return null;
++            case TABLET_LEFT_PANE_WIDTH:
++                if (ExteraConfig.getTabletLeftFraction() == 0.30f) return "0.30";
++                if (ExteraConfig.getTabletLeftFraction() == 0.35f) return "0.35";
++                if (ExteraConfig.getTabletLeftFraction() == 0.40f) return "0.40";
++                if (ExteraConfig.getTabletLeftFraction() == 0.45f) return "0.45";
++                return null;
++            case CHATS_HEADER_TITLE:
++                if (ExteraConfig.getTitleText() == 0) return "app";
++                if (ExteraConfig.getTitleText() == 3) return "chats";
++                return null;
++            case VOLUME_UNMUTE_VIDEO: return ExteraConfig.getUnmuteWithVolumeButtons() ? "on" : "off";
++            case GREETING_STICKER_HIDDEN: return ExteraConfig.getDisableGreetingSticker() ? "on" : "off";
++            case COPY_PHOTO_ACTION_VISIBLE: return ExteraConfig.getShowCopyPhotoButton() ? "on" : "off";
++            default: return null;
++        }
++    }
++}
+--- /dev/null
++++ b/Tools/safegram/SafeDraftToolsTest.java
+@@ -0,0 +1,86 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import java.util.HashSet;
++import java.util.Locale;
++import java.util.Objects;
++
++import static io.safegram.plugins.SafeDraftTools.Action.*;
++
++public final class SafeDraftToolsTest {
++    private static int checks;
++    private static void eq(Object expected, Object actual) {
++        checks++;
++        if (!Objects.equals(expected, actual))
++            throw new AssertionError("check " + checks + ": expected " + expected + ", got " + actual);
++    }
++    private static void check(SafeDraftTools.Action action, String input, String output) {
++        eq(output, SafeDraftTools.preview(action, input));
++    }
++    public static void main(String[] args) {
++        check(TRIM, "\u00a0 Привет \n", "Привет");
++        check(LINE_ENDINGS, "a\rb\r\nc\u2028d\u0085e", "a\nb\nc\nd\ne");
++        check(EXPAND_TABS, "a\tb\n\t🟡\tx", "a   b\n    🟡   x");
++        check(COLLAPSE_SPACES, "a\t\u00a0   b\nc", "a b\nc");
++        check(TRIM_LINES, "  hello\t\n\u00a0 x ", "hello\nx");
++        check(DROP_BLANK_LINES, " \nx\n\t\ny\n", "x\ny");
++        check(COMPACT_PARAGRAPHS, "\na\n \n\n\nb\n\n", "a\n\nb");
++        check(DEDUP_LINES, "b\na\nb\na\n b", "b\na\n b");
++        check(SORT_LINES, "3\n2\n1", "1\n2\n3");
++        check(REVERSE_LINES, "3\n2\n4", "4\n2\n3");
++        check(NUMBER_LINES, "яблоко\n\nвишня", "1. яблоко\n\n2. вишня");
++        check(BULLET_LINES, "яблоко\n\nвишня", "• яблоко\n\n• вишня");
++        check(QUOTE_LINES, "a\n\nb", "> a\n>\n> b");
++        check(UNQUOTE_LINES, "> a\n>>b\n>", "a\n>b\n");
++        String a = "a".repeat(71);
++        check(WRAP_LINES, a + " 🟡 cd", a + "\n🟡 cd");
++        check(WRAP_LINES, "🟡".repeat(200), null);
++        check(JOIN_PARAGRAPH_LINES, "a\nb\n\n c \nd", "a b\n\nc d");
++        check(UPPERCASE, "i рус", "I РУС");
++        check(LOWERCASE, "I РУС", "i рус");
++        check(NORMALIZE_NFC, "е\u0308", "ё");
++        check(TYPOGRAPHIC_DASH, "x -- -- x-y", "x — — x-y");
++        check(CHARACTER_COUNT, "a🟡", "Count Unicode code points: 2");
++        check(WORD_COUNT, "don't, слово 12… Étе\u0301", "Count words: 4");
++        check(WORD_COUNT, "a'".repeat(2047) + "a", "Count words: 1");
++        check(WORD_COUNT, "e\u0301nergie", "Count words: 1");
++        check(LINE_COUNT, "a\r\n\r\n", "Count lines: 3");
++        check(LINE_COUNT, "", "Count lines: 0");
++        check(UTF8_SIZE, "a🟡я", "Measure UTF-8 size: 7");
++        eq("Посчитать строки: 1", SafeDraftTools.preview(LINE_COUNT, "a", true));
++        check(TRIM, " \n ", null);
++        check(TRIM, "unchanged", null);
++        check(UPPERCASE, null, null);
++        check(UPPERCASE, "a".repeat(4097), null);
++        check(UPPERCASE, "\ud800a", null);
++        check(UPPERCASE, "a\udc00", null);
++        check(UPPERCASE, "a\u0000", null);
++        check(EXPAND_TABS, "\t".repeat(4090) + "a", null);
++        check(NUMBER_LINES, "a\n".repeat(2048), null);
++        check(UNQUOTE_LINES, "> \n >".trim(), "\n >");
++        check(UNQUOTE_LINES, "> \n>", null);
++        eq(null, SafeDraftTools.preview(null, "input"));
++        eq(null, SafeDraftTools.fromKey("session"));
++        eq(null, SafeDraftTools.fromKey("run_dex"));
++        eq(null, SafeDraftTools.fromKey(null));
++        eq(24, SafeDraftTools.Action.values().length);
++        HashSet<String> keys = new HashSet<>();
++        int analyses = 0;
++        for (SafeDraftTools.Action action : SafeDraftTools.Action.values()) {
++            eq(true, keys.add(action.key));
++            eq(action, SafeDraftTools.fromKey(action.key));
++            eq(false, action.labelRu.equals(action.labelEn));
++            eq(false, action.detailRu.equals(action.detailEn));
++            if (action.analysis) analyses++;
++        }
++        eq(4, analyses);
++        Locale prev = Locale.getDefault();
++        try {
++            Locale.setDefault(Locale.forLanguageTag("tr-TR"));
++            check(UPPERCASE, "i", "I");
++        } finally {
++            Locale.setDefault(prev);
++        }
++        System.out.println("SafeDraftTools: " + checks + " checks passed");
++    }
++}
+--- /dev/null
++++ b/Tools/safegram/SafeVisualCapabilitiesTest.java
+@@ -0,0 +1,46 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import java.util.HashSet;
++import java.util.Locale;
++
++public final class SafeVisualCapabilitiesTest {
++    private static int checks;
++
++    public static void main(String[] args) {
++        final int passed = run();
++        System.out.println("SafeGram visual capability catalog: " + passed + " checks passed.");
++    }
++
++    public static int run() {
++        checks = 0;
++        check(SafeVisualCapabilities.entries().size() == 47, "47 selectable capabilities");
++        HashSet<String> ids = new HashSet<>();
++        for (SafeVisualCapabilities.Entry entry : SafeVisualCapabilities.entries()) {
++            check(entry.id.matches("[a-z][a-z0-9_]+") && ids.add(entry.id), "unique canonical ID");
++            check(SafeVisualCapabilities.find(entry.id) == entry, "catalog roundtrip");
++            check(SafeVisualCapabilities.find(entry.id.toUpperCase(Locale.ROOT)) == null, "no ID aliases");
++            check(!entry.label(false).isEmpty() && !entry.label(true).isEmpty(), "localized labels");
++            check(entry.choices().size() >= 2 && entry.choices().size() == new HashSet<>(entry.choices()).size(), "explicit choices");
++            check(!entry.accepts(null) && !entry.accepts("invalid") && !entry.accepts(" on"), "invalid choices rejected");
++            for (String value : entry.choices())
++                check(entry.accepts(value), "approved choice");
++            try {
++                entry.choices().add("illegal");
++                throw new AssertionError("mutable choices");
++            } catch (UnsupportedOperationException expected) {
++                ++checks;
++            }
++        }
++        check(SafeVisualCapabilities.find(null) == null, "missing ID");
++        check(SafeVisualCapabilities.find("session") == null && SafeVisualCapabilities.find("network") == null, "no account or network grants");
++        check(!SafeVisualCapabilities.Entry.PREDICTIVE_BACK_INTENSITY.accepts("NaN"), "non-finite not allowed");
++        check(!SafeVisualCapabilities.Entry.STICKER_SCALE.accepts("21"), "bounds");
++        return checks;
++    }
++
++    private static void check(boolean result, String description) {
++        if (!result) throw new AssertionError(description);
++        ++checks;
++    }
++}
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReview.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReview.java
+@@ -32,7 +32,7 @@
+     private SafePluginReview() {}
+ 
+     public static boolean isResult(long value) {
+-        return isVisualResult(value) || SafeHookPolicy.isReview(value) || (value <= UNAVAILABLE && value >= BLOCK_EXECUTION)
++        return isVisualResult(value) || SafeHookPolicy.isReview(value) || SafeAbilityPolicy.group(value) != null || (value <= UNAVAILABLE && value >= BLOCK_EXECUTION)
+                 || blockedCapabilities(value) != 0;
+     }
+ 
+@@ -53,6 +53,8 @@
+             if (SafeVisualPolicy.isApprovedReview(style)) return style;
+             long hooks = SafeHookPolicy.review(data);
+             if (SafeHookPolicy.isReview(hooks)) return hooks;
++            long ability = SafeAbilityPolicy.review(data);
++            if (SafeAbilityPolicy.group(ability) != null) return ability;
+         }
+ 
+         if (magic(data, 'd', 'e', 'x', '\n') || magic(data, 'c', 'd', 'e', 'x')) {
+@@ -81,7 +83,8 @@
+             char c = source.charAt(i);
+             if (c < ' ' && c != '\r' && c != '\n' && c != '\t') return BINARY_UNSUPPORTED;
+         }
+-        if (source.startsWith("safegram-visual-") || source.startsWith("safegram-hooks-")) {
++        if (source.startsWith("safegram-visual-") || source.startsWith("safegram-hooks-")
++                || source.startsWith("safegram-tools-") || source.startsWith("safegram-controls-")) {
+             int mask = 0;
+             for (String line : source.split("\\r?\\n")) {
+                 int equal = line.indexOf('=');
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginInventory.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginInventory.java
+@@ -99,7 +99,8 @@
+                 || name.endsWith(".class")) return Format.CODE;
+         if (SafeVisualPolicy.isVisualName(name)) {
+             if (SafeVisualPolicy.isApprovedStyle(SafeVisualPolicy.parse(data))
+-                    || SafeHookPolicy.isReview(SafeHookPolicy.review(data))) return Format.PRESET;
++                    || SafeHookPolicy.isReview(SafeHookPolicy.review(data))
++                    || SafeAbilityPolicy.group(SafeAbilityPolicy.review(data)) != null) return Format.PRESET;
+             return name.endsWith(".plugin") ? Format.CODE : Format.OTHER;
+         }
+         return Format.OTHER;
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java
+@@ -24,7 +24,7 @@
+         try {
+             return prefs(context).getLong(key, 0L);
+         } catch (ClassCastException oldFormat) {
+-            try { return prefs(context).getInt(key, 0); }
++            try { return prefs(context).getInt(key, 0) & 0xFFFL; }
+             catch (ClassCastException invalid) { return 0L; }
+         }
+     }
+--- a/TMessagesProj/src/main/java/io/safegram/SafeGramStrings.java
++++ b/TMessagesProj/src/main/java/io/safegram/SafeGramStrings.java
+@@ -23,6 +23,11 @@
+         return app.createConfigurationContext(config);
+     }
+ 
++    public static boolean isRussian() {
++        Locale locale = LocaleController.getInstance().getCurrentLocale();
++        return locale != null && "ru".equals(locale.getLanguage());
++    }
++
+     public static String text(@StringRes int id) {
+         return localizedContext().getString(id);
+     }
+--- a/TMessagesProj/src/main/res/values/safegram.xml
++++ b/TMessagesProj/src/main/res/values/safegram.xml
+@@ -1,9 +1,9 @@
+ <resources>
+     <string name="SafeGramBasedOn">Based on exteraGram</string>
+     <string name="SafeGramPluginProtection">Plugins and protection</string>
+-    <string name="SafeGramPresentationOnly">Appearance only</string>
++    <string name="SafeGramPresentationOnly">Plugin capabilities</string>
+     <string name="SafeGramPluginBoundary">The Android plugin process has no access to your session, microphone, photos or videos. SafeGram rejects executable plugins and does not allow a plugin to install an APK.</string>
+-    <string name="SafeGramPluginHowTo">Choose a file here or open a supported plugin attachment from a chat. Only a valid appearance file can be applied. Python and DEX can be inspected but never installed.</string>
++    <string name="SafeGramPluginHowTo">Import a pack, review its actions, and enable only what you need.</string>
+     <string name="SafeGramAndroidVersion">Visual plugins require Android 9 or newer. Older Android versions never fall back to executable plugins.</string>
+     <string name="SafeGramLegacyBlocked">Executable plugin blocked. The file was not installed or run.</string>
+     <string name="SafeGramPluginRejected">Plugin rejected: invalid format or isolated check unavailable.</string>
+@@ -213,4 +213,30 @@
+     <string name="SafeGramScreenHintGroupInviteActivity">Share this link only where you want to invite people.</string>
+     <string name="SafeGramScreenLabelFilterChatlistActivity">Shared folder invitation</string>
+     <string name="SafeGramScreenHintFilterChatlistActivity">Review the chats included in the folder link.</string>
++    <string name="SafeGramDraftToolsTitle">Draft tools</string>
++    <string name="SafeGramDraftNoChange">No change, or the draft exceeds the size limit.</string>
++    <string name="SafeGramDraftPlainOnly">This action needs plain text without formatting. Finish typing with the keyboard first.</string>
++    <string name="SafeGramVisualControlsTitle">Appearance and behavior</string>
++    <string name="SafeGramAbilityControl">Configure: %1$s</string>
++    <string name="SafeGramAbilityImport">The pack is added with no grants. Enable actions individually in plugin settings.</string>
++    <string name="SafeGramAbilityRemove">Remove pack from this section</string>
++    <string name="SafeGramAbilityReopen">Preference saved. Reopen the screen or restart SafeGram if the change is not visible.</string>
++    <string name="SafeGramAbilityOn">Enable</string>
++    <string name="SafeGramAbilityOff">Disable</string>
++    <string name="SafeGramAbilityDefault">Default</string>
++    <string name="SafeGramAbilityHidden">Hidden</string>
++    <string name="SafeGramAbilityLine">Line</string>
++    <string name="SafeGramAbilitySegments">Segments</string>
++    <string name="SafeGramAbilityIconsTitles">Icons and titles</string>
++    <string name="SafeGramAbilityTitles">Titles only</string>
++    <string name="SafeGramAbilityIcons">Icons only</string>
++    <string name="SafeGramAbilityAll">All</string>
++    <string name="SafeGramAbilityUnmuted">Unmuted</string>
++    <string name="SafeGramAbilitySide">Side</string>
++    <string name="SafeGramAbilityRounded">Rounded</string>
++    <string name="SafeGramAbilityBubble">Bubble</string>
++    <string name="SafeGramAbilitySpring">Spring</string>
++    <string name="SafeGramAbilityMedia">Media</string>
++    <string name="SafeGramAbilityGroups">Groups in common</string>
++    <string name="SafeGramAbilityChats">Chats</string>
+ </resources>
+--- a/TMessagesProj/src/main/res/values-ru/safegram.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram.xml
+@@ -1,9 +1,9 @@
+ <resources>
+     <string name="SafeGramBasedOn">На основе exteraGram</string>
+     <string name="SafeGramPluginProtection">Плагины и защита</string>
+-    <string name="SafeGramPresentationOnly">Только оформление</string>
++    <string name="SafeGramPresentationOnly">Возможности плагинов</string>
+     <string name="SafeGramPluginBoundary">Изолированный процесс Android не получает доступ к сессии, микрофону, фото и видео. SafeGram не запускает исполняемые плагины и не даёт плагину установить APK.</string>
+-    <string name="SafeGramPluginHowTo">Выбери файл здесь или открой вложение плагина в чате. Применить можно только допустимый файл оформления. Python и DEX можно проверить, но нельзя установить.</string>
++    <string name="SafeGramPluginHowTo">Импортируй набор, проверь список действий и включи только нужные.</string>
+     <string name="SafeGramAndroidVersion">Плагины оформления требуют Android 9 или новее. На старых версиях нет перехода к исполняемым плагинам.</string>
+     <string name="SafeGramLegacyBlocked">Исполняемый плагин заблокирован. Файл не установлен и не запущен.</string>
+     <string name="SafeGramPluginRejected">Плагин отклонён: формат не подходит или изолированная проверка недоступна.</string>
+@@ -213,4 +213,30 @@
+     <string name="SafeGramScreenHintGroupInviteActivity">Публикуй ссылку только там, где хочешь пригласить людей.</string>
+     <string name="SafeGramScreenLabelFilterChatlistActivity">Приглашение в папку</string>
+     <string name="SafeGramScreenHintFilterChatlistActivity">Проверь, какие чаты включены в ссылку на папку.</string>
++    <string name="SafeGramDraftToolsTitle">Инструменты черновика</string>
++    <string name="SafeGramDraftNoChange">Нет изменений или черновик выходит за пределы допустимого размера.</string>
++    <string name="SafeGramDraftPlainOnly">Это действие доступно только для обычного текста без форматирования. Сначала закончи ввод с клавиатуры.</string>
++    <string name="SafeGramVisualControlsTitle">Оформление и поведение</string>
++    <string name="SafeGramAbilityControl">Настроить: %1$s</string>
++    <string name="SafeGramAbilityImport">Набор будет добавлен без разрешений. Включить нужные действия можно отдельно в настройках плагинов.</string>
++    <string name="SafeGramAbilityRemove">Удалить набор из этого раздела</string>
++    <string name="SafeGramAbilityReopen">Настройка сохранена. Если изменение не видно, открой экран заново или перезапусти SafeGram.</string>
++    <string name="SafeGramAbilityOn">Включить</string>
++    <string name="SafeGramAbilityOff">Выключить</string>
++    <string name="SafeGramAbilityDefault">По умолчанию</string>
++    <string name="SafeGramAbilityHidden">Скрыть</string>
++    <string name="SafeGramAbilityLine">Линия</string>
++    <string name="SafeGramAbilitySegments">Сегменты</string>
++    <string name="SafeGramAbilityIconsTitles">Значки и названия</string>
++    <string name="SafeGramAbilityTitles">Только названия</string>
++    <string name="SafeGramAbilityIcons">Только значки</string>
++    <string name="SafeGramAbilityAll">Все</string>
++    <string name="SafeGramAbilityUnmuted">Только со звуком</string>
++    <string name="SafeGramAbilitySide">Сбоку</string>
++    <string name="SafeGramAbilityRounded">Скруглённые</string>
++    <string name="SafeGramAbilityBubble">Как у сообщений</string>
++    <string name="SafeGramAbilitySpring">Пружина</string>
++    <string name="SafeGramAbilityMedia">Медиа</string>
++    <string name="SafeGramAbilityGroups">Общие группы</string>
++    <string name="SafeGramAbilityChats">Чаты</string>
+ </resources>
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -39,6 +39,11 @@
+ import com.exteragram.messenger.replyBackground
+ import io.safegram.plugins.SafePluginInventory
+ import io.safegram.plugins.SafePluginReview
++import io.safegram.plugins.SafeAbilityPolicy
++import io.safegram.plugins.SafeAbilityPolicy.Group
++import io.safegram.plugins.SafeAbilityGrants
++import io.safegram.plugins.SafeVisualCapabilities
++import io.safegram.plugins.SafeVisualCapabilityHost
+ import io.safegram.plugins.SafeHookPolicy
+ import io.safegram.plugins.SafeHookUi
+ import io.safegram.plugins.SafeVisualPluginClient
+@@ -57,7 +62,9 @@
+ 
+ /** Also handles the inherited plugin menu routes; none open the old installer. */
+ class PluginsActivity : BasePreferencesActivity() {
+-    enum class PreferenceItem { STYLE, INVENTORY, IMPORT, REMOVE_HOOKS, GRANT_HOOKS, REVOKE_HOOKS; val id: Int get() = ordinal + 1 }
++    enum class PreferenceItem { STYLE, INVENTORY, IMPORT, REMOVE_HOOKS, GRANT_HOOKS, REVOKE_HOOKS, SCREENS, DRAFTS, VISUAL, REMOVE_DRAFTS, REMOVE_VISUAL; val id: Int get() = ordinal + 1 }
++
++    private var expandedGroup = 0
+ 
+     override fun getTitle(): String = safeString(R.string.SafeGramPluginProtection)
+ 
+@@ -82,8 +89,11 @@
+         parentActivity?.let { activity ->
+             val configured = SafeHookUi.configured(activity)
+             if (configured != 0L) {
+-                items.add(UItem.asHeader(safeString(R.string.SafeGramHooksTitle)))
+                 val enabled = SafeHookUi.enabled(activity)
++                items.add(UItem.asButton(PreferenceItem.SCREENS.id, R.drawable.outline_shield_check,
++                    safeString(R.string.SafeGramHooksTitle),
++                    "${java.lang.Long.bitCount(enabled)} / ${java.lang.Long.bitCount(configured)}"))
++                if (expandedGroup == PreferenceItem.SCREENS.id) {
+                 for (event in SafeHookPolicy.Event.values()) {
+                     if ((configured and event.bit) != 0L) {
+                         items.add(uCheck(HOOK_ITEM_START + event.ordinal, safeString(SafeHookUi.label(event)),
+@@ -100,12 +110,81 @@
+                 }
+                 items.add(uButton(PreferenceItem.REMOVE_HOOKS, safeString(R.string.SafeGramHooksRemove),
+                     R.drawable.msg_delete, searchable = false))
++                }
++            }
++            for (group in Group.values()) {
++                val requested = SafeAbilityGrants.configured(activity, group)
++                if (requested == 0L) continue
++                val granted = SafeAbilityGrants.enabled(activity, group)
++                val section = if (group == Group.DRAFT) PreferenceItem.DRAFTS else PreferenceItem.VISUAL
++                items.add(UItem.asButton(section.id, R.drawable.outline_shield_check, abilityTitle(group),
++                    "${java.lang.Long.bitCount(granted)} / ${java.lang.Long.bitCount(requested)}"))
++                if (expandedGroup != section.id) continue
++                val ru = SafeGramStrings.isRussian()
++                val start = if (group == Group.DRAFT) DRAFT_ITEM_START else VISUAL_ITEM_START
++                for (index in 0 until group.count()) {
++                    val bit = 1L shl index
++                    if (requested and bit == 0L) continue
++                    val allowed = granted and bit != 0L
++                    items.add(uCheck(start + index, group.label(index, ru), allowed, searchable = false))
++                    if (group == Group.VISUAL && allowed) {
++                        val entry = SafeVisualCapabilities.Entry.values()[index]
++                        val value = SafeVisualCapabilityHost.current(entry)
++                        items.add(UItem.asButton(CONTROL_ITEM_START + index, R.drawable.msg_theme,
++                            SafeGramStrings.format(R.string.SafeGramAbilityControl, entry.label(ru)),
++                            value?.let { choiceLabel(it) } ?: ""))
++                    }
++                }
++                val remove = if (group == Group.DRAFT) PreferenceItem.REMOVE_DRAFTS else PreferenceItem.REMOVE_VISUAL
++                items.add(uButton(remove, safeString(R.string.SafeGramAbilityRemove), R.drawable.msg_delete, searchable = false))
+             }
+         }
+     }
+ 
+     override fun onClick(item: UItem, view: View, position: Int, x: Float, y: Float) {
+         val activity = parentActivity ?: return
++        when (item.id) {
++            PreferenceItem.SCREENS.id, PreferenceItem.DRAFTS.id, PreferenceItem.VISUAL.id -> {
++                expandedGroup = if (expandedGroup == item.id) 0 else item.id
++                listView.adapter?.update(false)
++                return
++            }
++            PreferenceItem.REMOVE_DRAFTS.id, PreferenceItem.REMOVE_VISUAL.id -> {
++                SafeAbilityGrants.remove(activity, if (item.id == PreferenceItem.REMOVE_DRAFTS.id) Group.DRAFT else Group.VISUAL)
++                listView.adapter?.update(false)
++                return
++            }
++        }
++        for (group in Group.values()) {
++            val start = if (group == Group.DRAFT) DRAFT_ITEM_START else VISUAL_ITEM_START
++            val index = item.id - start
++            if (index in 0 until group.count()) {
++                SafeAbilityGrants.setEnabled(activity, group, index, !SafeAbilityGrants.granted(activity, group, index))
++                listView.adapter?.update(false)
++                return
++            }
++        }
++        val visualIndex = item.id - CONTROL_ITEM_START
++        val entry = SafeVisualCapabilities.Entry.values().getOrNull(visualIndex)
++        if (entry != null && SafeAbilityGrants.granted(activity, Group.VISUAL, visualIndex)) {
++            val values = entry.choices()
++            showDialog(AlertDialog.Builder(activity, resourceProvider)
++                .setTitle(entry.label(SafeGramStrings.isRussian()))
++                .setItems(values.map { choiceLabel(it) }.toTypedArray()) { _, choice ->
++                    val value = values.getOrNull(choice)
++                    if (value != null && parentActivity === activity && !activity.isFinishing &&
++                        SafeAbilityGrants.granted(activity, Group.VISUAL, visualIndex) &&
++                        SafeVisualCapabilityHost.apply(entry, value, setOf(entry))) {
++                        listView.adapter?.update(false)
++                        if (BulletinFactory.canShowBulletin(this)) {
++                            BulletinFactory.of(this).createSimpleBulletin(R.raw.info,
++                                safeString(R.string.SafeGramAbilityReopen), 2).show()
++                        }
++                    }
++                }
++                .setNegativeButton(getString(R.string.Cancel), null).create())
++            return
++        }
+         val event = SafeHookPolicy.Event.values().getOrNull(item.id - HOOK_ITEM_START)
+         if (event != null) {
+             SafeHookUi.setEnabled(activity, event, (SafeHookUi.enabled(activity) and event.bit) == 0L)
+@@ -207,6 +286,39 @@
+     companion object {
+         private const val IMPORT_PLUGIN_REQUEST = 5416
+         private const val HOOK_ITEM_START = 800
++        private const val DRAFT_ITEM_START = 900
++        private const val VISUAL_ITEM_START = 1000
++        private const val CONTROL_ITEM_START = 1100
++
++        private fun abilityTitle(group: Group) = safeString(if (group == Group.DRAFT)
++            R.string.SafeGramDraftToolsTitle else R.string.SafeGramVisualControlsTitle)
++
++        private fun choiceLabel(value: String): String {
++            val label = when (value) {
++                "on" -> R.string.SafeGramAbilityOn
++                "off" -> R.string.SafeGramAbilityOff
++                "default" -> R.string.SafeGramAbilityDefault
++                "hidden" -> R.string.SafeGramAbilityHidden
++                "line" -> R.string.SafeGramAbilityLine
++                "segments" -> R.string.SafeGramAbilitySegments
++                "icons_and_titles" -> R.string.SafeGramAbilityIconsTitles
++                "titles_only" -> R.string.SafeGramAbilityTitles
++                "icons_only" -> R.string.SafeGramAbilityIcons
++                "all" -> R.string.SafeGramAbilityAll
++                "unmuted" -> R.string.SafeGramAbilityUnmuted
++                "side" -> R.string.SafeGramAbilitySide
++                "rounded" -> R.string.SafeGramAbilityRounded
++                "bubble" -> R.string.SafeGramAbilityBubble
++                "spring" -> R.string.SafeGramAbilitySpring
++                "media" -> R.string.SafeGramAbilityMedia
++                "common_groups" -> R.string.SafeGramAbilityGroups
++                "app" -> return "SafeGram"
++                "chats" -> R.string.SafeGramAbilityChats
++                else -> 0
++            }
++            return if (label == 0) value else safeString(label)
++        }
++
+ 
+         fun presetHint(context: android.content.Context?, event: io.safegram.plugins.SafePluginEvents.Event): String? {
+             val app = context?.applicationContext ?: return null
+@@ -329,6 +441,26 @@
+         private fun showVisualReview(
+             fragment: BaseFragment, activity: Activity, review: Long, fromPinnedChannel: Boolean, inChat: Boolean, save: Runnable?,
+         ) {
++            val group = SafeAbilityPolicy.group(review)
++            if (group != null) {
++                val chosen = group.fromReview(review)
++                val names = (0 until group.count()).filter { (chosen and (1L shl it)) != 0L }
++                    .joinToString("\n") { "• " + group.label(it, SafeGramStrings.isRussian()) }
++                fragment.showDialog(AlertDialog.Builder(activity, fragment.resourceProvider)
++                    .setTitle(abilityTitle(group))
++                    .setMessage(safeString(R.string.SafeGramAbilityImport) + "\n\n" + names)
++                    .setNegativeButton(getString(R.string.Cancel), null)
++                    .setPositiveButton(safeString(R.string.SafeGramHooksImportOff)) { _, _ ->
++                        if (fragment.parentActivity === activity && !activity.isFinishing) {
++                            SafeAbilityGrants.install(activity, review)
++                            if (fragment is PluginsActivity) {
++                                fragment.expandedGroup = if (group == Group.DRAFT) PreferenceItem.DRAFTS.id else PreferenceItem.VISUAL.id
++                                fragment.listView.adapter?.update(false)
++                            }
++                        }
++                    }.create())
++                return
++            }
+             if (SafeHookPolicy.isReview(review)) {
+                 val chosen = SafeHookPolicy.fromReview(review)
+                 val names = SafeHookPolicy.Event.values().filter { (it.bit and chosen) != 0L }
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+@@ -4422,7 +4422,7 @@
+                         avatarContainer.setTitle(name);
+                     });
+                 } else if (id == SAFEGRAM_PREVIEW_DRAFT) {
+-                    previewSafeGramDraftTrim();
++                    openSafeGramDraftTools();
+                 } else if (id == chat_menu_attach) {
+                     ActionBarMenuSubItem attach = new ActionBarMenuSubItem(context, false, true, true, getResourceProvider());
+                     attach.setTextAndIcon(LocaleController.getString(R.string.AttachMenu), R.drawable.input_attach);
+@@ -4737,7 +4737,7 @@
+                 public void onShowSubMenu() {
+                     updateScrimSourceBitmap();
+                     if (safeGramTrimDraftItem != null) {
+-                        safeGramTrimDraftItem.setVisibility(isSafeGramDraftTrimAvailable() ? View.VISIBLE : View.GONE);
++                        safeGramTrimDraftItem.setVisibility(areSafeGramDraftToolsAvailable() ? View.VISIBLE : View.GONE);
+                     }
+                 }
+ 
+@@ -4751,8 +4751,8 @@
+             applyHeaderMenuGlass();
+             if (chatMode == MODE_DEFAULT) {
+                 safeGramTrimDraftItem = headerItem.lazilyAddSubItem(SAFEGRAM_PREVIEW_DRAFT, R.drawable.msg_edit,
+-                        io.safegram.SafeGramStrings.text(R.string.SafeGramDraftTrimLabel));
+-                safeGramTrimDraftItem.setVisibility(isSafeGramDraftTrimAvailable() ? View.VISIBLE : View.GONE);
++                        io.safegram.SafeGramStrings.text(R.string.SafeGramDraftToolsTitle));
++                safeGramTrimDraftItem.setVisibility(areSafeGramDraftToolsAvailable() ? View.VISIBLE : View.GONE);
+             }
+ 
+             if (currentUser != null && currentUser.self && chatMode != MODE_SAVED) {
+@@ -33416,9 +33416,105 @@
+         }
+     }
+ 
++    private boolean safeGramDraftContextAvailable() {
++        Activity activity = getParentActivity();
++        return activity != null && !activity.isFinishing() && chatMode == MODE_DEFAULT
++                && currentEncryptedChat == null && chatActivityEnterView != null
++                && chatActivityEnterView.getEditField() != null
++                && chatActivityEnterView.getFieldText() != null && !chatActivityEnterView.isEditingMessage()
++                && !chatActivityEnterView.isEditingCaption() && !chatActivityEnterView.isRichDraftActive()
++                && !chatActivityEnterView.hasAudioToSend() && !chatActivityEnterView.isRecordingAudioVideo();
++    }
++
++    private boolean areSafeGramDraftToolsAvailable() {
++        return safeGramDraftContextAvailable() && (isSafeGramDraftTrimAvailable()
++                || io.safegram.plugins.SafeAbilityGrants.enabled(getParentActivity(),
++                    io.safegram.plugins.SafeAbilityPolicy.Group.DRAFT) != 0L);
++    }
++
++    private void openSafeGramDraftTools() {
++        if (!areSafeGramDraftToolsAvailable() || !isLastFragment()) return;
++        Activity activity = getParentActivity();
++        var actions = new java.util.ArrayList<io.safegram.plugins.SafeDraftTools.Action>();
++        var labels = new java.util.ArrayList<CharSequence>();
++        long allowed = io.safegram.plugins.SafeAbilityGrants.enabled(activity, io.safegram.plugins.SafeAbilityPolicy.Group.DRAFT);
++        boolean ru = io.safegram.SafeGramStrings.isRussian();
++        for (var action : io.safegram.plugins.SafeDraftTools.Action.values()) {
++            if ((allowed & (1L << action.ordinal())) == 0 && !(action == io.safegram.plugins.SafeDraftTools.Action.TRIM
++                    && isSafeGramDraftTrimAvailable())) continue;
++            actions.add(action);
++            labels.add(ru ? action.labelRu : action.labelEn);
++        }
++        if (actions.isEmpty()) return;
++        showDialog(new AlertDialog.Builder(activity, themeDelegate)
++                .setTitle(io.safegram.SafeGramStrings.text(R.string.SafeGramDraftToolsTitle))
++                .setItems(labels.toArray(new CharSequence[0]), (dlg, which) -> {
++                    if (which < 0 || which >= actions.size()) return;
++                    final var action = actions.get(which);
++                    AndroidUtilities.runOnUIThread(() -> {
++                        if (action == io.safegram.plugins.SafeDraftTools.Action.TRIM && isSafeGramDraftTrimAvailable()) {
++                            previewSafeGramDraftTrim();
++                        } else {
++                            previewSafeGramDraftAction(action);
++                        }
++                    });
++                })
++                .setNegativeButton(getString(R.string.Cancel), null).create());
++    }
++
++    private static boolean safeGramPlainDraft(android.text.Editable text) {
++        return android.view.inputmethod.BaseInputConnection.getComposingSpanStart(text) < 0
++                && android.view.inputmethod.BaseInputConnection.getComposingSpanEnd(text) < 0
++                && text.getSpans(0, text.length(), android.text.style.CharacterStyle.class).length == 0
++                && text.getSpans(0, text.length(), android.text.style.ParagraphStyle.class).length == 0
++                && text.getSpans(0, text.length(), org.telegram.ui.Components.AnimatedEmojiSpan.class).length == 0;
++    }
++
++    private void previewSafeGramDraftAction(io.safegram.plugins.SafeDraftTools.Action action) {
++        if (!safeGramDraftContextAvailable() || !isLastFragment()) return;
++        final Activity activity = getParentActivity();
++        final var group = io.safegram.plugins.SafeAbilityPolicy.Group.DRAFT;
++        if (!io.safegram.plugins.SafeAbilityGrants.granted(activity, group, action.ordinal())) return;
++        final var composer = chatActivityEnterView;
++        final var field = composer.getEditField();
++        final var buffer = field.getText();
++        if (buffer == null || buffer.length() > io.safegram.plugins.SafeDraftTools.MAX_INPUT) return;
++        final boolean ru = io.safegram.SafeGramStrings.isRussian();
++        final int account = currentAccount;
++        final long dialog = getDialogId();
++        final long topic = getTopicId();
++        final String source = buffer.toString();
++        final boolean plain = safeGramPlainDraft(buffer);
++        final String result = action.analysis || plain ? io.safegram.plugins.SafeDraftTools.preview(action, source, ru) : null;
++        final int limit = Math.min(io.safegram.plugins.SafeDraftTools.MAX_OUTPUT, getMessagesController().maxMessageLength);
++        boolean usable = result != null && (action.analysis || result.length() <= limit);
++        final String explanation = ru ? action.detailRu : action.detailEn;
++        var builder = new AlertDialog.Builder(activity, themeDelegate)
++                .setTitle(ru ? action.labelRu : action.labelEn)
++                .setMessage(explanation + "\n\n" + (usable ? result : io.safegram.SafeGramStrings.text(
++                    plain || action.analysis ? R.string.SafeGramDraftNoChange : R.string.SafeGramDraftPlainOnly)));
++        if (usable && !action.analysis) {
++            builder.setNegativeButton(getString(R.string.Cancel), null);
++            builder.setPositiveButton(io.safegram.SafeGramStrings.text(R.string.SafeGramDraftTrimApply), (dlg, which) -> {
++                if (!safeGramDraftContextAvailable() || getParentActivity() != activity || !isLastFragment()
++                        || currentAccount != account || getDialogId() != dialog || getTopicId() != topic
++                        || chatActivityEnterView != composer || composer.getEditField() != field || field.getText() != buffer
++                        || !source.contentEquals(buffer) || !safeGramPlainDraft(buffer)
++                        || result.length() > getMessagesController().maxMessageLength
++                        || !io.safegram.plugins.SafeAbilityGrants.granted(activity, group, action.ordinal())) return;
++                // Only the user-confirmed editor replacement; no send operation.
++                // Host API suppresses the text watcher's send-on-Enter path.
++                composer.setFieldText(result, true, true);
++            });
++        } else {
++            builder.setPositiveButton(getString(R.string.OK), null);
++        }
++        showDialog(builder.create());
++    }
++
+     private boolean isSafeGramDraftTrimAvailable() {
+         Activity activity = getParentActivity();
+-        return activity != null && !activity.isFinishing() && chatMode == MODE_DEFAULT
++        return safeGramDraftContextAvailable()
+                 && chatActivityEnterView != null && chatActivityEnterView.getEditField() != null
+                 && chatActivityEnterView.getFieldText() != null && !chatActivityEnterView.isEditingMessage()
+                 && !chatActivityEnterView.hasAudioToSend() && !chatActivityEnterView.isRecordingAudioVideo()
+--- a/Tools/safegram/VisualPolicyTest.java
++++ b/Tools/safegram/VisualPolicyTest.java
+@@ -12,6 +12,12 @@
+     }
+     private static long review(String text) {
+         return SafePluginReview.inspect(text.getBytes(StandardCharsets.UTF_8), true);
++    }
++
++    private static long wireRoundTrip(long value) {
++        int lo = (int) value;
++        int hi = (int) (value >>> 32);
++        return ((long) hi << 32) | Integer.toUnsignedLong(lo);
+     }
+ 
+     private static void check(boolean condition, String message) {
+@@ -86,6 +92,36 @@
+         check(SafeHookPolicy.approvedMask(SafeHookPolicy.Event.FOLDER_INVITE.bit, -1L) == (1L << 61), "highest screen bit preserved");
+         check(!SafeHookPolicy.isReview(review("safegram-hooks-v1\nopen_privacy=send\n")), "screen cannot send");
+         check(SafeHookPolicy.Event.forScreen("") == null, "draft is not an implicit screen hook");
++        java.util.HashSet<Long> screenBits = new java.util.HashSet<>();
++        java.util.HashSet<String> screenClasses = new java.util.HashSet<>();
++        for (var event : SafeHookPolicy.Event.values()) {
++            check(Long.bitCount(event.bit) == 1 && screenBits.add(event.bit), "unique one-hot permission");
++            if (!event.screen.isEmpty()) check(screenClasses.add(event.screen), "unique screen route");
++        }
++        check(screenClasses.size() == 61 && screenBits.size() == 62, "61 screen events and one legacy trim");
++        check(SafeAbilityPolicy.Group.DRAFT.count() - 1 + SafeAbilityPolicy.Group.VISUAL.count() == 70,
++                "70 new distinct actions excluding legacy edge trim");
++        check(allReview == Long.MAX_VALUE && wireRoundTrip(allReview) == allReview, "full hook result fits Binder halves");
++        check(wireRoundTrip(SafePluginReview.UNAVAILABLE) == SafePluginReview.UNAVAILABLE, "negative denial fits Binder halves");
++        check(SafeAbilityPolicy.group(allReview) == null, "hook is not an ability");
++        for (var group : SafeAbilityPolicy.Group.values()) {
++            StringBuilder text = new StringBuilder(group.header).append('\n');
++            String first = group.key(0);
++            for (int i = 0; i < group.count(); i++) text.append(group.key(i)).append("=request\n");
++            long value = review(text.toString());
++            check(SafeAbilityPolicy.group(value) == group && !SafeHookPolicy.isReview(value),
++                    "ability group cannot become a hook");
++            check(SafePluginReview.isResult(value) && wireRoundTrip(value) == value, "validated isolated result");
++            check(group.fromReview(value) == group.mask(), "all allowlisted abilities fit");
++            check(group.approved(group.fromReview(value), 0) == 0, "import default off");
++            check(group.approved(1, Long.MAX_VALUE) == 1, "no undeclared ability grants");
++            check(SafeAbilityPolicy.group(review(text + first + "=off\n")) == null, "duplicate ability rejected");
++            check(SafeAbilityPolicy.group(review(group.header + "\n" + first + "=https://example.org\n")) == null,
++                    "manifest cannot supply an action value");
++            check(SafeAbilityPolicy.group(review(group.header + "\nnetwork=request\n")) == null, "no network action");
++            check(SafeAbilityPolicy.group(SafePluginReview.inspect(text.toString().getBytes(StandardCharsets.US_ASCII), false)) == null,
++                    "legacy route cannot activate a capability");
++        }
+         check(!SafeHookPolicy.isReview(review(hooks + "server=remote\n")), "unknown field rejected");
+         check(!SafeHookPolicy.isReview(SafePluginReview.inspect(hooks.getBytes(StandardCharsets.US_ASCII), false)),
+                 "legacy executable route does not accept hook presets");
