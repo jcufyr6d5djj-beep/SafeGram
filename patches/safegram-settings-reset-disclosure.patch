@@ -1,0 +1,69 @@
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/OtherPreferencesActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/OtherPreferencesActivity.kt
+@@ -20,8 +20,8 @@
+ import android.widget.TextView
+ import com.exteragram.messenger.backup.PreferencesUtils
+ import com.exteragram.messenger.export.ui.ExportActivity
++import io.safegram.SafeGramStrings
+ import org.telegram.messenger.AndroidUtilities
+-import org.telegram.messenger.ApplicationLoader
+ import org.telegram.messenger.FileLog
+ import org.telegram.messenger.LocaleController
+ import org.telegram.messenger.LocaleController.getString
+@@ -53,7 +53,7 @@
+     override fun fillItems(items: ArrayList<UItem>, adapter: UniversalAdapter) {
+         items.add(uButton(OtherItem.EXPORT_DATA.id, getString(R.string.ExportData), R.drawable.msg_archive, linkAlias = "exportData"))
+         items.add(uButton(OtherItem.EXPORT_SETTINGS.id, getString(R.string.ExportSettings), R.drawable.msg_settings, linkAlias = "exportSettings"))
+-        items.add(UItem.asShadow(io.safegram.SafeGramStrings.text(R.string.SafeGramSharedSettingsExportScope)))
++        items.add(UItem.asShadow(SafeGramStrings.text(R.string.SafeGramSharedSettingsExportScope)))
+         items.add(uButton(OtherItem.RESET_SETTINGS.id, getString(R.string.ResetSettings), R.drawable.msg_reset, linkAlias = "resetSettings"))
+         items.add(UItem.asShadow())
+         items.add(uButton(OtherItem.DELETE_ACCOUNT.id, getString(R.string.DeleteAccount), R.drawable.msg_clearcache, red = true, linkAlias = "deleteAccount"))
+@@ -71,19 +71,22 @@
+     }
+ 
+     private fun handleResetSettingsClick() {
+-        val dialog = AlertDialog.Builder(parentActivity).apply {
+-            setMessage(ApplicationLoader.applicationContext.getString(R.string.safegram_reset_settings_confirm))
++        val activity = parentActivity ?: return
++        val dialog = AlertDialog.Builder(activity, resourceProvider).apply {
++            setMessage(SafeGramStrings.text(R.string.safegram_reset_settings_confirm))
+             setTitle(getString(R.string.ResetSettings))
+             setNegativeButton(getString(R.string.Cancel), null)
+             setPositiveButton(getString(R.string.Reset)) { _, _ ->
++                val layout = parentLayout ?: return@setPositiveButton
++                if (isFinished || parentActivity !== activity) return@setPositiveButton
+                 PreferencesUtils.clearPreferences()
+-                parentLayout.rebuildFragments(0)
++                layout.rebuildFragments(0)
+                 notificationCenter.postNotificationName(NotificationCenter.mainUserInfoChanged)
+                 notificationCenter.postNotificationName(NotificationCenter.dialogFiltersUpdated)
+                 LocaleController.getInstance().recreateFormatters()
+-                Theme.reloadAllResources(parentActivity)
++                Theme.reloadAllResources(activity)
+                 BulletinFactory.of(this@OtherPreferencesActivity)
+-                    .createErrorBulletin(ApplicationLoader.applicationContext.getString(R.string.safegram_settings_reset_done), resourceProvider).show()
++                    .createSuccessBulletin(SafeGramStrings.text(R.string.safegram_settings_reset_done), resourceProvider).show()
+             }
+         }.create()
+         showDialog(dialog)
+--- a/TMessagesProj/src/main/res/values/safegram_settings.xml
++++ b/TMessagesProj/src/main/res/values/safegram_settings.xml
+@@ -1,5 +1,5 @@
+ <resources>
+     <string name="safegram_settings_title">SafeGram settings</string>
+-    <string name="safegram_reset_settings_confirm">Restore all SafeGram settings to their defaults?</string>
+-    <string name="safegram_settings_reset_done">SafeGram settings were reset.</string>
++    <string name="safegram_reset_settings_confirm">This resets general SafeGram preferences and widget placement. It removes added AI services, their saved keys, AI roles, and local AI history from this app. Telegram chats, saved appearance profiles, and saved palette previews are not changed.</string>
++    <string name="safegram_settings_reset_done">General SafeGram preferences were reset.</string>
+ </resources>
+--- a/TMessagesProj/src/main/res/values-ru/safegram_settings.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_settings.xml
+@@ -1,5 +1,5 @@
+ <resources>
+     <string name="safegram_settings_title">Настройки SafeGram</string>
+-    <string name="safegram_reset_settings_confirm">Восстановить стандартные настройки SafeGram?</string>
+-    <string name="safegram_settings_reset_done">Настройки SafeGram сброшены.</string>
++    <string name="safegram_reset_settings_confirm">Основные настройки SafeGram и расположение виджетов будут сброшены. Из приложения будут удалены добавленные ИИ-сервисы, их сохранённые ключи, роли и локальная история ИИ. Чаты Telegram, сохранённые профили оформления и образцы палитр не изменятся.</string>
++    <string name="safegram_settings_reset_done">Основные настройки SafeGram сброшены.</string>
+ </resources>

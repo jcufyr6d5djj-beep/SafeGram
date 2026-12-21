@@ -1,0 +1,126 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/catalog/SafeGramCatalogActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/catalog/SafeGramCatalogActivity.kt
+index d8daddb..5627116 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/catalog/SafeGramCatalogActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/catalog/SafeGramCatalogActivity.kt
+@@ -12,6 +12,7 @@ import android.widget.TextView
+ import android.widget.Toast
+ import com.exteragram.messenger.preferences.BasePreferencesActivity
+ import io.safegram.SafeGramStrings.text
++import io.safegram.plugins.recipe.SafeGramRecipeEditorActivity
+ import org.telegram.messenger.AndroidUtilities
+ import org.telegram.messenger.LocaleController
+ import org.telegram.messenger.R
+@@ -90,7 +91,13 @@ class SafeGramCatalogActivity : BasePreferencesActivity() {
+                 items.add(UItem.asRadio(VERSION + index, label).setChecked(index == selected))
+             }
+         }
+-        paragraph(items, current.samples[selected].contents.trimEnd(), code = true)
++        val example = current.samples[selected]
++        paragraph(items, example.contents.trimEnd(), code = true)
++        if (SafeGramRecipeEditorActivity.supportsCatalogExample(example)) {
++            items.add(UItem.asButton(EDIT_EXAMPLE + example.ordinal, R.drawable.msg_edit,
++                text(R.string.SafeGramCatalogEditExample)))
++            paragraph(items, text(R.string.SafeGramCatalogEditHint))
++        }
+         items.add(UItem.asButton(COPY, R.drawable.msg_copy, text(R.string.SafeGramCatalogCopy)))
+         paragraph(items, text(R.string.SafeGramCatalogCopyHint))
+     }
+@@ -138,8 +145,14 @@ class SafeGramCatalogActivity : BasePreferencesActivity() {
+             listView.adapter?.update(false)
+             return
+         }
+-        if (item.id == COPY) {
+-            val example = current.samples.getOrNull(selected) ?: return
++        val example = current.samples.getOrNull(selected) ?: return
++        if (item.id == EDIT_EXAMPLE + example.ordinal) {
++            val activity = parentActivity ?: return
++            if (!isLastFragment() || isFinished || isPaused() || isFinishing() || isRemovingFromStack ||
++                activity.isFinishing || activity.isDestroyed) return
++            val editor = SafeGramRecipeEditorActivity.fromCatalogExample(example) ?: return
++            presentFragment(editor)
++        } else if (item.id == COPY) {
+             if (AndroidUtilities.addToClipboard(example.contents)) {
+                 BulletinFactory.of(this).createCopyBulletin(text(R.string.SafeGramCatalogCopied)).show()
+             } else {
+@@ -153,5 +166,6 @@ class SafeGramCatalogActivity : BasePreferencesActivity() {
+         const val STATE_VERSION = "safegram.catalog.version"
+         const val VERSION = 100
+         const val COPY = 200
++        const val EDIT_EXAMPLE = 300
+     }
+ }
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorActivity.kt
+index d4f1b5f..c3a590e 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorActivity.kt
+@@ -28,6 +28,7 @@ import io.safegram.SafeGramStrings.text
+ import io.safegram.plugins.SafeRecipeCodec
+ import io.safegram.plugins.SafeRecipeCodec.Code
+ import io.safegram.plugins.SafeRecipeCodec.Format
++import io.safegram.plugins.catalog.SafeGramCatalogExamples
+ import org.telegram.messenger.AndroidUtilities
+ import org.telegram.messenger.R
+ import org.telegram.ui.ActionBar.ActionBar
+@@ -432,4 +433,18 @@ class SafeGramRecipeEditorActivity(private var savedRecipe: SafeRecipeShelf.Entr
+         cornerRadius = dp(radius).toFloat()
+         setColor(color)
+     }
++
++    internal companion object {
++        fun supportsCatalogExample(example: SafeGramCatalogExamples): Boolean =
++            Format.fromHeader(example.header) != null && SafeRecipeCodec.preflight(example.contents).valid()
++
++        /** Accept only built-in examples as an in-memory starting point, never a file or grant. */
++        fun fromCatalogExample(example: SafeGramCatalogExamples): SafeGramRecipeEditorActivity? {
++            if (!supportsCatalogExample(example)) return null
++            return SafeGramRecipeEditorActivity().apply {
++                template = example.contents
++                draft = template
++            }
++        }
++    }
+ }
+diff --git a/TMessagesProj/src/main/res/values/safegram_catalog.xml b/TMessagesProj/src/main/res/values/safegram_catalog.xml
+index 6a9d030..5ea1eba 100644
+--- a/TMessagesProj/src/main/res/values/safegram_catalog.xml
++++ b/TMessagesProj/src/main/res/values/safegram_catalog.xml
+@@ -2,7 +2,7 @@
+ <resources>
+   <string name="SafeGramCatalogTitle">Plugin guide</string>
+   <string name="SafeGramCatalogFormats">Pack formats</string>
+-  <string name="SafeGramCatalogIntro">Choose what to customise. Each format has an example you can copy and edit. Nothing is installed from this guide.</string>
++  <string name="SafeGramCatalogIntro">Examples show what each format can do. You can copy an example or open a supported recipe in the editor. Nothing is installed from this guide.</string>
+   <string name="SafeGramCatalogBeforeImport">Before importing</string>
+   <string name="SafeGramCatalogWhat">How it works</string>
+   <string name="SafeGramCatalogRemember">What to know</string>
+@@ -28,6 +28,8 @@
+   <string name="SafeGramCatalogAccess">Files and permissions</string>
+   <string name="SafeGramCatalogAccessBody">Saving a file, importing a pack and granting a capability are different steps. A .plugin extension alone does not identify its contents. A pack declares its format on the first line.</string>
+   <string name="SafeGramCatalogAccessLimit">In normal mode, permissions for draft tools and local controls start off and can be revoked. A warning without a line number does not mean the file is safe.</string>
++  <string name="SafeGramCatalogEditExample">Open in editor</string>
++  <string name="SafeGramCatalogEditHint">Opens an unsaved copy for editing. It does not install the recipe or grant permissions.</string>
+   <string name="SafeGramCatalogCopy">Copy example</string>
+   <string name="SafeGramCatalogCopied">Example copied</string>
+   <string name="SafeGramCatalogCopyFailed">Could not copy the example</string>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_catalog.xml b/TMessagesProj/src/main/res/values-ru/safegram_catalog.xml
+index 161b4a5..a7c2c6a 100644
+--- a/TMessagesProj/src/main/res/values-ru/safegram_catalog.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_catalog.xml
+@@ -2,7 +2,7 @@
+ <resources>
+   <string name="SafeGramCatalogTitle">Справочник плагинов</string>
+   <string name="SafeGramCatalogFormats">Форматы наборов</string>
+-  <string name="SafeGramCatalogIntro">Выбери, что хочешь настроить. У каждого формата есть пример, который можно скопировать и изменить. Здесь ничего не устанавливается.</string>
++  <string name="SafeGramCatalogIntro">Посмотри, что умеют разные форматы. Пример можно скопировать, а поддерживаемый рецепт — открыть в редакторе. Справочник ничего не устанавливает.</string>
+   <string name="SafeGramCatalogBeforeImport">Перед импортом</string>
+   <string name="SafeGramCatalogWhat">Как это работает</string>
+   <string name="SafeGramCatalogRemember">Что важно знать</string>
+@@ -28,6 +28,8 @@
+   <string name="SafeGramCatalogAccess">Файл и разрешения</string>
+   <string name="SafeGramCatalogAccessBody">Сохранить вложение, импортировать набор и разрешить действие — разные шаги. Расширение .plugin само по себе не говорит, что внутри. Для набора важен заголовок в первой строке.</string>
+   <string name="SafeGramCatalogAccessLimit">В обычном режиме у инструментов черновика и локальных настроек разрешения изначально выключены. Их можно отозвать. Предупреждение без номера строки не означает, что файл безопасен.</string>
++  <string name="SafeGramCatalogEditExample">Открыть в редакторе</string>
++  <string name="SafeGramCatalogEditHint">Откроется несохранённая копия. Набор не установится, разрешения не изменятся.</string>
+   <string name="SafeGramCatalogCopy">Скопировать пример</string>
+   <string name="SafeGramCatalogCopied">Пример скопирован</string>
+   <string name="SafeGramCatalogCopyFailed">Не удалось скопировать пример</string>

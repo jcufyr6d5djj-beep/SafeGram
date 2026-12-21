@@ -1,0 +1,194 @@
+diff --git a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+index 281168175850066b53664ee273f58b240ed805ec..e750a7da9e384c666449aae0f4b0e8060e5fd510 100644
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -217,8 +217,10 @@ class PluginsActivity : BasePreferencesActivity() {
+                             (enabled and event.bit) != 0L, searchable = false).forHooks(hookSnapshot))
+                     }
+                 }
+-                if (enabled != configured) {
+-                    items.add(uButton(PreferenceItem.GRANT_HOOKS, safeString(R.string.SafeGramHooksGrantAll),
++                val pendingGrants = java.lang.Long.bitCount(hookSnapshot.pendingGrantMask())
++                if (pendingGrants != 0) {
++                    items.add(uButton(PreferenceItem.GRANT_HOOKS,
++                        SafeGramStrings.format(R.string.SafeGramHooksGrantRemaining, pendingGrants),
+                         R.drawable.outline_shield_check, searchable = false).forHooks(hookSnapshot))
+                 }
+                 if (enabled != 0L) {
+@@ -473,20 +475,36 @@ class PluginsActivity : BasePreferencesActivity() {
+                 hooksChanged(this)
+                 return
+             }
+-            showDialog(AlertDialog.Builder(activity)
+-                .setTitle(safeString(R.string.SafeGramHooksGrantAll))
+-                .setMessage(safeString(R.string.SafeGramHooksGrantBody))
++            val pending = snapshot.pendingGrantMask()
++            val events = SafeHookPolicy.Event.values().filter { pending and it.bit != 0L }
++            val reviewed = events.fold(0L) { mask, event -> mask or event.bit }
++            if (reviewed == 0L || reviewed != pending) {
++                hooksChanged(this)
++                return
++            }
++            val disclosure = buildString {
++                append(safeString(R.string.SafeGramHooksGrantRemainingBody))
++                events.forEach { event ->
++                    append("\n• ").append(safeString(SafeHookUi.label(event)))
++                }
++                if (reviewed and SafeHookPolicy.Event.DRAFT_TRIM.bit != 0L) {
++                    append("\n\n").append(safeString(R.string.SafeGramHooksGrantTrimNote))
++                }
++            }
++            showDialog(AlertDialog.Builder(activity, resourceProvider)
++                .setTitle(safeString(R.string.SafeGramHooksGrantReviewTitle))
++                .setMessage(disclosure)
+                 .setNegativeButton(getString(R.string.Cancel), null)
+-                .setPositiveButton(safeString(R.string.SafeGramHooksGrantAll)) { _, _ ->
++                .setPositiveButton(safeString(R.string.SafeGramHooksGrantReviewConfirm)) { _, _ ->
+                     if (canConfirmLocalImport(this, activity)) {
+-                        if (snapshot.setAllEnabled(activity, true)) listView.adapter?.update(false)
++                        if (snapshot.grantReviewed(activity, reviewed)) listView.adapter?.update(false)
+                         else hooksChanged(this)
+                     }
+                 }.create())
+             return
+         }
+         if (item.id == PreferenceItem.REVOKE_HOOKS.id) {
+-            if (hookRows[item]?.setAllEnabled(activity, false) == true) listView.adapter?.update(false)
++            if (hookRows[item]?.revokeAll(activity) == true) listView.adapter?.update(false)
+             else hooksChanged(this)
+             return
+         }
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java
+index bd9bf2749bc02f6390a58a5b954a132f5d164a0f..cecf7b12fd3b301411b2070422f03f3ce4292ec7 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java
+@@ -101,9 +101,19 @@ public final class SafeHookUi {
+             }
+         }
+ 
+-        public boolean setAllEnabled(Context context, boolean value) {
++        /** Render this exact set of not-yet-enabled actions, independent of the screen filter. */
++        public long pendingGrantMask() { return configured & ~enabled; }
++
++        public boolean grantReviewed(Context context, long reviewed) {
++            synchronized (SafeHookUi.class) {
++                return reviewed != 0 && reviewed == pendingGrantMask() && current(context)
++                        && writeEnabled(enabled | reviewed);
++            }
++        }
++
++        public boolean revokeAll(Context context) {
+             synchronized (SafeHookUi.class) {
+-                return current(context) && writeEnabled(value ? configured : 0);
++                return current(context) && writeEnabled(0);
+             }
+         }
+ 
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_hook_grant_review.xml b/TMessagesProj/src/main/res/values-ru/safegram_hook_grant_review.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..e6db0d1aafb58e3b07734f7952e84164332b6bc8
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_hook_grant_review.xml
+@@ -0,0 +1,8 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramHooksGrantRemaining">Разрешить остальные (%1$d)</string>
++    <string name="SafeGramHooksGrantRemainingBody">Включатся только встроенные действия из списка ниже, даже если их скрывает фильтр. Они не дают доступа к аккаунту и не запускают сторонний код.</string>
++    <string name="SafeGramHooksGrantTrimNote">Чтобы обрезать черновик, по-прежнему нужно открыть предпросмотр и подтвердить изменение отдельно.</string>
++    <string name="SafeGramHooksGrantReviewTitle">Разрешить остальные действия?</string>
++    <string name="SafeGramHooksGrantReviewConfirm">Разрешить перечисленные</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values/safegram_hook_grant_review.xml b/TMessagesProj/src/main/res/values/safegram_hook_grant_review.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..823b25b92707a9fbb3e1429b006c794c7d0da5ab
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_hook_grant_review.xml
+@@ -0,0 +1,8 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramHooksGrantRemaining">Allow remaining (%1$d)</string>
++    <string name="SafeGramHooksGrantRemainingBody">Only the built-in actions listed below will be enabled, even if hidden by the current filter. They do not grant account access or run external code.</string>
++    <string name="SafeGramHooksGrantTrimNote">Trimming a draft still requires a preview and separate confirmation.</string>
++    <string name="SafeGramHooksGrantReviewTitle">Allow the remaining actions?</string>
++    <string name="SafeGramHooksGrantReviewConfirm">Allow listed actions</string>
++</resources>
+diff --git a/Tools/safegram/hook-generation-test/SafeHookSnapshotTest.java b/Tools/safegram/hook-generation-test/SafeHookSnapshotTest.java
+index 8deb230e5c34a123867a5693f0d9635884d09862..b62a5e1d1a49eb72573f7ee51d1a702aa3bd1a88 100644
+--- a/Tools/safegram/hook-generation-test/SafeHookSnapshotTest.java
++++ b/Tools/safegram/hook-generation-test/SafeHookSnapshotTest.java
+@@ -29,7 +29,7 @@ public final class SafeHookSnapshotTest {
+ 
+         HookSnapshot empty = SafeHookUi.snapshot(app);
+         check(empty.isCurrent(app) && empty.configured == 0 && empty.enabled == 0, "empty snapshot");
+-        check(!empty.setAllEnabled(app, true) && !empty.remove(app), "empty cannot grant or remove");
++        check(!empty.grantReviewed(app, empty.pendingGrantMask()) && !empty.remove(app), "empty cannot grant or remove");
+         check(!empty.replace(otherApp, chats) && !empty.isCurrent(otherApp), "token cannot cross app context");
+         check(!empty.replace(app, SafeHookPolicy.INVALID), "reject invalid review");
+         check(empty.replace(app, chats), "initial install");
+@@ -41,15 +41,15 @@ public final class SafeHookSnapshotTest {
+         check(!first.setEnabled(app, Event.DRAFT_TRIM, true) && !first.setEnabled(app, null, true),
+                 "undeclared and unsupported events cannot be granted");
+         check(first.replace(app, chats), "byte-identical replacement still installs");
+-        check(!first.setAllEnabled(app, true) && !first.remove(app), "same-mask replacement invalidates old controls");
++        check(!first.grantReviewed(app, first.pendingGrantMask()) && !first.remove(app), "same-mask replacement invalidates old controls");
+         HookSnapshot sameMask = SafeHookUi.snapshot(app);
+-        check(sameMask.setAllEnabled(app, true), "explicit grant currently configured hooks");
+-        check(!sameMask.setEnabled(app, Event.CHATS, false) && !sameMask.setAllEnabled(app, false),
++        check(sameMask.grantReviewed(app, sameMask.pendingGrantMask()), "explicit grant currently configured hooks");
++        check(!sameMask.setEnabled(app, Event.CHATS, false) && !sameMask.revokeAll(app),
+                 "stale toggle and stale revoke cannot override a newer grant");
+ 
+         HookSnapshot granted = SafeHookUi.snapshot(app);
+         check(granted.isEnabled(app, Event.CHATS) && !granted.isEnabled(app, Event.DRAFT_TRIM), "exact snapshot grant");
+-        check(granted.setAllEnabled(app, false), "revoke without deleting pack");
++        check(granted.revokeAll(app), "revoke without deleting pack");
+         HookSnapshot declined = SafeHookUi.snapshot(app);
+         check(declined.configured == Event.CHATS.bit && declined.enabled == 0, "revoke retains declaration");
+         check(declined.setEnabled(app, Event.CHATS, true), "grant after revocation");
+@@ -70,13 +70,13 @@ public final class SafeHookSnapshotTest {
+         // Verify snapshots also fail closed if local preference values are unexpectedly different.
+         app.getSharedPreferences("safegram_hooks", Context.MODE_PRIVATE).edit()
+                 .putLong("enabled", Event.CHATS.bit).apply();
+-        check(!trim.isCurrent(app) && !trim.setAllEnabled(app, true), "outside value change does not get accepted");
++        check(!trim.isCurrent(app) && !trim.grantReviewed(app, trim.pendingGrantMask()), "outside value change does not get accepted");
+         HookSnapshot both = SafeHookUi.snapshot(app);
+         check(both.isCurrent(app), "current after external preference read");
+         CountDownLatch start = new CountDownLatch(1);
+         AtomicInteger writes = new AtomicInteger();
+         AtomicReference<Throwable> failure = new AtomicReference<>();
+-        Thread grant = new Thread(() -> compete(start, writes, failure, () -> both.setAllEnabled(app, true)));
++        Thread grant = new Thread(() -> compete(start, writes, failure, () -> both.grantReviewed(app, both.pendingGrantMask())));
+         Thread replace = new Thread(() -> compete(start, writes, failure, () -> both.replace(app, chats)));
+         grant.start();
+         replace.start();
+@@ -86,6 +86,30 @@ public final class SafeHookSnapshotTest {
+         if (failure.get() != null) throw new AssertionError(failure.get());
+         check(writes.get() == 1, "generation check and storage write are indivisible");
+         check(SafeHookUi.snapshot(app).isCurrent(app), "fresh reader after race");
++        check(SafeHookUi.snapshot(app).replace(app, forBoth), "fresh two-action review");
++        HookSnapshot review = SafeHookUi.snapshot(app);
++        check(review.pendingGrantMask() == (Event.CHATS.bit | Event.DRAFT_TRIM.bit),
++                "review includes all and only disabled configured actions");
++        check(!review.grantReviewed(app, Event.CHATS.bit) && !review.grantReviewed(app, 0),
++                "a partial or empty disclosure cannot enable all configured actions");
++        check(!review.grantReviewed(app, review.pendingGrantMask() | Event.LANGUAGE.bit),
++                "an extra undisclosed action cannot be enabled");
++        check(!review.grantReviewed(otherApp, review.pendingGrantMask()),
++                "a rendered disclosure cannot leave its app context");
++        check(review.isCurrent(app) && review.setEnabled(app, Event.CHATS, true),
++                "declined bulk confirmation leaves state unchanged");
++        HookSnapshot filtered = SafeHookUi.snapshot(app);
++        check(filtered.pendingGrantMask() == Event.DRAFT_TRIM.bit,
++                "bulk review excludes already enabled actions regardless of screen filter");
++        check(!review.grantReviewed(app, review.pendingGrantMask()),
++                "old review goes stale if an individual action was enabled");
++        check(!filtered.grantReviewed(app, Event.CHATS.bit | Event.DRAFT_TRIM.bit)
++                && filtered.grantReviewed(app, Event.DRAFT_TRIM.bit), "only the reviewed remainder can be enabled");
++        HookSnapshot nothingPending = SafeHookUi.snapshot(app);
++        check(nothingPending.pendingGrantMask() == 0 && !nothingPending.grantReviewed(app, 0),
++                "fully enabled pack has no remaining approval action");
++        check(nothingPending.isEnabled(app, Event.CHATS) && nothingPending.isEnabled(app, Event.DRAFT_TRIM),
++                "bulk enabling leaves previously enabled actions intact");
+         System.out.println("SafeGram screen hook snapshot: " + checks + " checks passed");
+     }
+ 

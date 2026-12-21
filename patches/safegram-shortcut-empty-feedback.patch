@@ -1,0 +1,150 @@
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/SettingsShortcutsActivity.kt b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/SettingsShortcutsActivity.kt
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/SettingsShortcutsActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/SettingsShortcutsActivity.kt
+@@ -101,6 +101,21 @@
+             minHeight = dp(52)
+             setPaddingRelative(dp(12), dp(4), dp(12), dp(4))
+         }
++        private val catalogNotice = note("").apply {
++            gravity = Gravity.START
++            ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
++        }
++        private val clearQuery = button(safeString(R.string.safegram_shortcuts_clear_search)).apply {
++            setOnClickListener {
++                search.text?.clear()
++                search.requestFocus()
++            }
++        }
++        private val emptyCatalog = column(context).apply {
++            visibility = View.GONE
++            addView(catalogNotice, row())
++            addView(clearQuery, row())
++        }
+         private val status = TextView(context).apply {
+             setTextSize(14f)
+             visibility = View.GONE
+@@ -119,6 +134,7 @@
+             searchLabel.labelFor = search.id
+             body.addView(searchLabel, row(8))
+             body.addView(search, row(6))
++            body.addView(emptyCatalog, row(8))
+             body.addView(catalog, row(8))
+             body.addView(reset, row(20))
+             addView(body, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+@@ -148,6 +164,11 @@
+             search.background = rounded(color(Theme.key_windowBackgroundWhite), 14)
+             reset.setTextColor(color(Theme.key_windowBackgroundWhiteBlueText4))
+             reset.background = ripple(color(Theme.key_windowBackgroundWhite), 14)
++            val surface = color(Theme.key_windowBackgroundWhite)
++            emptyCatalog.background = rounded(surface, 18)
++            catalogNotice.setTextColor(SettingsLayoutPresentation.ink(surface, ink))
++            clearQuery.background = ripple(surface, 14)
++            clearQuery.setTextColor(SettingsLayoutPresentation.ink(surface, color(Theme.key_windowBackgroundWhiteBlueText4)))
+             refresh()
+         }
+ 
+@@ -177,16 +198,31 @@
+             catalog.removeAllViews()
+             controls.keys.retainAll(pinned.toSet())
+             catalog.background = rounded(color(Theme.key_windowBackgroundWhite), 18)
+-            val matcher = SettingsShortcutsSearch(query)
+-            val matches = Route.values().filter { it !in pinned && matcher.matches(title(it), it.name.replace('_', ' ')) }
++            val result = SettingsShortcutsSearch(query).catalog(Route.entries, pinned) { route ->
++                arrayOf(title(route), route.name.replace('_', ' '))
++            }
+             val canPin = editable && pinned.size < SettingsShortcuts.MAX_PINNED
+-            if (editable && !canPin) catalog.addView(note(limitMessage()))
+-            if (matches.isEmpty()) catalog.addView(note(safeString(R.string.safegram_shortcuts_no_matches)))
+-            matches.forEach { route ->
++            val limitReached = editable && !canPin
++            if (limitReached) catalog.addView(note(limitMessage()))
++            catalog.visibility = if (limitReached || result.available.isNotEmpty()) View.VISIBLE else View.GONE
++            updateCatalogNotice(result)
++            result.available.forEach { route ->
+                 catalog.addView(routeRow(route, canPin, pinned = false) {
+                     changed(store.pin(route), route, R.string.safegram_shortcuts_pinned_notice)
+                 })
+             }
++        }
++
++        private fun updateCatalogNotice(result: SettingsShortcutsSearch.Catalog<Route>) {
++            if (result.available.isNotEmpty()) {
++                emptyCatalog.visibility = View.GONE
++                return
++            }
++            val message = safeString(if (result.onlyPinned) R.string.safegram_shortcuts_matches_pinned
++                else R.string.safegram_shortcuts_no_matches)
++            if (catalogNotice.text != message) catalogNotice.text = message
++            clearQuery.visibility = if (result.filtered) View.VISIBLE else View.GONE
++            emptyCatalog.visibility = View.VISIBLE
+         }
+ 
+         private fun routeRow(route: Route, editable: Boolean, pinned: Boolean, edit: () -> Unit): View {
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/SettingsShortcutsSearch.kt b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/SettingsShortcutsSearch.kt
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/SettingsShortcutsSearch.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/SettingsShortcutsSearch.kt
+@@ -14,6 +14,15 @@
+         return tokens.all(haystack::contains)
+     }
+ 
++    /** Report a pinned-only match without putting pinned routes in the available catalog. */
++    fun <T> catalog(entries: List<T>, pinned: Collection<T>, fields: (T) -> Array<String>): Catalog<T> {
++        val matches = entries.filter { matches(*fields(it)) }
++        val available = matches.filterNot { it in pinned }
++        return Catalog(available, tokens.isNotEmpty(), available.isEmpty() && matches.isNotEmpty())
++    }
++
++    data class Catalog<T>(val available: List<T>, val filtered: Boolean, val onlyPinned: Boolean)
++
+     companion object {
+         const val MAX_LENGTH = 96
+         private fun normalize(value: String): String =
+diff --git a/Tools/safegram-tests/SettingsShortcutsSearchTest.kt b/Tools/safegram-tests/SettingsShortcutsSearchTest.kt
+--- a/Tools/safegram-tests/SettingsShortcutsSearchTest.kt
++++ b/Tools/safegram-tests/SettingsShortcutsSearchTest.kt
+@@ -18,5 +18,20 @@
+     check(!search("z".repeat(SettingsShortcutsSearch.MAX_LENGTH + 1)).matches(roman))
+     check(search("PLUGİN").matches("PLUGİN CATALOG"))
+     check(search("tab‐style").matches("Tab‐style"))
+-    println("PASS: 13 RU/EN catalog queries, normalization, compound labels and bounded input")
++    val titles = listOf("Центр плагинов", "Каталог плагинов", "Закреплённые ярлыки", roman)
++    fun catalog(query: String, pinned: List<String>) = search(query).catalog(titles, pinned) { arrayOf(it) }
++    check(catalog("центр плагинов", listOf(titles[0])) == SettingsShortcutsSearch.Catalog(emptyList<String>(), true, true))
++    check(catalog("каталог плагинов", emptyList()).available == listOf(titles[1]))
++    check(catalog("плагинов", listOf(titles[0])).available == listOf(titles[1]))
++    check(!catalog("плагинов", listOf(titles[0])).onlyPinned)
++    check(catalog("plugin center", listOf(titles[0])) == SettingsShortcutsSearch.Catalog(emptyList<String>(), true, false))
++    check(catalog("закреплен", listOf(titles[2])).onlyPinned)
++    check(catalog("fullwidth missing", titles).available.isEmpty() && !catalog("fullwidth missing", titles).onlyPinned)
++    check(catalog("ＰＲＯＦＩＬＥＳ", listOf(roman)).onlyPinned)
++    check(catalog("  	", listOf(titles[0])) == SettingsShortcutsSearch.Catalog(titles.drop(1), false, false))
++    check(catalog("", emptyList()).available == titles)
++    check(catalog("плагинов", titles).onlyPinned)
++    check(catalog(" ", titles).onlyPinned && !catalog(" ", titles).filtered)
++    check(catalog("плагинов", listOf("unknown")).available == titles.take(2))
++    println("PASS: 26 RU/EN matching, scope, pinned-only and empty-state regressions")
+ }
+diff --git a/TMessagesProj/src/main/res/values/safegram_shortcuts.xml b/TMessagesProj/src/main/res/values/safegram_shortcuts.xml
+--- a/TMessagesProj/src/main/res/values/safegram_shortcuts.xml
++++ b/TMessagesProj/src/main/res/values/safegram_shortcuts.xml
+@@ -8,6 +8,8 @@
+     <string name="safegram_shortcuts_search">Search available settings</string>
+     <string name="safegram_shortcuts_search_hint">For example, plugins</string>
+     <string name="safegram_shortcuts_no_matches">No available settings match your search.</string>
++    <string name="safegram_shortcuts_matches_pinned">All matches are already in Pinned.</string>
++    <string name="safegram_shortcuts_clear_search">Clear search</string>
+     <string name="safegram_shortcuts_pin_route">Pin %1$s</string>
+     <string name="safegram_shortcuts_manage_route">Manage shortcut: %1$s</string>
+     <string name="safegram_shortcuts_up">Move up</string>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_shortcuts.xml b/TMessagesProj/src/main/res/values-ru/safegram_shortcuts.xml
+--- a/TMessagesProj/src/main/res/values-ru/safegram_shortcuts.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_shortcuts.xml
+@@ -8,6 +8,8 @@
+     <string name="safegram_shortcuts_search">Поиск по доступным настройкам</string>
+     <string name="safegram_shortcuts_search_hint">Например, плагины</string>
+     <string name="safegram_shortcuts_no_matches">Подходящих настроек не найдено.</string>
++    <string name="safegram_shortcuts_matches_pinned">Все совпадения уже в разделе «Закреплённые».</string>
++    <string name="safegram_shortcuts_clear_search">Очистить поиск</string>
+     <string name="safegram_shortcuts_pin_route">Закрепить: %1$s</string>
+     <string name="safegram_shortcuts_manage_route">Управление ярлыком: %1$s</string>
+     <string name="safegram_shortcuts_up">Переместить выше</string>
