@@ -1,0 +1,2995 @@
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -69,7 +69,7 @@
+     enum class PreferenceItem {
+         STYLE, INVENTORY, IMPORT, REMOVE_HOOKS, GRANT_HOOKS, REVOKE_HOOKS, SCREENS, DRAFTS, VISUAL,
+         REMOVE_DRAFTS, REMOVE_VISUAL, CHECK_LOCAL, CHECK_PYTHON, CHECK_DEX, REMOVE_RUNTIME,
+-        DEVELOPER, DIAGNOSTICS, WALLPAPER_PICK, WALLPAPER_REMOVE, REVOKE_DRAFTS, REVOKE_VISUAL, CATALOG, EXPLORER, RECIPE_EDITOR, PERMISSION_HISTORY;
++        DEVELOPER, DIAGNOSTICS, WALLPAPER_PICK, WALLPAPER_REMOVE, REVOKE_DRAFTS, REVOKE_VISUAL, CATALOG, EXPLORER, RECIPE_EDITOR, PERMISSION_HISTORY, RECIPE_SHELF;
+         val id: Int get() = ordinal + 1
+     }
+ 
+@@ -159,6 +159,7 @@
+         items.add(uButton(PreferenceItem.CATALOG, safeString(R.string.SafeGramCatalogTitle), R.drawable.outline_shield_check))
+         items.add(uButton(PreferenceItem.EXPLORER, safeString(R.string.SafeGramExplorerTitle), R.drawable.outline_shield_check))
+         items.add(uButton(PreferenceItem.RECIPE_EDITOR, safeString(R.string.SafeGramRecipeEditorTitle), R.drawable.msg_openin))
++        items.add(uButton(PreferenceItem.RECIPE_SHELF, safeString(R.string.SafeGramRecipeShelfTitle), R.drawable.msg_fave))
+         items.add(uButton(PreferenceItem.PERMISSION_HISTORY, safeString(R.string.SafeGramPermissionHistoryTitle), R.drawable.outline_shield_check))
+         parentActivity?.let { activity ->
+             val screens = CenterPack(SafeHookUi.configured(activity), SafeHookUi.enabled(activity))
+@@ -317,6 +318,10 @@
+             PreferenceItem.CHECK_DEX.id -> return runtimeCheck.prompt(Mode.DEX)
+             PreferenceItem.EXPLORER.id -> {
+                 presentFragment(io.safegram.plugins.explorer.SafeGramCapabilityExplorerActivity())
++                return
++            }
++            PreferenceItem.RECIPE_SHELF.id -> {
++                presentFragment(io.safegram.plugins.recipe.SafeGramRecipeShelfActivity())
+                 return
+             }
+             PreferenceItem.RECIPE_EDITOR.id -> {
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/MainPreferencesActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/MainPreferencesActivity.kt
+@@ -73,7 +73,9 @@
+         COMMUNITY,
+         SOURCE_CODE,
+         SAFEGRAM_SOURCE,
+-        ACCESSIBILITY_CATEGORY;
++        ACCESSIBILITY_CATEGORY,
++        SAFEGRAM_SHORTCUTS,
++        SAFEGRAM_SUPPORT;
+ 
+         val id: Int = ordinal + 1
+     }
+@@ -189,6 +191,9 @@
+         items.add(UItem.asCustomShadow(headerSettingsCell, LayoutHelper.WRAP_CONTENT).setId(PreferenceItem.HEADER_CELL.id))
+ 
+         items.add(sectionTitle(getString(R.string.Categories)))
++        items.add(navigationRow(PreferenceItem.SAFEGRAM_SHORTCUTS, safeString(R.string.safegram_shortcuts_title),
++            R.drawable.msg_fave, 0xFF335EA3.toInt(), 0xFF284778.toInt(), "safegramShortcuts",
++            supportingText = safeString(R.string.safegram_shortcuts_summary)))
+         items.add(navigationRow(PreferenceItem.GENERAL_CATEGORY, getString(R.string.General),
+             R.drawable.msg_media, 0xFF526378.toInt(), 0xFF36485D.toInt(), "general"))
+         items.add(navigationRow(PreferenceItem.APPEARANCE_CATEGORY, getString(R.string.Appearance),
+@@ -205,7 +210,10 @@
+         items.add(sectionTitle(safeString(R.string.safegram_ios_protection_heading)))
+         items.add(navigationRow(PreferenceItem.PLUGINS_CATEGORY, safeString(R.string.SafeGramPluginProtection),
+             R.drawable.outline_shield_check, 0xFF1E6D61.toInt(), 0xFF185449.toInt(), "plugins",
+-            hasDivider = false, supportingText = safeString(R.string.SafeGramPresentationOnly)))
++            supportingText = safeString(R.string.SafeGramPresentationOnly)))
++        items.add(navigationRow(PreferenceItem.SAFEGRAM_SUPPORT, safeString(R.string.SafeGramSupportScreenTitle),
++            R.drawable.outline_shield_check, 0xFF526378.toInt(), 0xFF36485D.toInt(), "safegramSupport",
++            hasDivider = false))
+         items.add(UItem.asShadow())
+ 
+         items.add(sectionTitle(safeString(R.string.safegram_ios_about_heading)))
+@@ -224,6 +232,8 @@
+             PreferenceItem.GENERAL_CATEGORY -> presentFragment(GeneralPreferencesActivity())
+             PreferenceItem.APPEARANCE_CATEGORY -> presentFragment(AppearancePreferencesActivity())
+             PreferenceItem.ACCESSIBILITY_CATEGORY -> presentFragment(AccessibilityPreferencesActivity())
++            PreferenceItem.SAFEGRAM_SHORTCUTS -> presentFragment(SettingsShortcutsActivity())
++            PreferenceItem.SAFEGRAM_SUPPORT -> presentFragment(io.safegram.plugins.diagnostics.SafeGramSupportActivity())
+             PreferenceItem.CHATS_CATEGORY -> presentFragment(ChatsPreferencesActivity())
+             PreferenceItem.PLUGINS_CATEGORY -> presentFragment(PluginsActivity())
+             PreferenceItem.OTHER_CATEGORY -> presentFragment(OtherPreferencesActivity())
+--- /dev/null
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/SettingsShortcutsActivity.kt
+@@ -0,0 +1,350 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package com.exteragram.messenger.preferences
++
++import android.content.Context
++import android.content.res.ColorStateList
++import android.graphics.Typeface
++import android.graphics.drawable.GradientDrawable
++import android.graphics.drawable.RippleDrawable
++import android.text.Editable
++import android.text.InputFilter
++import android.text.InputType
++import android.text.TextWatcher
++import android.view.Gravity
++import android.view.View
++import android.view.accessibility.AccessibilityManager
++import android.view.accessibility.AccessibilityNodeInfo
++import android.view.inputmethod.EditorInfo
++import android.view.inputmethod.InputMethodManager
++import android.widget.Button
++import android.widget.EditText
++import android.widget.FrameLayout
++import android.widget.LinearLayout
++import android.widget.ScrollView
++import android.widget.TextView
++import androidx.core.view.ViewCompat
++import com.exteragram.messenger.plugins.ui.PluginsActivity
++import com.exteragram.messenger.preferences.appearance.AccessibilityPreferencesActivity
++import com.exteragram.messenger.preferences.appearance.AccessibilityPreviewActivity
++import com.exteragram.messenger.preferences.appearance.AppearancePreferencesActivity
++import io.safegram.SafeGramStrings.format as safeFormat
++import io.safegram.SafeGramStrings.text as safeString
++import io.safegram.appearance.AppearanceProfilesActivity
++import io.safegram.appearance.FolderStyleDialog
++import io.safegram.navigation.SettingsShortcuts
++import io.safegram.navigation.SettingsShortcuts.Result
++import io.safegram.navigation.SettingsShortcuts.Route
++import io.safegram.navigation.SettingsShortcutsPreferences
++import io.safegram.plugins.catalog.SafeGramCatalogActivity
++import io.safegram.plugins.explorer.SafeGramCapabilityExplorerActivity
++import io.safegram.plugins.history.SafeGramPermissionHistoryActivity
++import io.safegram.plugins.recipe.SafeGramRecipeEditorActivity
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.ActionBar
++import org.telegram.ui.ActionBar.AlertDialog
++import org.telegram.ui.ActionBar.BaseFragment
++import org.telegram.ui.ActionBar.Theme
++
++/** Only a user's explicit selection opens a typed, allowlisted, in-app destination. */
++class SettingsShortcutsActivity : BaseFragment() {
++    private lateinit var store: SettingsShortcuts
++    private var query = ""
++    private var panel: ShortcutPanel? = null
++
++    override fun createView(context: Context): View {
++        store = SettingsShortcutsPreferences.open(context)
++        actionBar.apply {
++            setTitle(safeString(R.string.safegram_shortcuts_title))
++            setBackButtonImage(R.drawable.ic_ab_back)
++            setCastShadows(false)
++            setActionBarMenuOnItemClick(object : ActionBar.ActionBarMenuOnItemClick() {
++                override fun onItemClick(id: Int) {
++                    if (id == -1) finishFragment()
++                }
++            })
++        }
++        return ShortcutPanel(context).also {
++            panel = it
++            fragmentView = it
++        }
++    }
++
++    override fun onResume() {
++        super.onResume()
++        panel?.refresh()
++    }
++
++    override fun clearViews() {
++        panel = null
++        super.clearViews()
++    }
++
++    private fun openRoute(route: Route) {
++        panel?.hideKeyboard()
++        when (route) {
++            Route.APPEARANCE -> presentFragment(AppearancePreferencesActivity())
++            Route.COMFORT -> presentFragment(AccessibilityPreferencesActivity())
++            Route.FOLDER_STYLE -> FolderStyleDialog.show(this) { panel?.refresh() }
++            Route.APPEARANCE_PROFILES -> presentFragment(AppearanceProfilesActivity())
++            Route.ACCESSIBILITY_PREVIEW -> presentFragment(AccessibilityPreviewActivity())
++            Route.PLUGIN_CENTER -> presentFragment(PluginsActivity())
++            Route.PLUGIN_CATALOG -> presentFragment(SafeGramCatalogActivity())
++            Route.CAPABILITY_EXPLORER -> presentFragment(SafeGramCapabilityExplorerActivity())
++            Route.PERMISSION_HISTORY -> presentFragment(SafeGramPermissionHistoryActivity())
++            Route.RECIPE_EDITOR -> presentFragment(SafeGramRecipeEditorActivity())
++        }
++    }
++
++    private fun title(route: Route): String = safeString(when (route) {
++        Route.APPEARANCE -> R.string.safegram_shortcuts_route_appearance
++        Route.COMFORT -> R.string.safegram_comfort_title
++        Route.FOLDER_STYLE -> R.string.sg_folders_title
++        Route.APPEARANCE_PROFILES -> R.string.safegram_shortcuts_route_profiles
++        Route.ACCESSIBILITY_PREVIEW -> R.string.safegram_accessibility_preview_title
++        Route.PLUGIN_CENTER -> R.string.safegram_shortcuts_route_plugins
++        Route.PLUGIN_CATALOG -> R.string.safegram_shortcuts_route_catalog
++        Route.CAPABILITY_EXPLORER -> R.string.safegram_shortcuts_route_capabilities
++        Route.PERMISSION_HISTORY -> R.string.safegram_shortcuts_route_history
++        Route.RECIPE_EDITOR -> R.string.safegram_shortcuts_route_recipes
++    })
++
++    private enum class Edit { UP, DOWN, REMOVE }
++
++    private inner class ShortcutPanel(context: Context) : ScrollView(context), Theme.Colorable {
++        private val body = column(context)
++        private val pinnedList = column(context)
++        private val catalog = column(context)
++        private val controls = mutableMapOf<Route, View>()
++        private val reset = button(safeString(R.string.safegram_shortcuts_reset))
++        private val intro = label(R.string.safegram_shortcuts_intro)
++        private val pinnedHeading = heading(R.string.safegram_shortcuts_pinned)
++        private val availableHeading = heading(R.string.safegram_shortcuts_available)
++        private val searchLabel = heading(R.string.safegram_shortcuts_search)
++        private val search = EditText(context).apply {
++            id = View.generateViewId()
++            setSingleLine(true)
++            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
++            imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_ACTION_DONE
++            textSize = 16f
++            filters = arrayOf(InputFilter.LengthFilter(SettingsShortcutsSearch.MAX_LENGTH))
++            hint = safeString(R.string.safegram_shortcuts_search_hint)
++            setText(query)
++            minHeight = dp(52)
++            setPaddingRelative(dp(12), dp(4), dp(12), dp(4))
++        }
++        private val status = TextView(context).apply {
++            setTextSize(14f)
++            visibility = View.GONE
++            ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
++        }
++
++        init {
++            isFillViewport = true
++            body.isFocusableInTouchMode = true
++            body.setPaddingRelative(dp(16), dp(14), dp(16), dp(24))
++            body.addView(intro, row())
++            body.addView(status, row(10))
++            body.addView(pinnedHeading, row(22))
++            body.addView(pinnedList, row(8))
++            body.addView(availableHeading, row(22))
++            searchLabel.labelFor = search.id
++            body.addView(searchLabel, row(8))
++            body.addView(search, row(6))
++            body.addView(catalog, row(8))
++            body.addView(reset, row(20))
++            addView(body, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
++            body.requestFocus()
++            reset.setOnClickListener { confirmReset() }
++            search.setOnEditorActionListener { _, action, _ ->
++                if (action != EditorInfo.IME_ACTION_DONE) false else { hideKeyboard(); true }
++            }
++            search.addTextChangedListener(object : TextWatcher {
++                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
++                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
++                override fun afterTextChanged(s: Editable?) {
++                    query = s?.toString().orEmpty()
++                    val snapshot = store.snapshot()
++                    renderCatalog(snapshot.routes, snapshot.editable)
++                }
++            })
++            updateColors()
++        }
++
++        override fun updateColors() {
++            setBackgroundColor(color(Theme.key_windowBackgroundGray))
++            val ink = color(Theme.key_windowBackgroundWhiteBlackText)
++            listOf(intro, pinnedHeading, availableHeading, searchLabel, status).forEach { it.setTextColor(ink) }
++            search.setTextColor(ink)
++            search.setHintTextColor(color(Theme.key_windowBackgroundWhiteGrayText))
++            search.background = rounded(color(Theme.key_windowBackgroundWhite), 14)
++            reset.setTextColor(color(Theme.key_windowBackgroundWhiteBlueText4))
++            reset.background = ripple(color(Theme.key_windowBackgroundWhite), 14)
++            refresh()
++        }
++
++        fun hideKeyboard() {
++            (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
++                ?.hideSoftInputFromWindow(search.windowToken, 0)
++        }
++
++        fun refresh() {
++            val snapshot = store.snapshot()
++            pinnedList.removeAllViews()
++            controls.clear()
++            pinnedList.background = rounded(color(Theme.key_windowBackgroundWhite), 18)
++            if (!snapshot.editable) pinnedList.addView(note(safeString(R.string.safegram_shortcuts_newer_format)))
++            if (snapshot.routes.isEmpty() && snapshot.editable) {
++                pinnedList.addView(note(safeString(R.string.safegram_shortcuts_empty_pinned)))
++            }
++            snapshot.routes.forEachIndexed { index, route ->
++                pinnedList.addView(routeRow(route, snapshot.editable, pinned = true) {
++                    manage(route, index, snapshot.routes.size)
++                })
++            }
++            renderCatalog(snapshot.routes, snapshot.editable)
++        }
++
++        private fun renderCatalog(pinned: List<Route>, editable: Boolean) {
++            catalog.removeAllViews()
++            controls.keys.retainAll(pinned.toSet())
++            catalog.background = rounded(color(Theme.key_windowBackgroundWhite), 18)
++            val matcher = SettingsShortcutsSearch(query)
++            val matches = Route.values().filter { it !in pinned && matcher.matches(title(it), it.name.replace('_', ' ')) }
++            val canPin = editable && pinned.size < SettingsShortcuts.MAX_PINNED
++            if (editable && !canPin) catalog.addView(note(limitMessage()))
++            if (matches.isEmpty()) catalog.addView(note(safeString(R.string.safegram_shortcuts_no_matches)))
++            matches.forEach { route ->
++                catalog.addView(routeRow(route, canPin, pinned = false) {
++                    changed(store.pin(route), route, R.string.safegram_shortcuts_pinned_notice)
++                })
++            }
++        }
++
++        private fun routeRow(route: Route, editable: Boolean, pinned: Boolean, edit: () -> Unit): View {
++            val label = title(route)
++            return LinearLayout(context).apply {
++                orientation = LinearLayout.HORIZONTAL
++                gravity = Gravity.CENTER_VERTICAL
++                val open = button(label).apply {
++                    gravity = Gravity.CENTER_VERTICAL or Gravity.START
++                    setTextColor(color(Theme.key_windowBackgroundWhiteBlackText))
++                    setPaddingRelative(dp(12), dp(8), dp(8), dp(8))
++                    setOnClickListener { openRoute(route) }
++                }
++                addView(open, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
++                if (editable) {
++                    val action = button(if (pinned) "⋯" else "+").apply {
++                        contentDescription = safeFormat(
++                            if (pinned) R.string.safegram_shortcuts_manage_route else R.string.safegram_shortcuts_pin_route, label,
++                        )
++                        textSize = 21f
++                        setTextColor(color(Theme.key_windowBackgroundWhiteBlueText4))
++                        setPaddingRelative(0, 0, 0, 0)
++                        setOnClickListener { edit() }
++                    }
++                    addView(action, LinearLayout.LayoutParams(dp(52), LinearLayout.LayoutParams.WRAP_CONTENT))
++                    controls[route] = action
++                } else {
++                    controls[route] = open
++                }
++            }
++        }
++
++        private fun manage(route: Route, index: Int, size: Int) {
++            val items = mutableListOf<Pair<Edit, Int>>()
++            if (index > 0) items += Edit.UP to R.string.safegram_shortcuts_up
++            if (index < size - 1) items += Edit.DOWN to R.string.safegram_shortcuts_down
++            items += Edit.REMOVE to R.string.safegram_shortcuts_unpin
++            showDialog(AlertDialog.Builder(context, resourceProvider)
++                .setTitle(title(route))
++                .setItems(items.map { safeString(it.second) }.toTypedArray()) { _, selected ->
++                    when (items.getOrNull(selected)?.first) {
++                        Edit.UP -> changed(store.move(route, -1), route, R.string.safegram_shortcuts_moved_notice)
++                        Edit.DOWN -> changed(store.move(route, 1), route, R.string.safegram_shortcuts_moved_notice)
++                        Edit.REMOVE -> changed(store.unpin(route), route, R.string.safegram_shortcuts_unpinned_notice)
++                        null -> Unit
++                    }
++                }.create())
++        }
++
++        private fun confirmReset() {
++            showDialog(AlertDialog.Builder(context, resourceProvider)
++                .setTitle(safeString(R.string.safegram_shortcuts_reset))
++                .setMessage(safeString(R.string.safegram_shortcuts_reset_detail))
++                .setNegativeButton(safeString(R.string.safegram_shortcuts_cancel), null)
++                .setPositiveButton(safeString(R.string.safegram_shortcuts_reset)) { _, _ ->
++                    changed(store.reset(), null, R.string.safegram_shortcuts_reset_notice)
++                }.create())
++        }
++
++        private fun changed(result: Result, route: Route?, success: Int) {
++            val message = when (result) {
++                Result.UPDATED -> if (route == null) safeString(success) else if (success == R.string.safegram_shortcuts_moved_notice) {
++                    val order = store.load()
++                    safeFormat(success, title(route), order.indexOf(route) + 1, order.size)
++                } else safeFormat(success, title(route))
++                Result.UNCHANGED -> safeString(R.string.safegram_shortcuts_no_change)
++                Result.AT_LIMIT -> limitMessage()
++                Result.UNSUPPORTED_VERSION -> safeString(R.string.safegram_shortcuts_newer_format)
++            }
++            status.visibility = View.VISIBLE
++            status.text = message
++            refresh()
++            val target = route?.let(controls::get) ?: if (route == null) reset else search
++            target.post {
++                if (!target.isAttachedToWindow) return@post
++                val a11y = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
++                if (a11y?.isTouchExplorationEnabled == true) {
++                    target.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
++                } else if (!isInTouchMode) {
++                    target.requestFocus()
++                }
++            }
++        }
++
++        private fun limitMessage() = safeFormat(R.string.safegram_shortcuts_limit, SettingsShortcuts.MAX_PINNED)
++
++        private fun note(message: String) = TextView(context).apply {
++            text = message
++            textSize = 15f
++            setPaddingRelative(dp(12), dp(12), dp(12), dp(12))
++            setTextColor(color(Theme.key_windowBackgroundWhiteBlackText))
++        }
++
++        private fun label(res: Int) = TextView(context).apply { text = safeString(res); textSize = 15f }
++        private fun heading(res: Int) = label(res).apply {
++            textSize = 17f
++            setTypeface(typeface, Typeface.BOLD)
++            ViewCompat.setAccessibilityHeading(this, true)
++        }
++
++        private fun button(label: String) = Button(context).apply {
++            text = label
++            isAllCaps = false
++            setSingleLine(false)
++            maxLines = Int.MAX_VALUE
++            minimumHeight = dp(52)
++            minimumWidth = 0
++            minWidth = 0
++            textSize = 15f
++            background = ripple(0, 12)
++        }
++
++        private fun ripple(fill: Int, radius: Int) =
++            RippleDrawable(ColorStateList.valueOf(color(Theme.key_listSelector)), rounded(fill, radius), rounded(-1, radius))
++    }
++
++    private fun color(key: Int): Int = getThemedColor(key)
++    private fun column(context: Context) = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
++    private fun dp(value: Int) = AndroidUtilities.dp(value.toFloat())
++    private fun row(top: Int = 0) =
++        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
++            topMargin = dp(top)
++        }
++
++    private fun rounded(fill: Int, radius: Int) = GradientDrawable().apply {
++        setColor(fill)
++        cornerRadius = dp(radius).toFloat()
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/SettingsShortcutsSearch.kt
+@@ -0,0 +1,22 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package com.exteragram.messenger.preferences
++
++import java.text.Normalizer
++import java.util.Locale
++
++/** Match only local names of settings destinations, never user or account data. */
++internal class SettingsShortcutsSearch(input: String) {
++    private val tokens = normalize(input.take(MAX_LENGTH)).split(Regex("[\\s\\p{Z}]+")).filter(String::isNotEmpty)
++
++    fun matches(vararg fields: String): Boolean {
++        if (tokens.isEmpty()) return true
++        val haystack = normalize(fields.joinToString(" "))
++        return tokens.all(haystack::contains)
++    }
++
++    companion object {
++        const val MAX_LENGTH = 96
++        private fun normalize(value: String): String =
++            Normalizer.normalize(value, Normalizer.Form.NFKC).lowercase(Locale.ROOT).replace('ё', 'е')
++    }
++}
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AccessibilityPreviewActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AccessibilityPreviewActivity.kt
+@@ -133,7 +133,7 @@
+             }
+         }
+         root.isFillViewport = true
+-        root.addView(content, ScrollView.LayoutParams(ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT))
++        root.addView(content, android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT))
+         root.updateColors()
+ 
+         fun updateTypography() {
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/navigation/SettingsShortcuts.java
+@@ -0,0 +1,142 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.navigation;
++
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.EnumSet;
++import java.util.List;
++import java.util.Objects;
++
++/** Local favorites of predefined settings destinations. Contains no deep links, intents or parameters. */
++public final class SettingsShortcuts {
++    public static final int MAX_PINNED = 8;
++    private static final int MAX_STORAGE_CHARS = 384;
++    private static final String VERSION = "sg-shortcuts-v1";
++    private static final Object LOCK = new Object();
++
++    public enum Route {
++        APPEARANCE("appearance"),
++        COMFORT("comfort"),
++        FOLDER_STYLE("folder-style"),
++        APPEARANCE_PROFILES("appearance-profiles"),
++        ACCESSIBILITY_PREVIEW("accessibility-preview"),
++        PLUGIN_CENTER("plugin-center"),
++        PLUGIN_CATALOG("plugin-catalog"),
++        CAPABILITY_EXPLORER("capability-explorer"),
++        PERMISSION_HISTORY("permission-history"),
++        RECIPE_EDITOR("recipe-editor");
++
++        private final String storedId;
++        Route(String storedId) { this.storedId = storedId; }
++
++        private static Route fromStoredId(String key) {
++            for (Route route : values()) {
++                if (route.storedId.equals(key)) return route;
++            }
++            return null;
++        }
++    }
++
++    public enum Result { UPDATED, UNCHANGED, AT_LIMIT, UNSUPPORTED_VERSION }
++
++    public interface Backend {
++        /** Null means no local overrides. */
++        String read();
++        /** Null removes the override without writing default rows. */
++        void write(String encoded);
++    }
++
++    public static final class Snapshot {
++        public final List<Route> routes;
++        public final boolean editable;
++        private Snapshot(List<Route> routes, boolean editable) {
++            this.routes = Collections.unmodifiableList(new ArrayList<>(routes));
++            this.editable = editable;
++        }
++    }
++
++    private static final List<Route> DEFAULTS = List.of(Route.APPEARANCE, Route.COMFORT, Route.PLUGIN_CENTER);
++    private final Backend backend;
++
++    public SettingsShortcuts(Backend backend) { this.backend = Objects.requireNonNull(backend); }
++
++    public Snapshot snapshot() {
++        synchronized (LOCK) { return decode(backend.read()); }
++    }
++
++    public List<Route> load() { return snapshot().routes; }
++    public boolean isEditable() { return snapshot().editable; }
++
++    public Result pin(Route route) {
++        Objects.requireNonNull(route);
++        synchronized (LOCK) {
++            Snapshot current = decode(backend.read());
++            if (!current.editable) return Result.UNSUPPORTED_VERSION;
++            if (current.routes.contains(route)) return Result.UNCHANGED;
++            if (current.routes.size() == MAX_PINNED) return Result.AT_LIMIT;
++            ArrayList<Route> next = new ArrayList<>(current.routes);
++            next.add(route);
++            write(next);
++            return Result.UPDATED;
++        }
++    }
++
++    public Result unpin(Route route) {
++        Objects.requireNonNull(route);
++        synchronized (LOCK) {
++            Snapshot current = decode(backend.read());
++            if (!current.editable) return Result.UNSUPPORTED_VERSION;
++            ArrayList<Route> next = new ArrayList<>(current.routes);
++            if (!next.remove(route)) return Result.UNCHANGED;
++            write(next);
++            return Result.UPDATED;
++        }
++    }
++
++    /** Uses an existing item and a single adjacent move, not a stale index from the UI. */
++    public Result move(Route route, int delta) {
++        Objects.requireNonNull(route);
++        if (delta != -1 && delta != 1) return Result.UNCHANGED;
++        synchronized (LOCK) {
++            Snapshot current = decode(backend.read());
++            if (!current.editable) return Result.UNSUPPORTED_VERSION;
++            int from = current.routes.indexOf(route);
++            int to = from + delta;
++            if (from < 0 || to < 0 || to >= current.routes.size()) return Result.UNCHANGED;
++            ArrayList<Route> next = new ArrayList<>(current.routes);
++            Collections.swap(next, from, to);
++            write(next);
++            return Result.UPDATED;
++        }
++    }
++
++    /** Explicit user action; the only one allowed to discard an unsupported newer encoding. */
++    public Result reset() {
++        synchronized (LOCK) {
++            if (backend.read() == null) return Result.UNCHANGED;
++            backend.write(null);
++            return Result.UPDATED;
++        }
++    }
++
++    private void write(List<Route> routes) {
++        if (routes.equals(DEFAULTS)) { backend.write(null); return; }
++        StringBuilder output = new StringBuilder(VERSION);
++        for (Route route : routes) output.append('|').append(route.storedId);
++        backend.write(output.toString());
++    }
++
++    private static Snapshot decode(String encoded) {
++        if (encoded == null) return new Snapshot(DEFAULTS, true);
++        if (encoded.length() > MAX_STORAGE_CHARS) return new Snapshot(DEFAULTS, false);
++        String[] fields = encoded.split("\\|", -1);
++        if (fields.length == 0 || !VERSION.equals(fields[0])) return new Snapshot(DEFAULTS, false);
++        ArrayList<Route> routes = new ArrayList<>();
++        EnumSet<Route> seen = EnumSet.noneOf(Route.class);
++        for (int i = 1; i < fields.length && routes.size() < MAX_PINNED; ++i) {
++            Route route = Route.fromStoredId(fields[i]);
++            if (route != null && seen.add(route)) routes.add(route);
++        }
++        return new Snapshot(routes, true);
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/navigation/SettingsShortcutsPreferences.java
+@@ -0,0 +1,31 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.navigation;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++
++/** App-private preferences for this screen only. Does not read account or chat preferences. */
++public final class SettingsShortcutsPreferences {
++    private static final String KEY = "pinned_destinations";
++    private static final String WRONG_TYPE = "wrong-type";
++
++    private SettingsShortcutsPreferences() {}
++
++    public static SettingsShortcuts open(Context context) {
++        SharedPreferences data = context.getApplicationContext()
++            .getSharedPreferences("safegram_settings_shortcuts", Context.MODE_PRIVATE);
++        return new SettingsShortcuts(new SettingsShortcuts.Backend() {
++            @Override public String read() {
++                try { return data.getString(KEY, null); }
++                catch (ClassCastException corrupt) { return WRONG_TYPE; }
++            }
++
++            @Override public void write(String encoded) {
++                SharedPreferences.Editor editor = data.edit();
++                if (encoded == null) editor.remove(KEY);
++                else editor.putString(KEY, encoded);
++                editor.apply();
++            }
++        });
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/diagnostics/SafeGramSupportActivity.kt
+@@ -0,0 +1,203 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.diagnostics
++
++import android.app.Activity
++import android.content.ClipData
++import android.content.ClipboardManager
++import android.content.Context
++import android.content.res.ColorStateList
++import android.graphics.Typeface
++import android.graphics.drawable.GradientDrawable
++import android.text.SpannableStringBuilder
++import android.text.Spanned
++import android.text.style.TypefaceSpan
++import android.util.TypedValue
++import android.view.Gravity
++import android.view.View
++import android.widget.ImageView
++import android.widget.LinearLayout
++import android.widget.TextView
++import android.widget.Toast
++import androidx.core.view.ViewCompat
++import com.exteragram.messenger.preferences.BasePreferencesActivity
++import io.safegram.SafeGramStrings
++import io.safegram.SafeGramStrings.text as string
++import io.safegram.plugins.SafeAbilityGrants
++import io.safegram.plugins.SafeAbilityPolicy.Group
++import io.safegram.plugins.SafeHookPolicy
++import io.safegram.plugins.SafeHookUi
++import io.safegram.plugins.SafePermissionHistory
++import io.safegram.plugins.diagnostics.SafeGramSupportSummary.Capabilities
++import java.util.ArrayList
++import org.telegram.messenger.AndroidUtilities.dp
++import org.telegram.messenger.BuildVars
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.AlertDialog
++import org.telegram.ui.ActionBar.Theme
++import org.telegram.ui.Components.BulletinFactory
++import org.telegram.ui.Components.UItem
++import org.telegram.ui.Components.UniversalAdapter
++
++/** Read-only support snapshot with one explicit clipboard action, no sharing or data collection. */
++class SafeGramSupportActivity : BasePreferencesActivity() {
++    override fun getTitle(): String = string(R.string.SafeGramSupportScreenTitle)
++
++    override fun fillItems(items: ArrayList<UItem>, adapter: UniversalAdapter) {
++        val activity = parentActivity ?: return
++        val data = snapshot(activity)
++        items.add(card(activity, R.drawable.outline_shield_check, R.string.SafeGramSupportLocalTitle,
++            string(R.string.SafeGramSupportIntro)))
++        val build = if (data.versionCode == 0L || data.versionName == "unknown") {
++            string(R.string.SafeGramSupportBuildUnknown)
++        } else {
++            SafeGramStrings.format(R.string.SafeGramSupportBuildVersion, data.versionName, data.versionCode.toString())
++        }
++        items.add(card(activity, R.drawable.msg_settings, R.string.SafeGramSupportSnapshotTitle, build,
++            capabilityLine(R.string.SafeGramSupportScreenCapabilities, data.screen),
++            capabilityLine(R.string.SafeGramSupportDraftCapabilities, data.draft),
++            capabilityLine(R.string.SafeGramSupportVisualCapabilities, data.visual),
++            string(if (data.historyEnabled) R.string.SafeGramSupportHistoryOn else R.string.SafeGramSupportHistoryOff)))
++        items.add(card(activity, R.drawable.msg_info, R.string.SafeGramSupportExcludesTitle,
++            string(R.string.SafeGramSupportExcludesBody), string(R.string.SafeGramSupportNoScan)))
++        items.add(card(activity, R.drawable.outline_shield_check, R.string.SafeGramSupportLimitsTitle,
++            string(R.string.SafeGramSupportLocalProtections), string(R.string.SafeGramSupportClientWarning),
++            string(R.string.SafeGramSupportTroubleshooting)))
++        items.add(uButton(PREVIEW, string(R.string.SafeGramSupportPreview),
++            R.drawable.msg_copy, searchable = false, accent = true))
++        items.add(UItem.asShadow(string(R.string.SafeGramSupportCopyNote)))
++    }
++
++    override fun onClick(item: UItem, view: View, position: Int, x: Float, y: Float) {
++        if (item.id != PREVIEW) return
++        val activity = parentActivity ?: return
++        if (!active(activity)) return
++        val report = snapshot(activity).format()
++        val message = SpannableStringBuilder(string(R.string.SafeGramSupportPreviewIntro)).append("\n\n")
++        val start = message.length
++        message.append(report).setSpan(TypefaceSpan("monospace"), start, message.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
++        showDialog(AlertDialog.Builder(activity, resourceProvider)
++            .setTitle(string(R.string.SafeGramSupportPreviewTitle))
++            .setMessage(message)
++            .setNegativeButton(string(R.string.SafeGramSupportClose), null)
++            .setPositiveButton(string(R.string.SafeGramSupportCopy)) { _, _ ->
++                if (active(activity)) copyReviewedReport(activity, report)
++            }.create())
++    }
++
++    private fun active(activity: Activity): Boolean =
++        parentActivity === activity && !isPaused() && !isFinished && !activity.isFinishing && !activity.isDestroyed
++
++    private fun copyReviewedReport(activity: Activity, report: String) {
++        val copied = try {
++            val clipboard = activity.getSystemService(ClipboardManager::class.java)
++            if (clipboard == null) false
++            else {
++                clipboard.setPrimaryClip(ClipData.newPlainText(string(R.string.SafeGramSupportPreviewTitle), report))
++                true
++            }
++        } catch (_: RuntimeException) {
++            false
++        }
++        val result = string(if (copied) R.string.SafeGramSupportCopied else R.string.SafeGramSupportCopyFailed)
++        if (!BulletinFactory.canShowBulletin(this)) {
++            Toast.makeText(activity, result, Toast.LENGTH_SHORT).show()
++        } else if (copied) {
++            BulletinFactory.of(this).createCopyBulletin(result).show()
++        } else {
++            BulletinFactory.of(this).createErrorBulletin(result).show()
++        }
++    }
++
++    private fun capabilityLine(title: Int, values: Capabilities): String {
++        val label = string(title)
++        if (values.supported < 0) return SafeGramStrings.format(R.string.SafeGramSupportGroupUnavailable, label)
++        return SafeGramStrings.format(R.string.SafeGramSupportGroupCounts, label, values.supported,
++            values.requested, values.enabled)
++    }
++
++    /** Wraps copy at narrow widths and large system fonts, with separate accessibility headings. */
++    private fun card(context: Context, iconId: Int, titleId: Int, vararg lines: String): UItem {
++        val outer = LinearLayout(context).apply {
++            orientation = LinearLayout.VERTICAL
++            setPaddingRelative(dp(14f), dp(5f), dp(14f), dp(5f))
++        }
++        val panel = SupportCard(context, resourceProvider).apply {
++            orientation = LinearLayout.VERTICAL
++            setPaddingRelative(dp(16f), dp(14f), dp(16f), dp(14f))
++        }
++        outer.addView(panel, matchWrap())
++        val header = LinearLayout(context).apply {
++            orientation = LinearLayout.HORIZONTAL
++            gravity = Gravity.CENTER_VERTICAL
++        }
++        val icon = ImageView(context).apply {
++            setImageResource(iconId)
++            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
++        }
++        panel.icon = icon
++        header.addView(icon, LinearLayout.LayoutParams(dp(22f), dp(22f)).apply { marginEnd = dp(10f) })
++        val title = label(context, string(titleId), 17f).apply {
++            setTypeface(typeface, Typeface.BOLD)
++            ViewCompat.setAccessibilityHeading(this, true)
++        }
++        panel.labels.add(title)
++        header.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
++        panel.addView(header, matchWrap())
++        lines.forEachIndexed { index, line ->
++            val text = label(context, line, 15f)
++            panel.labels.add(text)
++            panel.addView(text, matchWrap().apply { topMargin = dp(if (index == 0) 9f else 7f) })
++        }
++        panel.updateColors()
++        return UItem.asCustomShadow(outer, LinearLayout.LayoutParams.WRAP_CONTENT)
++    }
++
++    private fun label(context: Context, value: String, sizeSp: Float) = TextView(context).apply {
++        text = value
++        setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
++        gravity = Gravity.START
++    }
++
++    private fun matchWrap() = LinearLayout.LayoutParams(
++        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
++    )
++
++    private class SupportCard(context: Context, private val provider: Theme.ResourcesProvider?) :
++        LinearLayout(context), Theme.Colorable {
++        val labels = ArrayList<TextView>()
++        var icon: ImageView? = null
++        override fun updateColors() {
++            val surface = Theme.getColor(Theme.key_windowBackgroundWhite, provider)
++            val text = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, provider)
++            val accent = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, provider)
++            background = GradientDrawable().apply {
++                cornerRadius = dp(17f).toFloat()
++                setColor(surface)
++            }
++            labels.forEach { it.setTextColor(text) }
++            icon?.imageTintList = ColorStateList.valueOf(accent)
++        }
++    }
++
++    private companion object {
++        const val PREVIEW = 1
++
++        fun snapshot(activity: Activity): SafeGramSupportSummary {
++            val context = activity.applicationContext
++            val hooks = counts(SafeHookPolicy.Event.values().size, SafeHookUi.configured(context),
++                SafeHookUi.enabled(context))
++            return SafeGramSupportSummary.create(BuildVars.BUILD_VERSION_STRING, BuildVars.BUILD_VERSION.toLong(),
++                hooks, pack(context, Group.DRAFT), pack(context, Group.VISUAL), SafePermissionHistory.isEnabled())
++        }
++
++        fun pack(context: Context, group: Group): Capabilities {
++            val state = SafeAbilityGrants.snapshot(context, group)
++            return counts(group.count(), state.requested, state.enabled)
++        }
++
++        fun counts(supported: Int, requested: Long, enabled: Long): Capabilities {
++            if (enabled and requested.inv() != 0L) return Capabilities.of(-1, -1, -1)
++            return Capabilities.of(supported, java.lang.Long.bitCount(requested), java.lang.Long.bitCount(enabled))
++        }
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/diagnostics/SafeGramSupportSummary.java
+@@ -0,0 +1,123 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.diagnostics;
++
++import java.util.regex.Matcher;
++import java.util.regex.Pattern;
++
++/**
++ * Local, inert support snapshot. Inputs are the app's own build metadata and bounded,
++ * aggregate built-in permission counts. This model has no Android, accounts, file, network,
++ * clipboard, journal contents or arbitrary metadata dependencies.
++ */
++public final class SafeGramSupportSummary {
++    public static final String SCHEMA = "safegram-support-v1";
++    private static final String UNKNOWN = "unknown";
++    private static final int MAX_CAPABILITIES = 64;
++    private static final int MAX_VERSION_LENGTH = 23;
++    private static final Pattern SAFE_VERSION = Pattern.compile(
++            "([0-9]{1,4})\\.([0-9]{1,4})\\.([0-9]{1,4})(-safegram)?");
++
++    public enum Status {
++        UNAVAILABLE("unavailable"),
++        NOT_INSTALLED("not_installed"),
++        NO_ENABLED_CAPABILITIES("no_enabled_capabilities"),
++        PARTIALLY_ENABLED("partially_enabled"),
++        ALL_ENABLED("all_enabled");
++
++        private final String wire;
++        Status(String wire) { this.wire = wire; }
++    }
++
++    public static final class Capabilities {
++        private static final Capabilities UNKNOWN_COUNTS =
++                new Capabilities(-1, -1, -1, Status.UNAVAILABLE);
++        public final int supported, requested, enabled;
++        public final Status status;
++
++        private Capabilities(int supported, int requested, int enabled, Status status) {
++            this.supported = supported;
++            this.requested = requested;
++            this.enabled = enabled;
++            this.status = status;
++        }
++
++        /**
++         * An impossible count is not evidence of an absent plugin. Reject the whole group
++         * instead of clamping, so a torn read doesn't produce a confident wrong status.
++         */
++        public static Capabilities of(int supported, int requested, int enabled) {
++            if (supported < 1 || supported > MAX_CAPABILITIES
++                    || requested < 0 || requested > supported || enabled < 0 || enabled > requested) {
++                return UNKNOWN_COUNTS;
++            }
++            Status status = requested == 0 ? Status.NOT_INSTALLED
++                    : enabled == 0 ? Status.NO_ENABLED_CAPABILITIES
++                    : enabled < requested ? Status.PARTIALLY_ENABLED : Status.ALL_ENABLED;
++            return new Capabilities(supported, requested, enabled, status);
++        }
++    }
++
++    public final String versionName;
++    public final long versionCode;
++    public final Capabilities screen, draft, visual;
++    public final boolean historyEnabled;
++
++    private SafeGramSupportSummary(String versionName, long versionCode, Capabilities screen,
++            Capabilities draft, Capabilities visual, boolean historyEnabled) {
++        this.versionName = normalizeVersion(versionName);
++        // This app doesn't set versionCodeMajor. Don't copy arbitrary or malformed values.
++        this.versionCode = versionCode > 0 && versionCode <= Integer.MAX_VALUE ? versionCode : 0;
++        this.screen = nonNull(screen);
++        this.draft = nonNull(draft);
++        this.visual = nonNull(visual);
++        this.historyEnabled = historyEnabled;
++    }
++
++    /**
++     * versionName/code must come from the installed app's own build metadata, never from
++     * a plugin or a server. Capability state comes from the local built-in grant store.
++     */
++    public static SafeGramSupportSummary create(String versionName, long versionCode,
++            Capabilities screen, Capabilities draft, Capabilities visual, boolean historyEnabled) {
++        return new SafeGramSupportSummary(versionName, versionCode, screen, draft, visual, historyEnabled);
++    }
++
++    private static Capabilities nonNull(Capabilities value) {
++        return value == null ? Capabilities.UNKNOWN_COUNTS : value;
++    }
++
++    private static String normalizeVersion(String value) {
++        if (value == null || value.length() > MAX_VERSION_LENGTH) return UNKNOWN;
++        Matcher match = SAFE_VERSION.matcher(value);
++        if (!match.matches()) return UNKNOWN;
++        return Integer.parseInt(match.group(1)) + "." + Integer.parseInt(match.group(2)) + "."
++                + Integer.parseInt(match.group(3)) + (match.group(4) == null ? "" : "-safegram");
++    }
++
++    /** Fixed-order, locale-independent ASCII; never formats raw text from the source. */
++    public String format() {
++        StringBuilder text = new StringBuilder(512);
++        text.append(SCHEMA).append('\n');
++        text.append("build.version=").append(versionName).append('\n');
++        number(text, "build.code=", versionCode == 0 ? -1 : versionCode);
++        section(text, "pack.screen.", screen);
++        section(text, "pack.draft.", draft);
++        section(text, "pack.visual.", visual);
++        text.append("permission_history.enabled=").append(historyEnabled).append('\n');
++        return text.toString();
++    }
++
++    private static void section(StringBuilder text, String prefix, Capabilities state) {
++        number(text, prefix + "supported=", state.supported);
++        number(text, prefix + "requested=", state.requested);
++        number(text, prefix + "enabled=", state.enabled);
++        text.append(prefix).append("status=").append(state.status.wire).append('\n');
++    }
++
++    private static void number(StringBuilder text, String label, long value) {
++        text.append(label);
++        if (value < 0) text.append(UNKNOWN);
++        else text.append(value);
++        text.append('\n');
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/RecipeShelfFile.java
+@@ -0,0 +1,198 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe;
++
++import io.safegram.plugins.SafeRecipeCodec;
++
++import java.io.ByteArrayInputStream;
++import java.io.ByteArrayOutputStream;
++import java.io.DataInputStream;
++import java.io.DataOutputStream;
++import java.io.File;
++import java.io.IOException;
++import java.io.InputStream;
++import java.nio.ByteBuffer;
++import java.nio.channels.FileChannel;
++import java.nio.channels.FileLock;
++import java.nio.file.Files;
++import java.nio.file.LinkOption;
++import java.nio.file.NoSuchFileException;
++import java.nio.file.Path;
++import java.nio.file.StandardCopyOption;
++import java.nio.file.StandardOpenOption;
++import java.nio.file.attribute.BasicFileAttributes;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.HashSet;
++import java.util.List;
++import java.util.Set;
++import java.util.zip.CRC32;
++
++import static io.safegram.plugins.recipe.SafeRecipeShelf.*;
++
++/** Bounded, versioned storage; no Java serialization and no paths sourced from recipes. */
++final class RecipeShelfFile {
++    static final String DATA_NAME = "shelf.recipes";
++    static final String PENDING_NAME = "shelf.pending";
++    static final String LOCK_NAME = "shelf.lock";
++    static final int MAGIC = 0x53475253; // SGRS
++    static final int VERSION_WITHOUT_TAGS = 1;
++    static final int VERSION = 2;
++    static final int MAX_STORE_BYTES = 480 * 1024;
++    private static final int MIN_STORE_BYTES = 4 + 2 + 8 + 4 + 4; // header plus CRC32
++
++    private final Path directory, path;
++
++    RecipeShelfFile(File privateDirectory) {
++        this.directory = privateDirectory.toPath().toAbsolutePath().normalize();
++        this.path = directory.resolve(DATA_NAME);
++    }
++
++    interface Operation<T> { T run(RecipeShelfFile file) throws IOException; }
++
++    <T> T locked(Operation<T> operation) throws IOException {
++        Files.createDirectories(directory);
++        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) throw new Failure(Code.IO);
++        // Lock a sibling inode that stays stable through atomic replacement of the snapshot.
++        try (FileChannel channel = FileChannel.open(directory.resolve(LOCK_NAME), StandardOpenOption.CREATE,
++                    StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
++                FileLock lock = channel.lock()) {
++            return operation.run(this);
++        }
++    }
++
++    Snapshot read() throws IOException {
++        final BasicFileAttributes attrs;
++        try {
++            attrs = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
++        } catch (NoSuchFileException empty) {
++            return new Snapshot(Collections.emptyList(), 0);
++        }
++        if (!attrs.isRegularFile() || attrs.size() < MIN_STORE_BYTES || attrs.size() > MAX_STORE_BYTES)
++            throw new Failure(Code.CORRUPT);
++        byte[] bytes;
++        try (InputStream input = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
++            bytes = readBounded(input, (int) attrs.size());
++        }
++        if (bytes.length != attrs.size()) throw new Failure(Code.CORRUPT);
++        return decode(bytes);
++    }
++
++    void write(Snapshot snapshot) throws IOException {
++        byte[] bytes = encode(snapshot);
++        Path pending = directory.resolve(PENDING_NAME);
++        // One staging slot per shelf, serialized by the lock. A crash may leave that slot,
++        // but repeated interrupted writes cannot fill the private directory with orphan files.
++        Files.deleteIfExists(pending);
++        boolean committed = false;
++        try {
++            try (FileChannel channel = FileChannel.open(pending, StandardOpenOption.CREATE_NEW,
++                    StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
++                ByteBuffer buffer = ByteBuffer.wrap(bytes);
++                while (buffer.hasRemaining()) channel.write(buffer);
++                channel.force(true);
++            }
++            // No delete-and-rename fallback: on unsupported filesystems, preserve the prior revision.
++            Files.move(pending, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
++            committed = true;
++        } finally {
++            if (!committed) Files.deleteIfExists(pending);
++        }
++    }
++
++    private static byte[] readBounded(InputStream input, int estimate) throws IOException {
++        ByteArrayOutputStream out = new ByteArrayOutputStream(estimate);
++        byte[] buffer = new byte[4096];
++        int read;
++        while ((read = input.read(buffer)) != -1) {
++            if (out.size() + read > MAX_STORE_BYTES) throw new Failure(Code.CORRUPT);
++            out.write(buffer, 0, read);
++        }
++        return out.toByteArray();
++    }
++
++    private static Snapshot decode(byte[] bytes) throws IOException {
++        int bodyLength = bytes.length - Integer.BYTES;
++        int checksum;
++        try (DataInputStream trailer = new DataInputStream(new ByteArrayInputStream(bytes, bodyLength, Integer.BYTES))) {
++            checksum = trailer.readInt();
++        }
++        if (crc32(bytes, bodyLength) != checksum) throw new Failure(Code.CORRUPT);
++        try (DataInputStream input = new DataInputStream(new ByteArrayInputStream(bytes, 0, bodyLength))) {
++            if (input.readInt() != MAGIC) throw new Failure(Code.CORRUPT);
++            int version = input.readUnsignedShort();
++            if (version != VERSION && version != VERSION_WITHOUT_TAGS) throw new Failure(Code.UNSUPPORTED_VERSION);
++            long revision = input.readLong();
++            int count = input.readInt();
++            if (revision < 0 || count < 0 || count > MAX_ITEMS || count > revision) throw new Failure(Code.CORRUPT);
++            List<Entry> entries = new ArrayList<>(count);
++            Set<String> ids = new HashSet<>();
++            Set<String> names = new HashSet<>();
++            Set<Long> revisions = new HashSet<>();
++            for (int i = 0; i < count; i++) {
++                String id = input.readUTF();
++                long itemRevision = input.readLong();
++                long updatedAt = input.readLong();
++                String title = input.readUTF();
++                String category = version == VERSION ? input.readUTF() : "";
++                List<String> tags = version == VERSION ? readTags(input) : Collections.emptyList();
++                String source = input.readUTF();
++                RecipeShelfMetadata.Value metadata = RecipeShelfMetadata.validate(title, category, tags);
++                SafeRecipeCodec.Result checked = SafeRecipeShelf.validateSource(source);
++                if (!validId(id) || !ids.add(id) || !names.add(RecipeShelfMetadata.key(metadata.title))
++                        || itemRevision <= 0 || itemRevision > revision || !revisions.add(itemRevision) || updatedAt < 0)
++                    throw new Failure(Code.CORRUPT);
++                if (version == VERSION && (!title.equals(metadata.title) || !category.equals(metadata.category)
++                        || !tags.equals(metadata.tags) || !source.equals(checked.canonicalText)))
++                    throw new Failure(Code.CORRUPT);
++                entries.add(new Entry(id, metadata, checked, itemRevision, updatedAt));
++            }
++            if (input.read() != -1) throw new Failure(Code.CORRUPT);
++            // The v1 layout becomes canonical in memory. Only the next explicit mutation writes v2.
++            return new Snapshot(entries, revision);
++        } catch (Failure e) {
++            if (e.code == Code.CORRUPT || e.code == Code.UNSUPPORTED_VERSION) throw e;
++            throw new Failure(Code.CORRUPT, e);
++        } catch (IOException e) {
++            throw new Failure(Code.CORRUPT, e);
++        }
++    }
++
++    private static List<String> readTags(DataInputStream input) throws IOException {
++        int count = input.readUnsignedByte();
++        if (count > MAX_TAGS) throw new Failure(Code.CORRUPT);
++        List<String> tags = new ArrayList<>(count);
++        for (int i = 0; i < count; i++) tags.add(input.readUTF());
++        return tags;
++    }
++
++    private static byte[] encode(Snapshot snapshot) throws IOException {
++        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
++        try (DataOutputStream output = new DataOutputStream(buffer)) {
++            output.writeInt(MAGIC);
++            output.writeShort(VERSION);
++            output.writeLong(snapshot.revision);
++            output.writeInt(snapshot.entries.size());
++            for (Entry entry : snapshot.entries) {
++                output.writeUTF(entry.id);
++                output.writeLong(entry.revision);
++                output.writeLong(entry.updatedAtMillis);
++                output.writeUTF(entry.title);
++                output.writeUTF(entry.category);
++                output.writeByte(entry.tags.size());
++                for (String tag : entry.tags) output.writeUTF(tag);
++                output.writeUTF(entry.source);
++                if (buffer.size() > MAX_STORE_BYTES - Integer.BYTES) throw new Failure(Code.LIMIT);
++            }
++            byte[] body = buffer.toByteArray();
++            // Check accidental corruption, not origin, authorization or trust.
++            output.writeInt(crc32(body, body.length));
++        }
++        return buffer.toByteArray();
++    }
++
++    private static int crc32(byte[] body, int length) {
++        CRC32 crc = new CRC32();
++        crc.update(body, 0, length);
++        return (int) crc.getValue();
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/RecipeShelfMetadata.java
+@@ -0,0 +1,74 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe;
++
++import java.text.Normalizer;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.HashSet;
++import java.util.List;
++import java.util.Locale;
++import java.util.Set;
++
++import static io.safegram.plugins.recipe.SafeRecipeShelf.*;
++
++final class RecipeShelfMetadata {
++    private RecipeShelfMetadata() {}
++
++    static final class Value {
++        final String title, category;
++        final List<String> tags;
++        Value(String title, String category, List<String> tags) {
++            this.title = title;
++            this.category = category;
++            this.tags = Collections.unmodifiableList(tags);
++        }
++    }
++
++    static Value validate(String title, String category, List<String> tags) throws Failure {
++        String name = clean(title, MAX_TITLE);
++        String section = clean(category == null ? "" : category, MAX_CATEGORY);
++        if (name == null || name.isEmpty() || key(name).trim().isEmpty() || section == null
++                || tags == null || tags.size() > MAX_TAGS) throw new Failure(Code.INVALID_METADATA);
++        List<String> normalized = new ArrayList<>();
++        Set<String> seen = new HashSet<>();
++        for (String value : tags) {
++            String tag = clean(value, MAX_TAG);
++            if (tag == null || tag.isEmpty() || key(tag).trim().isEmpty()) throw new Failure(Code.INVALID_METADATA);
++            if (seen.add(key(tag))) normalized.add(tag);
++        }
++        return new Value(name, section, normalized);
++    }
++
++    static String filter(String text, int limit) {
++        if (text == null) return "";
++        String clean = clean(text, limit);
++        return clean == null ? null : key(clean);
++    }
++
++    /** Identity and search are locale independent; display keeps case and style. */
++    static String key(String text) {
++        return Normalizer.normalize(text, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
++    }
++
++    private static String clean(String text, int limit) {
++        if (text == null || text.length() > limit * 4) return null;
++        StringBuilder cleaned = new StringBuilder(text.length());
++        boolean spaced = false;
++        for (int i = 0; i < text.length();) {
++            int codePoint = text.codePointAt(i);
++            i += Character.charCount(codePoint);
++            int kind = Character.getType(codePoint);
++            if (kind == Character.SURROGATE || kind == Character.CONTROL || kind == Character.FORMAT
++                    || kind == Character.LINE_SEPARATOR || kind == Character.PARAGRAPH_SEPARATOR) return null;
++            if (kind == Character.SPACE_SEPARATOR) {
++                spaced = cleaned.length() != 0;
++            } else {
++                if (spaced) cleaned.append(' ');
++                cleaned.appendCodePoint(codePoint);
++                spaced = false;
++            }
++        }
++        String normalized = Normalizer.normalize(cleaned, Normalizer.Form.NFC);
++        return normalized.length() > limit ? null : normalized;
++    }
++}
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorActivity.kt
+@@ -40,8 +40,8 @@
+  * Scratch editor for supported, data-only formats. No application, import, or send route.
+  * Edits are held in memory for the lifetime of this screen only.
+  */
+-class SafeGramRecipeEditorActivity : BaseFragment() {
+-    private var template = SafeRecipeCodec.template(Format.VISUAL_V3)
++class SafeGramRecipeEditorActivity(private var savedRecipe: SafeRecipeShelf.Entry? = null) : BaseFragment() {
++    private var template = savedRecipe?.source ?: SafeRecipeCodec.template(Format.VISUAL_V3)
+     private var draft = template
+     private var cursorStart = 0
+     private var cursorEnd = 0
+@@ -52,6 +52,8 @@
+     private var jump: Button? = null
+     private var preview: TextView? = null
+     private var copy: Button? = null
++    private var save: Button? = null
++    private var saveNew: Button? = null
+     private val check = Runnable { renderCheck() }
+ 
+     override fun createView(context: Context): View {
+@@ -73,6 +75,7 @@
+         intro.addView(heading(context, R.string.SafeGramRecipeEditorIntroTitle))
+         intro.addView(label(context, text(R.string.SafeGramRecipeEditorIntroBody)))
+         intro.addView(button(context, R.string.SafeGramRecipeEditorChoose) { chooseTemplate() })
++
+         addCard(body, intro)
+ 
+         val input = column(context)
+@@ -111,6 +114,8 @@
+                     editor?.removeCallbacks(check)
+                     // Until validation completes, prevent copying a preview of older input.
+                     copy?.isEnabled = false
++                    save?.isEnabled = false
++                    saveNew?.isEnabled = false
+                     preview?.text = text(R.string.SafeGramRecipeEditorPending)
+                     diagnostics?.visibility = View.GONE
+                     jump?.visibility = View.GONE
+@@ -152,6 +157,8 @@
+             background = surface(12, getThemedColor(Theme.key_windowBackgroundGray))
+         }.also { review.addView(it, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) }) }
+         copy = button(context, R.string.SafeGramRecipeEditorCopy) { copyPreview() }.also { review.addView(it) }
++        save = button(context, primarySaveLabel()) { saveRecipe(false) }.also { review.addView(it) }
++        saveNew = button(context, R.string.SafeGramRecipeShelfSaveAsNew) { saveRecipe(true) }.also { review.addView(it) }
+         addCard(body, review)
+ 
+         val screen = ScrollView(context).apply {
+@@ -248,6 +255,11 @@
+         jump?.visibility = if (result.firstErrorOffset != null) View.VISIBLE else View.GONE
+         preview?.text = result.canonical?.trimEnd() ?: text(R.string.SafeGramRecipeEditorNoPreview)
+         copy?.isEnabled = result.valid
++        save?.isEnabled = result.valid
++        saveNew?.apply {
++            visibility = if (savedRecipe == null) View.GONE else View.VISIBLE
++            isEnabled = result.valid
++        }
+     }
+ 
+     private fun problemText(code: Code): String = text(when (code) {
+@@ -288,6 +300,21 @@
+         }
+     }
+ 
++    private fun primarySaveLabel() =
++        if (savedRecipe == null) R.string.SafeGramRecipeShelfSave else R.string.SafeGramRecipeShelfUpdate
++
++    private fun saveRecipe(asNew: Boolean) {
++        val canonical = currentCheck()?.canonical ?: return
++        val original = if (asNew) null else savedRecipe
++        val draftAtTap = editor?.text?.toString() ?: return
++        presentFragment(SafeGramRecipeSaveActivity(canonical, original, saved = { entry ->
++            savedRecipe = entry
++            template = draftAtTap
++            save?.text = text(primarySaveLabel())
++            renderCheck()
++        }))
++    }
++
+     override fun onBackPressed(invoked: Boolean): Boolean {
+         if (!super.onBackPressed(invoked)) return false
+         val entry = editor
+@@ -328,6 +355,8 @@
+         jump = null
+         preview = null
+         copy = null
++        save = null
++        saveNew = null
+     }
+ 
+     private fun ink() = getThemedColor(Theme.key_windowBackgroundWhiteBlackText)
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeSaveActivity.kt
+@@ -0,0 +1,142 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe
++
++import android.content.Context
++import android.view.View
++import android.widget.Button
++import android.widget.EditText
++import android.widget.TextView
++import io.safegram.SafeGramStrings.format
++import io.safegram.SafeGramStrings.text
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.AlertDialog
++
++/** Freezes the checked text when Save is opened. No writes occur until a button is activated. */
++internal class SafeGramRecipeSaveActivity(
++    private val source: String,
++    private val original: SafeRecipeShelf.Entry?,
++    private val duplicate: Boolean = false,
++    private val saved: ((SafeRecipeShelf.Entry) -> Unit)? = null,
++) : SafeGramRecipeShelfScreen() {
++    private var titleValue = if (duplicate) "" else original?.title.orEmpty()
++    private var categoryValue = original?.category.orEmpty()
++    private var tagsValue = original?.tags?.joinToString(", ").orEmpty()
++    private var titleField: EditText? = null
++    private var categoryField: EditText? = null
++    private var tagsField: EditText? = null
++    private var status: TextView? = null
++    private var submit: Button? = null
++    private var busy = false
++    private var error: SafeRecipeShelf.Code? = null
++
++    override fun createView(context: Context): View = page(context, heading()) { root ->
++        val form = card(context)
++        form.addView(label(context, text(when {
++            duplicate -> R.string.SafeGramRecipeShelfDuplicateBody
++            original != null -> R.string.SafeGramRecipeShelfUpdateBody
++            else -> R.string.SafeGramRecipeShelfSaveBody
++        })))
++        form.addView(label(context, format(R.string.SafeGramRecipeShelfFormatSize, source.substringBefore('\n'), source.length)))
++        titleField = field(form, R.string.SafeGramRecipeShelfName, titleValue, SafeRecipeShelf.MAX_TITLE)
++        if (!duplicate) {
++            categoryField = field(form, R.string.SafeGramRecipeShelfCategory, categoryValue, SafeRecipeShelf.MAX_CATEGORY)
++            tagsField = field(form, R.string.SafeGramRecipeShelfTags, tagsValue,
++                (SafeRecipeShelf.MAX_TAG + 2) * SafeRecipeShelf.MAX_TAGS)
++            form.addView(label(context, format(R.string.SafeGramRecipeShelfTagsHint, SafeRecipeShelf.MAX_TAGS)))
++        }
++        status = notice(context, "").also { form.addView(it) }
++        submit = button(context, text(heading())) { confirm() }.also { form.addView(it) }
++        root.addView(form)
++        render()
++    }
++
++    override fun clearViews() {
++        titleValue = titleField?.text?.toString() ?: titleValue
++        categoryValue = categoryField?.text?.toString() ?: categoryValue
++        tagsValue = tagsField?.text?.toString() ?: tagsValue
++        titleField = null
++        categoryField = null
++        tagsField = null
++        status = null
++        submit = null
++        super.clearViews()
++    }
++
++    override fun onBackPressed(invoked: Boolean): Boolean = !busy && super.onBackPressed(invoked)
++
++    private fun heading() = when {
++        duplicate -> R.string.SafeGramRecipeShelfDuplicate
++        original != null -> R.string.SafeGramRecipeShelfUpdate
++        else -> R.string.SafeGramRecipeShelfSave
++    }
++
++    private fun render() {
++        val failure = error
++        status?.apply {
++            visibility = if (busy || failure != null) View.VISIBLE else View.GONE
++            text = if (failure == null) text(R.string.SafeGramRecipeShelfSaving) else SafeGramRecipeShelfAccess.message(failure)
++        }
++        submit?.isEnabled = !busy && failure != SafeRecipeShelf.Code.STALE && failure != SafeRecipeShelf.Code.NOT_FOUND
++        titleField?.isEnabled = !busy
++        categoryField?.isEnabled = !busy
++        tagsField?.isEnabled = !busy
++    }
++
++    private fun confirm() {
++        val activity = parentActivity ?: return
++        if (busy) return
++        val title = titleField?.text?.toString() ?: return
++        if (title.isBlank()) {
++            error = SafeRecipeShelf.Code.INVALID_METADATA
++            render()
++            titleField?.requestFocus()
++            return
++        }
++        val category = categoryField?.text?.toString().orEmpty()
++        val tags = SafeGramRecipeShelfAccess.tags(tagsField?.text?.toString().orEmpty())
++        if (!duplicate) {
++            write(title, category, tags)
++            return
++        }
++        val previous = original ?: return
++        showDialog(AlertDialog.Builder(activity, resourceProvider)
++            .setTitle(text(R.string.SafeGramRecipeShelfDuplicateTitle))
++            .setMessage(format(R.string.SafeGramRecipeShelfDuplicateConfirm, previous.title, title))
++            .setNegativeButton(text(R.string.SafeGramRecipeShelfCancel), null)
++            .setPositiveButton(text(R.string.SafeGramRecipeShelfDuplicate)) { _, _ -> write(title, category, tags) }
++            .create())
++    }
++
++    private fun write(name: String, category: String, tags: List<String>) {
++        val activity = parentActivity ?: return
++        if (busy) return
++        titleField?.let(AndroidUtilities::hideKeyboard)
++        busy = true
++        error = null
++        render()
++        SafeGramRecipeShelfAccess.run(activity, { shelf ->
++            when {
++                original == null -> shelf.create(name, category, tags, source)
++                duplicate -> shelf.duplicate(original.id, original.revision, name)
++                else -> shelf.replace(original.id, original.revision, name, category, tags, source)
++            }
++        }) { entry, failure ->
++            busy = false
++            if (!isFinished) {
++                if (entry == null) {
++                    error = failure ?: SafeRecipeShelf.Code.IO
++                    render()
++                } else {
++                    saved?.invoke(entry)
++                    finishFragment()
++                }
++            }
++        }
++    }
++
++    companion object {
++        fun duplicate(entry: SafeRecipeShelf.Entry) =
++            SafeGramRecipeSaveActivity(entry.source, entry, duplicate = true)
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeShelfActivity.kt
+@@ -0,0 +1,242 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe
++
++import android.content.Context
++import android.text.Editable
++import android.text.TextWatcher
++import android.view.View
++import android.widget.Button
++import android.widget.LinearLayout
++import android.widget.TextView
++import io.safegram.SafeGramStrings.format
++import io.safegram.SafeGramStrings.text
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.AlertDialog
++
++/** Local library. The only route out is to another read-only view or the inert editor. */
++class SafeGramRecipeShelfActivity : SafeGramRecipeShelfScreen() {
++    private var snapshot: SafeRecipeShelf.Snapshot? = null
++    private var query = ""
++    private var category: String? = null
++    private var tag: String? = null
++    private var busy = false
++    private var problem: SafeRecipeShelf.Code? = null
++    private var results: LinearLayout? = null
++    private var count: TextView? = null
++    private var categoryButton: Button? = null
++    private var tagButton: Button? = null
++
++    override fun createView(context: Context): View = page(context, R.string.SafeGramRecipeShelfTitle) { root ->
++        val header = card(context)
++        header.addView(label(context, text(R.string.SafeGramRecipeShelfDescription)))
++        val search = field(header, R.string.SafeGramRecipeShelfSearch, query, SafeRecipeShelf.MAX_QUERY)
++        search.addTextChangedListener(object : TextWatcher {
++            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
++            override fun afterTextChanged(value: Editable?) = Unit
++            override fun onTextChanged(value: CharSequence?, start: Int, before: Int, count: Int) {
++                query = value?.toString().orEmpty()
++                render()
++            }
++        })
++        categoryButton = button(context, "") { chooseFacet(true) }.also { header.addView(it) }
++        tagButton = button(context, "") { chooseFacet(false) }.also { header.addView(it) }
++        header.addView(button(context, text(R.string.SafeGramRecipeShelfClear)) {
++            category = null
++            tag = null
++            query = ""
++            search.setText("")
++            render()
++        })
++        count = notice(context, "").also { header.addView(it) }
++        root.addView(header)
++        results = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }.also { root.addView(it) }
++        render()
++    }
++
++    override fun onResume() {
++        super.onResume()
++        refresh()
++    }
++
++    override fun clearViews() {
++        results = null
++        count = null
++        categoryButton = null
++        tagButton = null
++        super.clearViews()
++    }
++
++    private fun refresh() {
++        val activity = parentActivity ?: return
++        if (busy) return
++        busy = true
++        problem = null
++        render()
++        SafeGramRecipeShelfAccess.run(activity, { it.load() }) { value, error ->
++            busy = false
++            if (!isFinished) {
++                snapshot = value
++                problem = error
++                render()
++            }
++        }
++    }
++
++    private fun render() {
++        val rows = results ?: return
++        val context = rows.context
++        val data = snapshot
++        val filtersEnabled = data != null && !busy
++        rows.removeAllViews()
++        categoryButton?.apply {
++            text = format(R.string.SafeGramRecipeShelfCategorySelected, category ?: text(R.string.SafeGramRecipeShelfAll))
++            isEnabled = filtersEnabled
++        }
++        tagButton?.apply {
++            text = format(R.string.SafeGramRecipeShelfTagSelected, tag ?: text(R.string.SafeGramRecipeShelfAll))
++            isEnabled = filtersEnabled
++        }
++        val error = problem
++        if (busy || data == null) {
++            count?.text = if (error == null) text(R.string.SafeGramRecipeShelfLoading) else SafeGramRecipeShelfAccess.message(error)
++            if (error != null) rows.addView(button(context, text(R.string.SafeGramRecipeShelfRetry)) { refresh() })
++            return
++        }
++        val visible = data.search(query, category, tag)
++        count?.text = format(R.string.SafeGramRecipeShelfCount, visible.size, data.entries.size)
++        rows.addView(button(context, text(R.string.SafeGramRecipeShelfNew)) {
++            presentFragment(SafeGramRecipeEditorActivity())
++        })
++        if (visible.isEmpty()) {
++            rows.addView(label(context, text(if (data.entries.isEmpty()) R.string.SafeGramRecipeShelfEmpty
++                else R.string.SafeGramRecipeShelfNoMatch), true))
++        }
++        for (entry in visible) {
++            val row = card(context)
++            row.addView(label(context, entry.title, true))
++            row.addView(label(context, meta(entry)))
++            if (entry.category.isNotBlank()) row.addView(label(context, entry.category))
++            if (entry.tags.isNotEmpty()) row.addView(label(context, entry.tags.joinToString(" · ")))
++            row.addView(button(context, text(R.string.SafeGramRecipeShelfDetails)) {
++                presentFragment(SafeGramRecipeShelfDetailsActivity(entry))
++            }.apply { contentDescription = format(R.string.SafeGramRecipeShelfOpenNamed, entry.title) })
++            rows.addView(row)
++        }
++    }
++
++    private fun chooseFacet(categories: Boolean) {
++        val activity = parentActivity ?: return
++        val existing = snapshot?.entries ?: return
++        val values = (if (categories) existing.map { it.category } else existing.flatMap { it.tags })
++            .filter { it.isNotBlank() }.distinct().sortedWith(String.CASE_INSENSITIVE_ORDER)
++        val names = Array<CharSequence>(values.size + 1) { if (it == 0) text(R.string.SafeGramRecipeShelfAll) else values[it - 1] }
++        showDialog(AlertDialog.Builder(activity, resourceProvider)
++            .setTitle(text(if (categories) R.string.SafeGramRecipeShelfCategory else R.string.SafeGramRecipeShelfTags))
++            .setItems(names) { _, POS ->
++                val chosen = values.getOrNull(POS - 1)
++                if (categories) category = chosen else tag = chosen
++                render()
++            }
++            .setNegativeButton(text(R.string.SafeGramRecipeShelfCancel), null)
++            .create())
++    }
++}
++
++internal class SafeGramRecipeShelfDetailsActivity(private var entry: SafeRecipeShelf.Entry) : SafeGramRecipeShelfScreen() {
++    private var content: LinearLayout? = null
++    private var pending = false
++    private var error: SafeRecipeShelf.Code? = null
++
++    override fun createView(context: Context): View = page(context, R.string.SafeGramRecipeShelfDetails) {
++        content = it
++        render()
++    }
++
++    override fun onResume() {
++        super.onResume()
++        refresh()
++    }
++
++    override fun clearViews() {
++        content = null
++        super.clearViews()
++    }
++
++    private fun refresh() {
++        val activity = parentActivity ?: return
++        if (pending) return
++        pending = true
++        error = null
++        render()
++        SafeGramRecipeShelfAccess.run(activity, { it.load() }) { snapshot, failure ->
++            pending = false
++            if (!isFinished) {
++                val fresh = snapshot?.entries?.firstOrNull { it.id == entry.id }
++                if (fresh != null) entry = fresh
++                error = failure ?: if (fresh == null) SafeRecipeShelf.Code.NOT_FOUND else null
++                render()
++            }
++        }
++    }
++
++    private fun render() {
++        val root = content ?: return
++        val context = root.context
++        val current = entry
++        root.removeAllViews()
++        val top = card(context)
++        top.addView(label(context, current.title, true))
++        top.addView(label(context, meta(current)))
++        if (current.category.isNotBlank()) top.addView(label(context, format(R.string.SafeGramRecipeShelfCategorySelected, current.category)))
++        if (current.tags.isNotEmpty()) top.addView(label(context, current.tags.joinToString(" · ")))
++        top.addView(label(context, text(R.string.SafeGramRecipeShelfDescription)))
++        val problem = error
++        if (pending || problem != null) {
++            top.addView(notice(context, if (problem == null) text(R.string.SafeGramRecipeShelfLoading)
++                else SafeGramRecipeShelfAccess.message(problem)))
++            if (problem != null) top.addView(button(context, text(R.string.SafeGramRecipeShelfRetry)) { refresh() })
++        }
++        root.addView(top)
++        val code = card(context)
++        code.addView(label(context, text(R.string.SafeGramRecipeShelfPreview), true))
++        code.addView(preview(context, current.source.trimEnd()))
++        root.addView(code)
++        val actions = card(context)
++        val enabled = !pending && problem == null
++        actions.addView(button(context, text(R.string.SafeGramRecipeShelfInEditor)) {
++            presentFragment(SafeGramRecipeEditorActivity(current))
++        }.apply { isEnabled = enabled })
++        actions.addView(button(context, text(R.string.SafeGramRecipeShelfDuplicate)) {
++            presentFragment(SafeGramRecipeSaveActivity.duplicate(current))
++        }.apply { isEnabled = enabled })
++        actions.addView(button(context, text(R.string.SafeGramRecipeShelfRemove), true) {
++            confirmRemove(current)
++        }.apply { isEnabled = enabled })
++        root.addView(actions)
++    }
++
++    private fun confirmRemove(target: SafeRecipeShelf.Entry) {
++        val activity = parentActivity ?: return
++        showDialog(AlertDialog.Builder(activity, resourceProvider)
++            .setTitle(text(R.string.SafeGramRecipeShelfRemoveTitle))
++            .setMessage(format(R.string.SafeGramRecipeShelfRemoveConfirm, target.title))
++            .setNegativeButton(text(R.string.SafeGramRecipeShelfCancel), null)
++            .setPositiveButton(text(R.string.SafeGramRecipeShelfRemove)) { _, _ ->
++                if (!pending && error == null && entry.revision == target.revision) {
++                    pending = true
++                    render()
++                    SafeGramRecipeShelfAccess.run(activity, { it.delete(target.id, target.revision) }) { token, failure ->
++                        pending = false
++                        if (!isFinished) {
++                            if (token != null) finishFragment()
++                            else {
++                                error = failure ?: SafeRecipeShelf.Code.IO
++                                render()
++                            }
++                        }
++                    }
++                }
++            }
++            .create())
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeShelfWidgets.kt
+@@ -0,0 +1,153 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe
++
++import android.content.Context
++import android.graphics.Typeface
++import android.graphics.drawable.GradientDrawable
++import android.graphics.drawable.RippleDrawable
++import android.content.res.ColorStateList
++import android.text.InputFilter
++import android.text.InputType
++import android.view.View
++import android.view.inputmethod.EditorInfo
++import android.widget.*
++import androidx.core.view.ViewCompat
++import io.safegram.SafeGramStrings.text
++import io.safegram.SafeGramStrings.format
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.ActionBar
++import org.telegram.ui.ActionBar.BaseFragment
++import org.telegram.ui.ActionBar.Theme
++import java.io.File
++import java.util.concurrent.Executors
++
++internal object SafeGramRecipeShelfAccess {
++    private val worker = Executors.newSingleThreadExecutor()
++
++    fun <T : Any> run(context: Context, action: (SafeRecipeShelf) -> T, reply: (T?, SafeRecipeShelf.Code?) -> Unit) {
++        val app = context.applicationContext
++        worker.execute {
++            val outcome = try {
++                action(SafeRecipeShelf(File(app.filesDir, "safegram-recipes"))) to null
++            } catch (failure: SafeRecipeShelf.Failure) {
++                null to failure.code
++            } catch (_: SecurityException) {
++                null to SafeRecipeShelf.Code.IO
++            }
++            AndroidUtilities.runOnUIThread { reply(outcome.first, outcome.second) }
++        }
++    }
++
++    fun message(code: SafeRecipeShelf.Code): String = text(when (code) {
++        SafeRecipeShelf.Code.INVALID_METADATA -> R.string.SafeGramRecipeShelfMetadataError
++        SafeRecipeShelf.Code.INVALID_RECIPE -> R.string.SafeGramRecipeShelfRecipeError
++        SafeRecipeShelf.Code.DUPLICATE_NAME -> R.string.SafeGramRecipeShelfDuplicateName
++        SafeRecipeShelf.Code.LIMIT -> R.string.SafeGramRecipeShelfLimit
++        SafeRecipeShelf.Code.NOT_FOUND -> R.string.SafeGramRecipeShelfNotFound
++        SafeRecipeShelf.Code.STALE -> R.string.SafeGramRecipeShelfStale
++        SafeRecipeShelf.Code.CORRUPT -> R.string.SafeGramRecipeShelfCorrupt
++        SafeRecipeShelf.Code.UNSUPPORTED_VERSION -> R.string.SafeGramRecipeShelfVersion
++        else -> R.string.SafeGramRecipeShelfIo
++    })
++
++    fun tags(input: String): List<String> = input.split(',').map(String::trim).filter(String::isNotEmpty)
++}
++
++abstract class SafeGramRecipeShelfScreen : BaseFragment() {
++    protected fun page(context: Context, title: Int, fill: (LinearLayout) -> Unit): View {
++        actionBar.setTitle(text(title))
++        actionBar.setBackButtonImage(R.drawable.ic_ab_back)
++        actionBar.setActionBarMenuOnItemClick(object : ActionBar.ActionBarMenuOnItemClick() {
++            override fun onItemClick(id: Int) {
++                if (id == -1 && onBackPressed(true)) finishFragment()
++            }
++        })
++        val body = LinearLayout(context).apply {
++            orientation = LinearLayout.VERTICAL
++            setPadding(dp(14), dp(12), dp(14), dp(24))
++            isFocusableInTouchMode = true
++        }
++        fill(body)
++        return ScrollView(context).apply {
++            isFillViewport = true
++            setBackgroundColor(getThemedColor(Theme.key_windowBackgroundGray))
++            addView(body, FrameLayout.LayoutParams(-1, -2))
++            fragmentView = this
++        }
++    }
++
++    protected fun card(context: Context) = LinearLayout(context).apply {
++        orientation = LinearLayout.VERTICAL
++        setPadding(dp(14), dp(12), dp(14), dp(12))
++        background = surface(16, Theme.key_windowBackgroundWhite)
++        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) }
++    }
++
++    protected fun label(context: Context, value: CharSequence, heading: Boolean = false) = TextView(context).apply {
++        text = value
++        setTextSize(if (heading) 18f else 15f)
++        setTextColor(getThemedColor(Theme.key_windowBackgroundWhiteBlackText))
++        setPadding(0, dp(5), 0, dp(5))
++        if (heading) {
++            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
++            ViewCompat.setAccessibilityHeading(this, true)
++        }
++    }
++
++    protected fun notice(context: Context, value: CharSequence) = label(context, value).apply {
++        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
++    }
++
++    protected fun button(context: Context, value: CharSequence, danger: Boolean = false, click: () -> Unit) =
++        Button(context).apply {
++            text = value
++            isAllCaps = false
++            minHeight = dp(48)
++            setTextSize(15f)
++            val active = if (danger) Theme.key_text_RedRegular else Theme.key_windowBackgroundWhiteBlueText
++            setTextColor(ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()), intArrayOf(
++                getThemedColor(Theme.key_windowBackgroundWhiteGrayText), getThemedColor(active))))
++            setPadding(dp(10), dp(8), dp(10), dp(8))
++            background = RippleDrawable(ColorStateList.valueOf(getThemedColor(Theme.key_listSelector)),
++                surface(12, Theme.key_windowBackgroundGray), null)
++            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) }
++            setOnClickListener { click() }
++        }
++
++    protected fun field(card: LinearLayout, name: Int, value: String, limit: Int): EditText =
++        EditText(card.context).apply {
++            id = View.generateViewId()
++            inputType = InputType.TYPE_CLASS_TEXT
++            setSingleLine(true)
++            minHeight = dp(48)
++            imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
++            setPadding(dp(12), dp(8), dp(12), dp(8))
++            setTextColor(getThemedColor(Theme.key_windowBackgroundWhiteBlackText))
++            setHintTextColor(getThemedColor(Theme.key_windowBackgroundWhiteGrayText))
++            setHint(text(name))
++            setText(value)
++            filters = arrayOf(InputFilter.LengthFilter(limit))
++            background = surface(12, Theme.key_windowBackgroundGray)
++            val fieldId = id
++            card.addView(label(card.context, text(name)).apply { labelFor = fieldId })
++            card.addView(this)
++        }
++
++    protected fun preview(context: Context, code: String) = label(context, code).apply {
++        typeface = Typeface.MONOSPACE
++        textDirection = View.TEXT_DIRECTION_LTR
++        setPadding(dp(10), dp(8), dp(10), dp(8))
++        background = surface(12, Theme.key_windowBackgroundGray)
++    }
++
++    protected fun meta(entry: SafeRecipeShelf.Entry) = format(
++        R.string.SafeGramRecipeShelfFormatSize, entry.format.header, entry.source.length)
++
++    private fun surface(radius: Int, role: Int) = GradientDrawable().apply {
++        cornerRadius = dp(radius).toFloat()
++        setColor(getThemedColor(role))
++    }
++
++    private fun dp(value: Int) = AndroidUtilities.dp(value.toFloat())
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeRecipeShelf.java
+@@ -0,0 +1,261 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe;
++
++import io.safegram.plugins.SafeRecipeCodec;
++
++import java.io.File;
++import java.io.IOException;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.Comparator;
++import java.util.List;
++import java.util.UUID;
++import java.util.concurrent.TimeUnit;
++
++/** App-private storage for authored declarative text. Never imports or executes a plugin. Use off the UI thread. */
++public final class SafeRecipeShelf {
++    public static final int MAX_ITEMS = 48, MAX_TITLE = 64, MAX_CATEGORY = 40, MAX_TAGS = 8, MAX_TAG = 24;
++    public static final int MAX_QUERY = 128, UNDO_SECONDS = 15;
++    // Acquire the JVM monitor before the process-level file lock to avoid overlapping locks.
++    private static final Object PROCESS_LOCK = new Object();
++
++    public enum Code {
++        INVALID_METADATA, INVALID_RECIPE, DUPLICATE_NAME, LIMIT, NOT_FOUND, STALE,
++        UNDO_EXPIRED, CORRUPT, UNSUPPORTED_VERSION, IO
++    }
++
++    public static final class Failure extends IOException {
++        public final Code code;
++        Failure(Code code) { this(code, null); }
++        Failure(Code code, Throwable cause) { super(code.name(), cause); this.code = code; }
++    }
++
++    public static final class Entry {
++        public final String id, title, category, source;
++        public final List<String> tags;
++        public final SafeRecipeCodec.Format format;
++        public final long revision, updatedAtMillis;
++        final String titleKey, categoryKey, searchIndex;
++
++        Entry(String id, RecipeShelfMetadata.Value metadata, SafeRecipeCodec.Result recipe,
++              long revision, long updatedAtMillis) {
++            this.id = id;
++            this.title = metadata.title;
++            this.category = metadata.category;
++            this.tags = metadata.tags;
++            this.source = recipe.canonicalText;
++            this.format = recipe.format;
++            this.revision = revision;
++            this.updatedAtMillis = updatedAtMillis;
++            this.titleKey = RecipeShelfMetadata.key(title);
++            this.categoryKey = RecipeShelfMetadata.key(category);
++            this.searchIndex = RecipeShelfMetadata.key(title + "\n" + category + "\n" +
++                    String.join("\n", tags) + "\n" + source);
++        }
++    }
++
++    public static final class Snapshot {
++        public final List<Entry> entries;
++        public final long revision;
++
++        Snapshot(List<Entry> source, long revision) {
++            List<Entry> ordered = new ArrayList<>(source);
++            ordered.sort(Comparator.comparingLong((Entry e) -> e.revision).reversed());
++            this.entries = Collections.unmodifiableList(ordered);
++            this.revision = revision;
++        }
++
++        /** All words must match; exact category and tag filters ignore case. */
++        public List<Entry> search(String query, String category, String tag) {
++            String text = RecipeShelfMetadata.filter(query, MAX_QUERY);
++            String section = RecipeShelfMetadata.filter(category, MAX_CATEGORY);
++            String marker = RecipeShelfMetadata.filter(tag, MAX_TAG);
++            if (text == null || section == null || marker == null) return Collections.emptyList();
++            if (text.isEmpty() && section.isEmpty() && marker.isEmpty()) return entries;
++            String[] tokens = text.isEmpty() ? new String[0] : text.split(" +");
++            List<Entry> found = new ArrayList<>();
++            for (Entry e : entries) {
++                if (!section.isEmpty() && !section.equals(e.categoryKey)) continue;
++                if (!marker.isEmpty() && !containsTag(e, marker)) continue;
++                boolean match = true;
++                for (String token : tokens) {
++                    if (!e.searchIndex.contains(token)) { match = false; break; }
++                }
++                if (match) found.add(e);
++            }
++            return Collections.unmodifiableList(found);
++        }
++
++        private static boolean containsTag(Entry entry, String marker) {
++            for (String tag : entry.tags) if (RecipeShelfMetadata.key(tag).equals(marker)) return true;
++            return false;
++        }
++    }
++
++    /** Undo belongs to one open shelf and the exact post-delete global revision. */
++    public static final class UndoToken {
++        private final SafeRecipeShelf owner;
++        private final Entry deleted;
++        private final long expectedRevision, startedNanos;
++        private boolean used;
++
++        private UndoToken(SafeRecipeShelf owner, Entry deleted, long expectedRevision, long startedNanos) {
++            this.owner = owner;
++            this.deleted = deleted;
++            this.expectedRevision = expectedRevision;
++            this.startedNanos = startedNanos;
++        }
++    }
++
++    interface TimeSource {
++        long wallMillis();
++        long monotonicNanos();
++    }
++
++    private static final TimeSource SYSTEM = new TimeSource() {
++        @Override public long wallMillis() { return System.currentTimeMillis(); }
++        @Override public long monotonicNanos() { return System.nanoTime(); }
++    };
++
++    private final RecipeShelfFile file;
++    private final TimeSource time;
++
++    public SafeRecipeShelf(File privateDirectory) { this(privateDirectory, SYSTEM); }
++
++    SafeRecipeShelf(File privateDirectory, TimeSource time) {
++        this.file = new RecipeShelfFile(privateDirectory);
++        this.time = time;
++    }
++
++    public Snapshot load() throws Failure { return transaction(RecipeShelfFile::read); }
++
++    public Entry create(String title, String category, List<String> tags, String source) throws Failure {
++        RecipeShelfMetadata.Value metadata = RecipeShelfMetadata.validate(title, category, tags);
++        SafeRecipeCodec.Result recipe = validateSource(source);
++        return transaction(store -> add(store, store.read(), metadata, recipe));
++    }
++
++    public Entry replace(String id, long expectedRevision, String title, String category,
++                         List<String> tags, String source) throws Failure {
++        RecipeShelfMetadata.Value metadata = RecipeShelfMetadata.validate(title, category, tags);
++        SafeRecipeCodec.Result recipe = validateSource(source);
++        return transaction(store -> {
++            Snapshot previous = store.read();
++            Entry old = find(previous, id, expectedRevision);
++            checkName(previous, metadata.title, old.id);
++            if (old.title.equals(metadata.title) && old.category.equals(metadata.category)
++                    && old.tags.equals(metadata.tags) && old.source.equals(recipe.canonicalText)) return old;
++            Entry changed = new Entry(old.id, metadata, recipe, next(previous), timestamp());
++            List<Entry> updated = new ArrayList<>(previous.entries);
++            updated.set(updated.indexOf(old), changed);
++            store.write(new Snapshot(updated, changed.revision));
++            return changed;
++        });
++    }
++
++    public Entry duplicate(String id, long expectedRevision, String newTitle) throws Failure {
++        return transaction(store -> {
++            Snapshot previous = store.read();
++            Entry selected = find(previous, id, expectedRevision);
++            return add(store, previous, RecipeShelfMetadata.validate(newTitle, selected.category, selected.tags),
++                    validateSource(selected.source));
++        });
++    }
++
++    public UndoToken delete(String id, long expectedRevision) throws Failure {
++        return transaction(store -> {
++            Snapshot previous = store.read();
++            Entry old = find(previous, id, expectedRevision);
++            List<Entry> remaining = new ArrayList<>(previous.entries);
++            remaining.remove(old);
++            long revision = next(previous);
++            store.write(new Snapshot(remaining, revision));
++            return new UndoToken(this, old, revision, time.monotonicNanos());
++        });
++    }
++
++    public Entry undo(UndoToken token) throws Failure {
++        if (token == null || token.owner != this) throw new Failure(Code.UNDO_EXPIRED);
++        return transaction(store -> {
++            long elapsed = time.monotonicNanos() - token.startedNanos;
++            if (token.used || elapsed < 0 || elapsed >= TimeUnit.SECONDS.toNanos(UNDO_SECONDS))
++                throw new Failure(Code.UNDO_EXPIRED);
++            Snapshot previous = store.read();
++            if (previous.revision != token.expectedRevision) throw new Failure(Code.STALE);
++            Entry old = token.deleted;
++            checkCapacity(previous);
++            checkName(previous, old.title, null);
++            Entry restored = new Entry(old.id, RecipeShelfMetadata.validate(old.title, old.category, old.tags),
++                    validateSource(old.source), next(previous), timestamp());
++            writeAdded(store, previous, restored);
++            token.used = true;
++            return restored;
++        });
++    }
++
++    static SafeRecipeCodec.Result validateSource(String source) throws Failure {
++        SafeRecipeCodec.Result recipe = SafeRecipeCodec.preflight(source);
++        if (!recipe.valid()) throw new Failure(Code.INVALID_RECIPE);
++        return recipe;
++    }
++
++    static boolean validId(String id) {
++        if (id == null || id.length() != 36) return false;
++        try { return UUID.fromString(id).toString().equals(id); }
++        catch (IllegalArgumentException ignored) { return false; }
++    }
++
++    private static Entry find(Snapshot snapshot, String id, long expectedRevision) throws Failure {
++        if (!validId(id)) throw new Failure(Code.NOT_FOUND);
++        for (Entry entry : snapshot.entries) {
++            if (!entry.id.equals(id)) continue;
++            if (expectedRevision != entry.revision) throw new Failure(Code.STALE);
++            return entry;
++        }
++        throw new Failure(Code.NOT_FOUND);
++    }
++
++    private static long next(Snapshot previous) throws Failure {
++        if (previous.revision == Long.MAX_VALUE) throw new Failure(Code.LIMIT);
++        return previous.revision + 1;
++    }
++
++    private static void checkName(Snapshot previous, String title, String exceptId) throws Failure {
++        String key = RecipeShelfMetadata.key(title);
++        for (Entry entry : previous.entries)
++            if (!entry.id.equals(exceptId) && key.equals(entry.titleKey)) throw new Failure(Code.DUPLICATE_NAME);
++    }
++
++    private static void checkCapacity(Snapshot previous) throws Failure {
++        if (previous.entries.size() >= MAX_ITEMS) throw new Failure(Code.LIMIT);
++    }
++
++    private Entry add(RecipeShelfFile store, Snapshot previous, RecipeShelfMetadata.Value metadata,
++                      SafeRecipeCodec.Result recipe) throws IOException {
++        checkName(previous, metadata.title, null);
++        checkCapacity(previous);
++        Entry added = new Entry(UUID.randomUUID().toString(), metadata, recipe, next(previous), timestamp());
++        writeAdded(store, previous, added);
++        return added;
++    }
++
++    private static void writeAdded(RecipeShelfFile store, Snapshot previous, Entry entry) throws IOException {
++        List<Entry> updated = new ArrayList<>(previous.entries);
++        updated.add(entry);
++        store.write(new Snapshot(updated, entry.revision));
++    }
++
++    private long timestamp() { return Math.max(0, time.wallMillis()); }
++
++    private <T> T transaction(RecipeShelfFile.Operation<T> operation) throws Failure {
++        synchronized (PROCESS_LOCK) {
++            try {
++                return file.locked(operation);
++            } catch (Failure e) {
++                throw e;
++            } catch (IOException | SecurityException e) {
++                throw new Failure(Code.IO, e);
++            }
++        }
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_recipe_shelf.xml
+@@ -0,0 +1,48 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramRecipeShelfTitle">Recipe shelf</string>
++    <string name="SafeGramRecipeShelfDescription">Recipes are stored on this device. Saving does not install a plugin or grant permissions.</string>
++    <string name="SafeGramRecipeShelfSearch">Search shelf</string>
++    <string name="SafeGramRecipeShelfCategory">Category</string>
++    <string name="SafeGramRecipeShelfTags">Tags</string>
++    <string name="SafeGramRecipeShelfTagsHint">Up to %1$d comma-separated tags.</string>
++    <string name="SafeGramRecipeShelfCategorySelected">Category: %1$s</string>
++    <string name="SafeGramRecipeShelfTagSelected">Tags: %1$s</string>
++    <string name="SafeGramRecipeShelfAll">All</string>
++    <string name="SafeGramRecipeShelfLoading">Reading shelf…</string>
++    <string name="SafeGramRecipeShelfRetry">Retry</string>
++    <string name="SafeGramRecipeShelfCount">Showing %1$d of %2$d</string>
++    <string name="SafeGramRecipeShelfEmpty">The shelf is empty</string>
++    <string name="SafeGramRecipeShelfNoMatch">No results</string>
++    <string name="SafeGramRecipeShelfClear">Clear search and filters</string>
++    <string name="SafeGramRecipeShelfNew">Create recipe</string>
++    <string name="SafeGramRecipeShelfDetails">Recipe details</string>
++    <string name="SafeGramRecipeShelfOpenNamed">Open recipe “%1$s”</string>
++    <string name="SafeGramRecipeShelfCancel">Cancel</string>
++    <string name="SafeGramRecipeShelfFormatSize">%1$s · %2$d characters</string>
++    <string name="SafeGramRecipeShelfPreview">Saved text</string>
++    <string name="SafeGramRecipeShelfInEditor">Open in editor</string>
++    <string name="SafeGramRecipeShelfDuplicate">Duplicate</string>
++    <string name="SafeGramRecipeShelfDuplicateTitle">Create a separate copy?</string>
++    <string name="SafeGramRecipeShelfDuplicateBody">Give the copy a different name. The original will not change.</string>
++    <string name="SafeGramRecipeShelfDuplicateConfirm">Copy “%1$s” to a new recipe named “%2$s”?</string>
++    <string name="SafeGramRecipeShelfRemove">Remove from shelf</string>
++    <string name="SafeGramRecipeShelfRemoveTitle">Remove the saved recipe?</string>
++    <string name="SafeGramRecipeShelfRemoveConfirm">“%1$s” will be removed from the shelf. Installed packs and permissions will not change.</string>
++    <string name="SafeGramRecipeShelfName">Name</string>
++    <string name="SafeGramRecipeShelfSave">Save to shelf</string>
++    <string name="SafeGramRecipeShelfSaveAsNew">Save as new recipe</string>
++    <string name="SafeGramRecipeShelfUpdate">Update shelf recipe</string>
++    <string name="SafeGramRecipeShelfUpdateBody">This only updates the copy on the shelf. Nothing will be applied to the app.</string>
++    <string name="SafeGramRecipeShelfSaveBody">The shelf will store the checked text without installing it.</string>
++    <string name="SafeGramRecipeShelfSaving">Saving to shelf…</string>
++    <string name="SafeGramRecipeShelfMetadataError">Check the name, category and tags. A name is required.</string>
++    <string name="SafeGramRecipeShelfRecipeError">The text did not pass validation. Return to the editor and fix it.</string>
++    <string name="SafeGramRecipeShelfDuplicateName">A recipe already uses this name. Enter a different name.</string>
++    <string name="SafeGramRecipeShelfLimit">The shelf is full. Remove another recipe and try again.</string>
++    <string name="SafeGramRecipeShelfNotFound">The recipe was removed. Return to the shelf or save the text as a new recipe.</string>
++    <string name="SafeGramRecipeShelfStale">The recipe changed. Open the latest version or save your edits as a new recipe.</string>
++    <string name="SafeGramRecipeShelfCorrupt">The shelf file is damaged. Its contents were not overwritten.</string>
++    <string name="SafeGramRecipeShelfVersion">This SafeGram version does not support the shelf format. The data was not changed.</string>
++    <string name="SafeGramRecipeShelfIo">Could not read or change the shelf. Try again.</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_shortcuts.xml
+@@ -0,0 +1,33 @@
++<resources>
++    <string name="safegram_shortcuts_title">Quick settings</string>
++    <string name="safegram_shortcuts_summary">Pin and arrange the settings you use most.</string>
++    <string name="safegram_shortcuts_intro">Tap a setting to open it. Use + to pin it and the three-dot menu to move or unpin it.</string>
++    <string name="safegram_shortcuts_pinned">Pinned</string>
++    <string name="safegram_shortcuts_empty_pinned">Nothing pinned. Pick a setting below.</string>
++    <string name="safegram_shortcuts_available">Available settings</string>
++    <string name="safegram_shortcuts_search">Search available settings</string>
++    <string name="safegram_shortcuts_search_hint">For example, plugins</string>
++    <string name="safegram_shortcuts_no_matches">No available settings match your search.</string>
++    <string name="safegram_shortcuts_pin_route">Pin %1$s</string>
++    <string name="safegram_shortcuts_manage_route">Manage shortcut: %1$s</string>
++    <string name="safegram_shortcuts_up">Move up</string>
++    <string name="safegram_shortcuts_down">Move down</string>
++    <string name="safegram_shortcuts_unpin">Unpin</string>
++    <string name="safegram_shortcuts_reset">Restore default shortcuts</string>
++    <string name="safegram_shortcuts_reset_detail">This resets only the shortcut list. It won’t change the settings themselves.</string>
++    <string name="safegram_shortcuts_cancel">Cancel</string>
++    <string name="safegram_shortcuts_newer_format">The saved list uses an unsupported format. Default shortcuts are shown. Restore defaults to edit this list.</string>
++    <string name="safegram_shortcuts_pinned_notice">Pinned: %1$s</string>
++    <string name="safegram_shortcuts_unpinned_notice">Unpinned: %1$s</string>
++    <string name="safegram_shortcuts_moved_notice">%1$s, position %2$d of %3$d</string>
++    <string name="safegram_shortcuts_reset_notice">Default shortcuts restored.</string>
++    <string name="safegram_shortcuts_no_change">The shortcut list didn’t change.</string>
++    <string name="safegram_shortcuts_limit">You can pin up to %1$d shortcuts. Unpin one to add another.</string>
++    <string name="safegram_shortcuts_route_appearance">Appearance</string>
++    <string name="safegram_shortcuts_route_profiles">Appearance profiles</string>
++    <string name="safegram_shortcuts_route_plugins">Plugin center</string>
++    <string name="safegram_shortcuts_route_catalog">Plugin catalog</string>
++    <string name="safegram_shortcuts_route_capabilities">Plugin capabilities</string>
++    <string name="safegram_shortcuts_route_history">Plugin permission history</string>
++    <string name="safegram_shortcuts_route_recipes">Plugin recipe editor</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_support_screen.xml
+@@ -0,0 +1,31 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramSupportScreenTitle">Privacy &amp; diagnostics</string>
++    <string name="SafeGramSupportLocalTitle">On this device</string>
++    <string name="SafeGramSupportIntro">This page shows what goes into a local support report. It does not scan files, run plugins, or send anything.</string>
++    <string name="SafeGramSupportSnapshotTitle">Build and permissions</string>
++    <string name="SafeGramSupportBuildVersion">Version: %1$s (build %2$s).</string>
++    <string name="SafeGramSupportBuildUnknown">The full build version is unavailable.</string>
++    <string name="SafeGramSupportScreenCapabilities">Hooks pack</string>
++    <string name="SafeGramSupportDraftCapabilities">Draft tools</string>
++    <string name="SafeGramSupportVisualCapabilities">Appearance controls</string>
++    <string name="SafeGramSupportGroupCounts">%1$s: %2$d supported, %3$d requested, %4$d enabled.</string>
++    <string name="SafeGramSupportGroupUnavailable">%1$s: counts unavailable.</string>
++    <string name="SafeGramSupportHistoryOn">Local permission history: on. No history entries appear in the report.</string>
++    <string name="SafeGramSupportHistoryOff">Local permission history: off.</string>
++    <string name="SafeGramSupportExcludesTitle">What stays out of the report</string>
++    <string name="SafeGramSupportExcludesBody">No messages, phone number, account ID, session data, device identifiers, file paths, plugin names or code, or logs.</string>
++    <string name="SafeGramSupportNoScan">These are counts of declarative options, not a list of installed or running plugins. This is not a security scan or a safety verdict.</string>
++    <string name="SafeGramSupportLimitsTitle">How protection works</string>
++    <string name="SafeGramSupportLocalProtections">Declarative packs select built-in actions without running their own code. Revoking a permission stops further use but does not undo changes already applied.</string>
++    <string name="SafeGramSupportClientWarning">Executable plugins are outside this report. Code running with client permissions can access data available to the app. A warning or a clean scan does not make code safe.</string>
++    <string name="SafeGramSupportTroubleshooting">If a pack seems suspicious, stop using it and review its permissions in Plugins &amp; Protection. If you suspect an account was accessed, review active devices in Telegram.</string>
++    <string name="SafeGramSupportPreview">Preview report</string>
++    <string name="SafeGramSupportCopyNote">You can copy the report after reviewing it. Nothing is posted or uploaded.</string>
++    <string name="SafeGramSupportPreviewTitle">Local support report</string>
++    <string name="SafeGramSupportPreviewIntro">This is the exact text you can copy. The clipboard is shared with your device; paste the report only where you intend to share it.</string>
++    <string name="SafeGramSupportClose">Close</string>
++    <string name="SafeGramSupportCopy">Copy report</string>
++    <string name="SafeGramSupportCopied">Report copied to clipboard</string>
++    <string name="SafeGramSupportCopyFailed">Could not copy the report</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_recipe_shelf.xml
+@@ -0,0 +1,48 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramRecipeShelfTitle">Полка наборов</string>
++    <string name="SafeGramRecipeShelfDescription">Наборы хранятся на этом устройстве. Сохранение не устанавливает плагин и не выдаёт разрешения.</string>
++    <string name="SafeGramRecipeShelfSearch">Поиск по полке</string>
++    <string name="SafeGramRecipeShelfCategory">Категория</string>
++    <string name="SafeGramRecipeShelfTags">Метки</string>
++    <string name="SafeGramRecipeShelfTagsHint">До %1$d меток через запятую.</string>
++    <string name="SafeGramRecipeShelfCategorySelected">Категория: %1$s</string>
++    <string name="SafeGramRecipeShelfTagSelected">Метки: %1$s</string>
++    <string name="SafeGramRecipeShelfAll">Все</string>
++    <string name="SafeGramRecipeShelfLoading">Читаем полку…</string>
++    <string name="SafeGramRecipeShelfRetry">Повторить</string>
++    <string name="SafeGramRecipeShelfCount">Показано %1$d из %2$d</string>
++    <string name="SafeGramRecipeShelfEmpty">На полке пока пусто</string>
++    <string name="SafeGramRecipeShelfNoMatch">Ничего не найдено</string>
++    <string name="SafeGramRecipeShelfClear">Сбросить поиск и фильтры</string>
++    <string name="SafeGramRecipeShelfNew">Создать набор</string>
++    <string name="SafeGramRecipeShelfDetails">Карточка набора</string>
++    <string name="SafeGramRecipeShelfOpenNamed">Открыть набор «%1$s»</string>
++    <string name="SafeGramRecipeShelfCancel">Отмена</string>
++    <string name="SafeGramRecipeShelfFormatSize">%1$s · %2$d знаков</string>
++    <string name="SafeGramRecipeShelfPreview">Сохранённый текст</string>
++    <string name="SafeGramRecipeShelfInEditor">Открыть в редакторе</string>
++    <string name="SafeGramRecipeShelfDuplicate">Создать копию</string>
++    <string name="SafeGramRecipeShelfDuplicateTitle">Создать отдельную копию?</string>
++    <string name="SafeGramRecipeShelfDuplicateBody">Дай копии другое название. Оригинал не изменится.</string>
++    <string name="SafeGramRecipeShelfDuplicateConfirm">Создать копию набора «%1$s» под именем «%2$s»?</string>
++    <string name="SafeGramRecipeShelfRemove">Удалить с полки</string>
++    <string name="SafeGramRecipeShelfRemoveTitle">Удалить сохранённый набор?</string>
++    <string name="SafeGramRecipeShelfRemoveConfirm">«%1$s» исчезнет с полки. Установленные наборы и разрешения не изменятся.</string>
++    <string name="SafeGramRecipeShelfName">Название</string>
++    <string name="SafeGramRecipeShelfSave">Сохранить на полку</string>
++    <string name="SafeGramRecipeShelfSaveAsNew">Сохранить как новый набор</string>
++    <string name="SafeGramRecipeShelfUpdate">Обновить на полке</string>
++    <string name="SafeGramRecipeShelfUpdateBody">Изменится только копия на полке. В приложении ничего не применится.</string>
++    <string name="SafeGramRecipeShelfSaveBody">На полку попадёт проверенный текст. Набор не будет установлен.</string>
++    <string name="SafeGramRecipeShelfSaving">Сохраняем на полку…</string>
++    <string name="SafeGramRecipeShelfMetadataError">Проверь название, категорию и метки. Название обязательно.</string>
++    <string name="SafeGramRecipeShelfRecipeError">Текст не прошёл проверку. Вернись в редактор и исправь его.</string>
++    <string name="SafeGramRecipeShelfDuplicateName">На полке уже есть такое название. Введи другое.</string>
++    <string name="SafeGramRecipeShelfLimit">На полке нет места. Удали ненужный набор и повтори.</string>
++    <string name="SafeGramRecipeShelfNotFound">Набор уже удалён. Вернись к списку или сохрани текст как новый набор.</string>
++    <string name="SafeGramRecipeShelfStale">Набор уже изменился. Открой свежую версию или сохрани правки как новый набор.</string>
++    <string name="SafeGramRecipeShelfCorrupt">Файл полки повреждён. Его содержимое не перезаписали.</string>
++    <string name="SafeGramRecipeShelfVersion">Эта версия SafeGram не поддерживает формат полки. Данные не менялись.</string>
++    <string name="SafeGramRecipeShelfIo">Не удалось прочитать или изменить полку. Попробуй ещё раз.</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_shortcuts.xml
+@@ -0,0 +1,33 @@
++<resources>
++    <string name="safegram_shortcuts_title">Быстрые настройки</string>
++    <string name="safegram_shortcuts_summary">Закрепите нужные настройки и расставьте их в удобном порядке.</string>
++    <string name="safegram_shortcuts_intro">Нажмите на название, чтобы открыть настройку. «+» закрепляет, меню с тремя точками меняет порядок или открепляет.</string>
++    <string name="safegram_shortcuts_pinned">Закреплённые</string>
++    <string name="safegram_shortcuts_empty_pinned">Пока ничего не закреплено. Выберите настройку ниже.</string>
++    <string name="safegram_shortcuts_available">Доступные настройки</string>
++    <string name="safegram_shortcuts_search">Поиск по доступным настройкам</string>
++    <string name="safegram_shortcuts_search_hint">Например, плагины</string>
++    <string name="safegram_shortcuts_no_matches">Подходящих настроек не найдено.</string>
++    <string name="safegram_shortcuts_pin_route">Закрепить: %1$s</string>
++    <string name="safegram_shortcuts_manage_route">Управление ярлыком: %1$s</string>
++    <string name="safegram_shortcuts_up">Переместить выше</string>
++    <string name="safegram_shortcuts_down">Переместить ниже</string>
++    <string name="safegram_shortcuts_unpin">Открепить</string>
++    <string name="safegram_shortcuts_reset">Восстановить ярлыки по умолчанию</string>
++    <string name="safegram_shortcuts_reset_detail">Изменится только список ярлыков. Сами настройки останутся как есть.</string>
++    <string name="safegram_shortcuts_cancel">Отмена</string>
++    <string name="safegram_shortcuts_newer_format">Сохранённый список в неподдерживаемом формате. Показаны стандартные ярлыки. Чтобы изменить список, восстановите его.</string>
++    <string name="safegram_shortcuts_pinned_notice">Закреплено: %1$s</string>
++    <string name="safegram_shortcuts_unpinned_notice">Откреплено: %1$s</string>
++    <string name="safegram_shortcuts_moved_notice">%1$s: позиция %2$d из %3$d</string>
++    <string name="safegram_shortcuts_reset_notice">Стандартные ярлыки восстановлены.</string>
++    <string name="safegram_shortcuts_no_change">Список ярлыков не изменился.</string>
++    <string name="safegram_shortcuts_limit">Можно закрепить до %1$d ярлыков. Открепите один, чтобы добавить другой.</string>
++    <string name="safegram_shortcuts_route_appearance">Внешний вид</string>
++    <string name="safegram_shortcuts_route_profiles">Профили оформления</string>
++    <string name="safegram_shortcuts_route_plugins">Центр плагинов</string>
++    <string name="safegram_shortcuts_route_catalog">Каталог плагинов</string>
++    <string name="safegram_shortcuts_route_capabilities">Возможности плагинов</string>
++    <string name="safegram_shortcuts_route_history">История разрешений плагинов</string>
++    <string name="safegram_shortcuts_route_recipes">Редактор рецептов плагинов</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_support_screen.xml
+@@ -0,0 +1,31 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramSupportScreenTitle">Диагностика и приватность</string>
++    <string name="SafeGramSupportLocalTitle">На этом устройстве</string>
++    <string name="SafeGramSupportIntro">Здесь можно посмотреть, какие данные попадут в локальную сводку. Экран не проверяет файлы, не запускает плагины и ничего не отправляет.</string>
++    <string name="SafeGramSupportSnapshotTitle">Сборка и разрешения</string>
++    <string name="SafeGramSupportBuildVersion">Версия: %1$s (сборка %2$s).</string>
++    <string name="SafeGramSupportBuildUnknown">Полная версия сборки недоступна.</string>
++    <string name="SafeGramSupportScreenCapabilities">Набор хуков</string>
++    <string name="SafeGramSupportDraftCapabilities">Инструменты черновика</string>
++    <string name="SafeGramSupportVisualCapabilities">Настройки оформления</string>
++    <string name="SafeGramSupportGroupCounts">%1$s: поддерживается %2$d, запрошено %3$d, включено %4$d.</string>
++    <string name="SafeGramSupportGroupUnavailable">%1$s: счётчики недоступны.</string>
++    <string name="SafeGramSupportHistoryOn">Локальная история разрешений включена. Записи истории не входят в сводку.</string>
++    <string name="SafeGramSupportHistoryOff">Локальная история разрешений выключена.</string>
++    <string name="SafeGramSupportExcludesTitle">Чего нет в сводке</string>
++    <string name="SafeGramSupportExcludesBody">Сводка не содержит переписку, номер телефона, ID аккаунта, данные сессии, идентификаторы устройства, пути, имена и код плагинов или журналы.</string>
++    <string name="SafeGramSupportNoScan">Это счётчики декларативных возможностей, а не список установленных или запущенных плагинов. Сводка не заменяет проверку и не подтверждает безопасность.</string>
++    <string name="SafeGramSupportLimitsTitle">Как устроена защита</string>
++    <string name="SafeGramSupportLocalProtections">Декларативные наборы выбирают встроенные действия и не исполняют свой код. Отзыв разрешения запрещает дальнейшее использование, но не отменяет уже внесённые изменения.</string>
++    <string name="SafeGramSupportClientWarning">Исполняемые плагины не входят в сводку. Код с правами клиента может получить доступ к данным приложения. Предупреждение или чистая проверка не делают код безопасным.</string>
++    <string name="SafeGramSupportTroubleshooting">Если набор вызывает подозрение, прекрати им пользоваться и проверь его права в разделе «Плагины и защита». Если подозреваешь доступ к аккаунту, проверь активные устройства в Telegram.</string>
++    <string name="SafeGramSupportPreview">Открыть сводку</string>
++    <string name="SafeGramSupportCopyNote">Можно скопировать сводку после просмотра. Она не публикуется и не загружается.</string>
++    <string name="SafeGramSupportPreviewTitle">Локальная сводка</string>
++    <string name="SafeGramSupportPreviewIntro">Ниже точный текст для копирования. Буфер обмена используется на устройстве: вставляй сводку только туда, где хочешь ею поделиться.</string>
++    <string name="SafeGramSupportClose">Закрыть</string>
++    <string name="SafeGramSupportCopy">Копировать сводку</string>
++    <string name="SafeGramSupportCopied">Сводка скопирована в буфер обмена</string>
++    <string name="SafeGramSupportCopyFailed">Не удалось скопировать сводку</string>
++</resources>
+--- /dev/null
++++ b/Tools/safegram/SafeRecipeShelfTest.java
+@@ -0,0 +1,331 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe;
++
++import java.io.ByteArrayOutputStream;
++import java.io.DataOutputStream;
++import java.io.IOException;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.Comparator;
++import java.util.HashSet;
++import java.util.List;
++import java.util.Locale;
++import java.util.Objects;
++import java.util.concurrent.Callable;
++import java.util.concurrent.CountDownLatch;
++import java.util.concurrent.Executors;
++import java.util.concurrent.Future;
++import java.util.concurrent.TimeUnit;
++import java.util.zip.CRC32;
++
++import static io.safegram.plugins.recipe.SafeRecipeShelf.*;
++
++public final class SafeRecipeShelfTest {
++    private static final String A = "safegram-tools-v1\ntrim=request\n";
++    private static final String B = "safegram-hooks-v1\nopen_chat=hint\n";
++    private static final String ID = "353acaff-370e-47e3-990b-ba62a8c5beeb";
++    private static int checks;
++
++    private static void eq(Object want, Object actual) {
++        checks++;
++        if (!Objects.equals(want, actual)) throw new AssertionError("expected " + want + ", got " + actual);
++    }
++
++    private static void error(Code code, Callable<?> attempt) throws Exception {
++        try {
++            attempt.call();
++            throw new AssertionError("expected " + code);
++        } catch (Failure failure) {
++            eq(code, failure.code);
++        }
++    }
++
++    private static final class Time implements TimeSource {
++        long wall = 600L, nanos = 500L;
++        public long wallMillis() { return wall; }
++        public long monotonicNanos() { return nanos; }
++    }
++
++    private static void lifecycle(Path dir) throws Exception {
++        Time clock = new Time();
++        SafeRecipeShelf shelf = new SafeRecipeShelf(dir.toFile(), clock);
++        eq(0L, shelf.load().revision);
++        eq(false, Files.exists(dir.resolve(RecipeShelfFile.DATA_NAME)));
++        Entry original = shelf.create("  Мои\u00a0  задачи  ", "Работа", List.of("Списки", "списки", "OK"),
++                A.replace("\n", "\r\n"));
++        eq("Мои задачи", original.title);
++        eq(List.of("Списки", "OK"), original.tags);
++        eq(A, original.source);
++        eq(600L, original.updatedAtMillis);
++        eq(true, validId(original.id));
++        eq(1L, original.revision);
++        error(Code.DUPLICATE_NAME, () -> shelf.create("мои задачи", "", List.of(), B));
++        error(Code.INVALID_METADATA, () -> shelf.create("\u00a0", "", List.of(), B));
++        error(Code.INVALID_METADATA, () -> shelf.create("Имя\u202E", "", List.of(), B));
++        error(Code.INVALID_METADATA, () -> shelf.create("Имя\r\nещё", "", List.of(), B));
++        error(Code.INVALID_METADATA, () -> shelf.create("Имя\uD800", "", List.of(), B));
++        error(Code.INVALID_METADATA, () -> shelf.create("Я".repeat(MAX_TITLE + 1), "", List.of(), B));
++        error(Code.INVALID_METADATA, () -> shelf.create("Название", "X".repeat(MAX_CATEGORY + 1), List.of(), B));
++        error(Code.INVALID_METADATA, () -> shelf.create("Название", "", List.of("X".repeat(MAX_TAG + 1)), B));
++        error(Code.INVALID_METADATA, () -> shelf.create("Название", "", java.util.Collections.nCopies(MAX_TAGS + 1, "X"), B));
++        error(Code.INVALID_RECIPE, () -> shelf.create("Название", "", List.of(), "safegram-runtime-v1\npython=request"));
++        error(Code.INVALID_RECIPE, () -> shelf.create("Название", "", List.of(), "safegram-tools-v1\ntrim=off"));
++        eq(1L, shelf.load().revision);
++        eq(original.id, shelf.load().search("ЗАДАЧИ trim", "работа", "списки").get(0).id);
++        eq(List.of(), shelf.load().search("trim нет", "", ""));
++        eq(List.of(), shelf.load().search("x".repeat(MAX_QUERY + 1), "", ""));
++        Locale prior = Locale.getDefault();
++        try {
++            Locale.setDefault(Locale.forLanguageTag("tr-TR"));
++            Entry other = shelf.create("Ｉ　Ｐ", null, List.of("е\u0308"), B);
++            error(Code.DUPLICATE_NAME, () -> shelf.create("i p", null, List.of(), B));
++            eq(other.id, shelf.load().search("i p", null, "ё").get(0).id);
++        } finally {
++            Locale.setDefault(prior);
++        }
++
++        SafeRecipeShelf peer = new SafeRecipeShelf(dir.toFile(), clock);
++        eq(original.id, peer.load().entries.get(1).id);
++        eq(original.revision, peer.replace(original.id, original.revision, original.title, original.category,
++                original.tags, A).revision);
++        eq(2L, peer.load().revision); // no-op keeps edits/undo valid
++        clock.wall = 560L; // wall clock can move backward; order is based on revisions
++        Entry changed = peer.replace(original.id, original.revision, "Новые задачи", "Личное", List.of("Дела"), B);
++        eq(original.id, changed.id);
++        eq(3L, changed.revision);
++        eq(560L, changed.updatedAtMillis);
++        eq(changed.id, shelf.load().entries.get(0).id);
++        error(Code.STALE, () -> shelf.replace(original.id, original.revision, "Опоздал", "", List.of(), A));
++        error(Code.STALE, () -> shelf.duplicate(original.id, original.revision, "Опоздала копия"));
++        error(Code.STALE, () -> shelf.delete(original.id, original.revision));
++        error(Code.NOT_FOUND, () -> shelf.delete("not-a-valid-id", 1L));
++
++        Entry copy = shelf.duplicate(changed.id, changed.revision, "Копия");
++        eq(false, copy.id.equals(changed.id));
++        eq(changed.source, copy.source);
++        eq(changed.category, copy.category);
++        eq(changed.tags, copy.tags);
++        UndoToken token = shelf.delete(copy.id, copy.revision);
++        error(Code.NOT_FOUND, () -> shelf.delete(copy.id, copy.revision));
++        error(Code.UNDO_EXPIRED, () -> peer.undo(token));
++        Entry restored = shelf.undo(token);
++        eq(copy.id, restored.id);
++        eq(6L, restored.revision);
++        error(Code.UNDO_EXPIRED, () -> shelf.undo(token));
++        error(Code.STALE, () -> shelf.delete(restored.id, copy.revision));
++        UndoToken stale = shelf.delete(restored.id, restored.revision);
++        peer.create("Другой рецепт", "", List.of(), A);
++        error(Code.STALE, () -> shelf.undo(stale));
++        UndoToken expired = shelf.delete(changed.id, changed.revision);
++        clock.nanos += TimeUnit.SECONDS.toNanos(UNDO_SECONDS);
++        error(Code.UNDO_EXPIRED, () -> shelf.undo(expired));
++        eq(9L, shelf.load().revision);
++    }
++
++    private static void concurrent(Path dir) throws Exception {
++        int count = 8;
++        var executor = Executors.newFixedThreadPool(count);
++        try {
++            CountDownLatch start = new CountDownLatch(1);
++            List<Future<Entry>> writes = new ArrayList<>();
++            for (int i = 0; i < count; i++) {
++                final int slot = i;
++                writes.add(executor.submit(() -> {
++                    start.await();
++                    return new SafeRecipeShelf(dir.toFile()).create("Запись " + slot, "", List.of(), A);
++                }));
++            }
++            start.countDown();
++            HashSet<Long> revisions = new HashSet<>();
++            for (Future<Entry> write : writes) eq(true, revisions.add(write.get(8, TimeUnit.SECONDS).revision));
++            SafeRecipeShelf shelf = new SafeRecipeShelf(dir.toFile());
++            eq(count, shelf.load().entries.size());
++            eq((long) count, shelf.load().revision);
++            List<Future<Code>> races = new ArrayList<>();
++            for (int i = 0; i < count; i++) races.add(executor.submit(() -> {
++                try {
++                    new SafeRecipeShelf(dir.toFile()).create("Одно имя", "", List.of(), A);
++                    return null;
++                } catch (Failure e) { return e.code; }
++            }));
++            int won = 0;
++            for (Future<Code> race : races) {
++                Code code = race.get(8, TimeUnit.SECONDS);
++                if (code == null) won++; else eq(Code.DUPLICATE_NAME, code);
++            }
++            eq(1, won);
++            Entry chosen = shelf.load().entries.get(0);
++            Callable<Code> edit = () -> {
++                try {
++                    new SafeRecipeShelf(dir.toFile()).replace(chosen.id, chosen.revision, "Правка", "", List.of(), B);
++                    return null;
++                } catch (Failure e) { return e.code; }
++            };
++            var first = executor.submit(edit);
++            var second = executor.submit(edit);
++            Code a = first.get(8, TimeUnit.SECONDS);
++            Code b = second.get(8, TimeUnit.SECONDS);
++            eq(true, a == null && b == Code.STALE || a == Code.STALE && b == null);
++            eq(count + 2L, shelf.load().revision);
++        } finally {
++            executor.shutdownNow();
++        }
++    }
++
++    private static void processes(Path dir) throws Exception {
++        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
++        List<Process> launched = new ArrayList<>();
++        try {
++            for (int i = 0; i < 3; i++) launched.add(new ProcessBuilder(java, "-cp", System.getProperty("java.class.path"),
++                    SafeRecipeShelfTest.class.getName(), "writer", dir.toString(), Integer.toString(i)).inheritIO().start());
++            for (Process p : launched) {
++                eq(true, p.waitFor(10, TimeUnit.SECONDS));
++                eq(0, p.exitValue());
++            }
++        } finally {
++            for (Process p : launched) if (p.isAlive()) p.destroyForcibly();
++        }
++        Snapshot snapshot = new SafeRecipeShelf(dir.toFile()).load();
++        eq(12L, snapshot.revision);
++        eq(12, snapshot.entries.size());
++        eq(12L, snapshot.entries.stream().map(e -> e.id).distinct().count());
++    }
++
++    private static void capacity(Path dir) throws Exception {
++        SafeRecipeShelf shelf = new SafeRecipeShelf(dir.toFile());
++        for (int i = 0; i < MAX_ITEMS; i++) shelf.create("Раз " + i, "", List.of(), A);
++        error(Code.LIMIT, () -> shelf.create("Ещё", "", List.of(), B));
++        Entry sample = shelf.load().entries.get(0);
++        error(Code.LIMIT, () -> shelf.duplicate(sample.id, sample.revision, "Ещё"));
++        eq((long) MAX_ITEMS, shelf.load().revision);
++        eq(MAX_ITEMS, shelf.load().entries.size());
++    }
++
++    interface Body { void write(DataOutputStream out) throws IOException; }
++
++    private static byte[] fixture(int version, long revision, int count, Body body) throws IOException {
++        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
++        try (DataOutputStream out = new DataOutputStream(bytes)) {
++            out.writeInt(RecipeShelfFile.MAGIC);
++            out.writeShort(version);
++            out.writeLong(revision);
++            out.writeInt(count);
++            body.write(out);
++            CRC32 crc = new CRC32();
++            crc.update(bytes.toByteArray());
++            out.writeInt((int) crc.getValue());
++        }
++        return bytes.toByteArray();
++    }
++
++    private static void entry(DataOutputStream out, int v, String name, String id, long rev, String source) throws IOException {
++        out.writeUTF(id);
++        out.writeLong(rev);
++        out.writeLong(600L);
++        out.writeUTF(name);
++        if (v == 2) {
++            out.writeUTF("");
++            out.writeByte(0);
++        }
++        out.writeUTF(source);
++    }
++
++    private static void bad(SafeRecipeShelf shelf, Path file, byte[] data, Code errorCode) throws Exception {
++        Files.write(file, data);
++        error(errorCode, shelf::load);
++        error(errorCode, () -> shelf.create("Новый", "", List.of(), B));
++        eq(true, Arrays.equals(data, Files.readAllBytes(file)));
++    }
++
++    private static void storage(Path dir) throws Exception {
++        SafeRecipeShelf shelf = new SafeRecipeShelf(dir.toFile());
++        shelf.load();
++        Path file = dir.resolve(RecipeShelfFile.DATA_NAME);
++        byte[] legacy = fixture(1, 7, 1, d -> entry(d, 1, "  Первая  ", ID, 7, A.replace("\n", "\r\n")));
++        Files.write(file, legacy);
++        Entry old = shelf.load().entries.get(0);
++        eq(ID, old.id);
++        eq("Первая", old.title);
++        eq("", old.category);
++        eq(List.of(), old.tags);
++        eq(A, old.source);
++        eq(true, Arrays.equals(legacy, Files.readAllBytes(file)));
++        shelf.replace(ID, old.revision, old.title, "Работа", List.of("Метка"), B);
++        byte[] good = Files.readAllBytes(file);
++        eq(2, Byte.toUnsignedInt(good[5]));
++        Entry current = shelf.load().entries.get(0);
++        eq(8L, current.revision);
++        eq(ID, current.id);
++        eq(List.of("Метка"), current.tags);
++        eq(B, current.source);
++
++        byte[] flipped = good.clone();
++        flipped[20] ^= 8;
++        bad(shelf, file, flipped, Code.CORRUPT);
++        bad(shelf, file, new byte[0], Code.CORRUPT);
++        bad(shelf, file, new byte[RecipeShelfFile.MAX_STORE_BYTES + 1], Code.CORRUPT);
++        bad(shelf, file, Arrays.copyOf(good, good.length - 2), Code.CORRUPT);
++        bad(shelf, file, fixture(9, 0, 0, d -> {}), Code.UNSUPPORTED_VERSION);
++        bad(shelf, file, fixture(2, 1, -1, d -> {}), Code.CORRUPT);
++        bad(shelf, file, fixture(2, 123, MAX_ITEMS + 1, d -> {}), Code.CORRUPT);
++        bad(shelf, file, fixture(2, 0, 0, d -> d.writeByte(0)), Code.CORRUPT);
++        bad(shelf, file, fixture(2, 1, 1, d -> d.writeShort(4096)), Code.CORRUPT);
++        bad(shelf, file, fixture(2, 1, 1, d -> entry(d, 2, "Имя", ID, 2, A)), Code.CORRUPT);
++        bad(shelf, file, fixture(2, 1, 1, d -> entry(d, 2, "Имя", ID, 1, "unsupported")), Code.CORRUPT);
++        bad(shelf, file, fixture(2, 2, 2, d -> {
++            entry(d, 2, "Утро", ID, 1, A);
++            entry(d, 2, "Вечер", ID, 2, B);
++        }), Code.CORRUPT);
++        bad(shelf, file, fixture(2, 2, 2, d -> {
++            entry(d, 2, "Утро", ID, 1, A);
++            entry(d, 2, "утро", "353acaff-370e-47e3-990b-ba62a8c5beec", 2, B);
++        }), Code.CORRUPT);
++        Files.write(file, good);
++        Path pending = dir.resolve(RecipeShelfFile.PENDING_NAME);
++        Files.write(pending, new byte[] {1, 2, 3});
++        eq(ID, shelf.load().entries.get(0).id); // stale staging bytes never replace a committed snapshot
++        eq(9L, shelf.create("Ещё один", "", List.of(), A).revision);
++        eq(false, Files.exists(pending));
++        byte[] beforeFailure = Files.readAllBytes(file);
++        Files.createDirectory(pending);
++        Path nonempty = Files.createFile(pending.resolve("blocked"));
++        error(Code.IO, () -> shelf.create("Не перезаписать", "", List.of(), A));
++        eq(true, Arrays.equals(beforeFailure, Files.readAllBytes(file)));
++        Files.delete(nonempty);
++        Files.delete(pending);
++        Files.write(file, fixture(2, Long.MAX_VALUE, 0, d -> {}));
++        error(Code.LIMIT, () -> shelf.create("Новое", "", List.of(), A));
++        eq(Long.MAX_VALUE, shelf.load().revision);
++
++        Files.delete(file);
++        Path inert = dir.resolveSibling("shelf-inert-copy");
++        Files.write(inert, good);
++        Files.createSymbolicLink(file, inert);
++        error(Code.CORRUPT, shelf::load);
++        error(Code.CORRUPT, () -> shelf.create("Новое", "", List.of(), A));
++        eq(true, Arrays.equals(good, Files.readAllBytes(inert)));
++    }
++
++    public static void main(String[] args) throws Exception {
++        if (args.length == 3 && "writer".equals(args[0])) {
++            SafeRecipeShelf shelf = new SafeRecipeShelf(Path.of(args[1]).toFile());
++            for (int i = 0; i < 4; i++) shelf.create("P " + args[2] + " " + i, "", List.of(), B);
++            return;
++        }
++        Path root = Files.createTempDirectory("safegram-recipe-tests-");
++        try {
++            lifecycle(root.resolve("lifecycle"));
++            concurrent(root.resolve("concurrent"));
++            processes(root.resolve("processes"));
++            capacity(root.resolve("capacity"));
++            storage(root.resolve("storage"));
++        } finally {
++            try (var tree = Files.walk(root)) {
++                for (Path path : tree.sorted(Comparator.reverseOrder()).toArray(Path[]::new)) Files.delete(path);
++            }
++        }
++        System.out.println("SafeRecipeShelf: " + checks + " checks passed");
++    }
++}
+--- /dev/null
++++ b/Tools/safegram/SettingsShortcutsTest.java
+@@ -0,0 +1,113 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++import io.safegram.navigation.SettingsShortcuts;
++import io.safegram.navigation.SettingsShortcuts.Result;
++import io.safegram.navigation.SettingsShortcuts.Route;
++import java.util.ArrayList;
++import java.util.EnumSet;
++import java.util.List;
++import java.util.Random;
++
++public final class SettingsShortcutsTest {
++    private static final List<Route> DEFAULTS = List.of(Route.APPEARANCE, Route.COMFORT, Route.PLUGIN_CENTER);
++    private static int checks;
++
++    public static void main(String[] unused) {
++        Memory memory = new Memory();
++        SettingsShortcuts store = new SettingsShortcuts(memory);
++        check(store.load().equals(DEFAULTS));
++        check(store.isEditable());
++        check(store.reset() == Result.UNCHANGED && memory.writes == 0);
++        check(store.pin(Route.APPEARANCE) == Result.UNCHANGED && memory.writes == 0);
++        check(store.pin(Route.PERMISSION_HISTORY) == Result.UPDATED);
++        check(store.load().equals(List.of(Route.APPEARANCE, Route.COMFORT, Route.PLUGIN_CENTER, Route.PERMISSION_HISTORY)));
++        check(store.move(Route.PERMISSION_HISTORY, -1) == Result.UPDATED);
++        check(store.load().equals(List.of(Route.APPEARANCE, Route.COMFORT, Route.PERMISSION_HISTORY, Route.PLUGIN_CENTER)));
++        check(store.move(Route.APPEARANCE, -1) == Result.UNCHANGED);
++        check(store.move(Route.APPEARANCE, Integer.MAX_VALUE) == Result.UNCHANGED);
++        check(store.move(Route.FOLDER_STYLE, 1) == Result.UNCHANGED);
++        check(store.unpin(Route.PERMISSION_HISTORY) == Result.UPDATED && memory.value == null);
++        for (Route route : DEFAULTS) check(store.unpin(route) == Result.UPDATED);
++        check(store.load().isEmpty() && memory.value != null);
++        check(store.isEditable());
++        check(store.reset() == Result.UPDATED && store.load().equals(DEFAULTS));
++        var snapshot = store.snapshot();
++        try { snapshot.routes.clear(); throw new AssertionError("snapshot is mutable"); }
++        catch (UnsupportedOperationException expected) { checks++; }
++        check(store.pin(Route.PLUGIN_CATALOG) == Result.UPDATED && snapshot.routes.equals(DEFAULTS));
++
++        memory.value = "sg-shortcuts-v1|recipe-editor|https://example.invalid|recipe-editor|UNKNOWN|folder-style";
++        int writes = memory.writes;
++        check(store.load().equals(List.of(Route.RECIPE_EDITOR, Route.FOLDER_STYLE)) && memory.writes == writes);
++        check(store.isEditable());
++        check(store.move(Route.FOLDER_STYLE, -1) == Result.UPDATED);
++        check(memory.value.equals("sg-shortcuts-v1|folder-style|recipe-editor"));
++        check(store.move(Route.FOLDER_STYLE, 1) == Result.UPDATED);
++
++        memory.value = "sg-shortcuts-v1|recipe-editor|appearance|comfort|folder-style|appearance-profiles|accessibility-preview|plugin-center|plugin-catalog|capability-explorer|permission-history";
++        check(store.load().size() == 8);
++        check(store.pin(Route.CAPABILITY_EXPLORER) == Result.AT_LIMIT);
++        check(store.load().get(0) == Route.RECIPE_EDITOR);
++        check(store.unpin(Route.RECIPE_EDITOR) == Result.UPDATED);
++        check(store.pin(Route.CAPABILITY_EXPLORER) == Result.UPDATED);
++        check(store.load().get(7) == Route.CAPABILITY_EXPLORER);
++
++        for (String invalid : List.of("", "sg-shortcuts-v99|comfort", "sg-shortcuts-v1\ncomfort",
++                "sg-shortcuts-v1|" + "x".repeat(384))) {
++            memory.value = invalid;
++            writes = memory.writes;
++            check(store.snapshot().routes.equals(DEFAULTS) && !store.isEditable());
++            check(store.pin(Route.COMFORT) == Result.UNSUPPORTED_VERSION);
++            check(store.unpin(Route.APPEARANCE) == Result.UNSUPPORTED_VERSION);
++            check(store.move(Route.APPEARANCE, 1) == Result.UNSUPPORTED_VERSION);
++            check(invalid.equals(memory.value) && writes == memory.writes);
++            check(store.reset() == Result.UPDATED && store.isEditable());
++        }
++
++        Random rng = new Random(975325);
++        Route[] routes = Route.values();
++        for (int i = 0; i < 1000; ++i) {
++            Route route = routes[rng.nextInt(routes.length)];
++            List<Route> before = store.load();
++            List<Route> expected = new ArrayList<>(before);
++            SettingsShortcuts otherUi = new SettingsShortcuts(memory);
++            switch (rng.nextInt(3)) {
++                case 0:
++                    if (expected.size() < SettingsShortcuts.MAX_PINNED && !expected.contains(route)) expected.add(route);
++                    otherUi.pin(route);
++                    break;
++                case 1:
++                    expected.remove(route);
++                    otherUi.unpin(route);
++                    break;
++                default:
++                    int direction = rng.nextBoolean() ? 1 : -1;
++                    int from = expected.indexOf(route);
++                    int to = from + direction;
++                    if (from >= 0 && to >= 0 && to < expected.size()) {
++                        expected.remove(from);
++                        expected.add(to, route);
++                    }
++                    store.move(route, direction);
++                    break;
++            }
++            List<Route> after = store.load();
++            check(after.equals(expected));
++            EnumSet<Route> distinct = EnumSet.noneOf(Route.class);
++            distinct.addAll(after);
++            check(distinct.size() == after.size() && after.size() <= SettingsShortcuts.MAX_PINNED);
++        }
++        System.out.println("SettingsShortcuts: " + checks + " checks passed");
++    }
++
++    private static void check(boolean condition) {
++        if (!condition) throw new AssertionError("check " + checks);
++        checks++;
++    }
++
++    private static final class Memory implements SettingsShortcuts.Backend {
++        int writes;
++        String value;
++        @Override public String read() { return value; }
++        @Override public void write(String encoded) { writes++; value = encoded; }
++    }
++}
+--- /dev/null
++++ b/Tools/safegram/support-summary-test/SafeGramSupportSummaryTest.java
+@@ -0,0 +1,108 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.diagnostics;
++
++import io.safegram.plugins.diagnostics.SafeGramSupportSummary.Capabilities;
++import io.safegram.plugins.diagnostics.SafeGramSupportSummary.Status;
++import java.nio.charset.StandardCharsets;
++import java.util.Locale;
++import java.util.Set;
++import java.util.HashSet;
++
++public final class SafeGramSupportSummaryTest {
++    private static int checks;
++    private static void check(boolean value, String label) {
++        checks++;
++        if (!value) throw new AssertionError(label);
++    }
++
++    private static SafeGramSupportSummary withVersion(String version, long code) {
++        return SafeGramSupportSummary.create(version, code, null, null, null, false);
++    }
++
++    public static void main(String[] ignored) {
++        check(Capabilities.of(61, 0, 0).status == Status.NOT_INSTALLED, "no pack");
++        check(Capabilities.of(61, 5, 0).status == Status.NO_ENABLED_CAPABILITIES, "declared but disabled");
++        check(Capabilities.of(61, 5, 1).status == Status.PARTIALLY_ENABLED, "partial");
++        check(Capabilities.of(61, 5, 5).status == Status.ALL_ENABLED, "all requested");
++        check(Capabilities.of(64, 64, 64).supported == 64, "bounded maximum");
++        int[][] badCounts = {
++                {0, 0, 0}, {65, 0, 0}, {-1, 0, 0}, {5, -1, 0}, {5, 6, 0}, {5, 5, -1}, {5, 5, 6},
++                {61, 0, 1}, {Integer.MIN_VALUE, Integer.MAX_VALUE, Integer.MIN_VALUE}
++        };
++        for (int[] counts : badCounts) {
++            Capabilities state = Capabilities.of(counts[0], counts[1], counts[2]);
++            check(state.status == Status.UNAVAILABLE && state.supported == -1
++                    && state.requested == -1 && state.enabled == -1, "inconsistent snapshot failed closed");
++        }
++
++        SafeGramSupportSummary summary = SafeGramSupportSummary.create("0.1.6-safegram", 73095,
++                Capabilities.of(61, 2, 0), Capabilities.of(24, 4, 1), Capabilities.of(42, 0, 0), true);
++        String expected = "safegram-support-v1\n"
++                + "build.version=0.1.6-safegram\n"
++                + "build.code=73095\n"
++                + "pack.screen.supported=61\n"
++                + "pack.screen.requested=2\n"
++                + "pack.screen.enabled=0\n"
++                + "pack.screen.status=no_enabled_capabilities\n"
++                + "pack.draft.supported=24\n"
++                + "pack.draft.requested=4\n"
++                + "pack.draft.enabled=1\n"
++                + "pack.draft.status=partially_enabled\n"
++                + "pack.visual.supported=42\n"
++                + "pack.visual.requested=0\n"
++                + "pack.visual.enabled=0\n"
++                + "pack.visual.status=not_installed\n"
++                + "permission_history.enabled=true\n";
++        check(expected.equals(summary.format()), "golden schema");
++        Locale previous = Locale.getDefault();
++        try {
++            Locale.setDefault(Locale.forLanguageTag("ar-EG"));
++            check(expected.equals(summary.format()), "locale independent");
++        } finally {
++            Locale.setDefault(previous);
++        }
++        Set<String> keys = new HashSet<>();
++        String[] rows = summary.format().split("\n");
++        for (int i = 1; i < rows.length; i++) {
++            int equals = rows[i].indexOf('=');
++            check(equals > 0 && keys.add(rows[i].substring(0, equals))
++                    && rows[i].indexOf('=', equals + 1) < 0, "one allowlisted field per row");
++        }
++        check(rows.length == 16 && keys.size() == 15, "no optional fields");
++        check(StandardCharsets.US_ASCII.newEncoder().canEncode(summary.format()) && summary.format().length() <= 512,
++                "small ASCII payload");
++
++        check("0.1.6-safegram".equals(withVersion("0000.0001.0006-safegram", 1).versionName),
++                "fixed canonical version format");
++        check("9999.9999.9999-safegram".equals(withVersion("9999.9999.9999-safegram", 1).versionName),
++                "largest version along grammar");
++        check("6.2.0".equals(withVersion("6.2.0", 1).versionName), "bare version recognized");
++        check(withVersion("0.1.6", Integer.MAX_VALUE).versionCode == Integer.MAX_VALUE, "app build cap");
++        long[] badBuilds = { 0, -1, Long.MIN_VALUE, Long.MAX_VALUE, (long) Integer.MAX_VALUE + 1 };
++        for (long code : badBuilds) {
++            SafeGramSupportSummary absent = withVersion("0.1.6", code);
++            check(absent.versionCode == 0 && absent.format().contains("build.code=unknown\n"), "build sanitization");
++        }
++        String[] badVersions = {
++                null, "", "secret.example", "0.1.6-safegram\nnetwork=secret",
++                "0.1.6-safegram\r\n", "0.1.6-safegram ", "0.1.6/secret.plugin",
++                "0.1.6-safegram+session_id=secret", "0.1.6-https://secret",
++                "0.1.6-сsafegram", "０.1.6", "10000.1.6", "0.1.6\u0000",
++                "00000.0000.0000-" + "secret".repeat(10000)
++        };
++        String unknown = withVersion(null, 0).format();
++        for (String bad : badVersions) {
++            check(unknown.equals(withVersion(bad, 0).format()), "no free-text preservation");
++        }
++        check(unknown.contains("pack.screen.supported=unknown\n")
++                && unknown.contains("pack.screen.status=unavailable\n")
++                && unknown.contains("permission_history.enabled=false\n"), "absence stable and explicit");
++        check(withVersion(null, 0).visual.status == Status.UNAVAILABLE, "null group explicit");
++        Capabilities maxCounts = Capabilities.of(64, 64, 0);
++        check(SafeGramSupportSummary.create("9999.9999.9999-safegram", Integer.MAX_VALUE,
++                maxCounts, maxCounts, maxCounts, false).format().length() <= 512, "bounded longest enum states");
++        check(withVersion("9999.9999.9999-safegram", Integer.MAX_VALUE).format().length() <= 512,
++                "bounded unavailable states");
++        System.out.println("SafeGram support summary: " + checks + " checks passed");
++    }
++}
+--- /dev/null
++++ b/Tools/safegram/support-summary-test/check.sh
+@@ -0,0 +1,11 @@
++#!/usr/bin/env bash
++# SPDX-License-Identifier: GPL-3.0-or-later
++set -eu
++here=$(cd "$(dirname "$0")" && pwd)
++root=$(cd "$here/../../.." && pwd)
++src="$root/TMessagesProj/src/main/java/io/safegram/plugins/diagnostics"
++out=$(mktemp -d)
++trap 'rm -rf -- "$out"' EXIT
++if command -v javac >/dev/null; then compiler=(javac); else compiler=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
++"${compiler[@]}" -encoding UTF-8 -d "$out" "$src/SafeGramSupportSummary.java" "$here/SafeGramSupportSummaryTest.java"
++java -cp "$out" io.safegram.plugins.diagnostics.SafeGramSupportSummaryTest
+--- /dev/null
++++ b/Tools/safegram-tests/SettingsShortcutsSearchTest.kt
+@@ -0,0 +1,22 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package com.exteragram.messenger.preferences
++
++fun main() {
++    val roman = "Appearance profiles"
++    val cyrillic = "Профили оформления"
++    val search = ::SettingsShortcutsSearch
++    check(search("").matches(roman))
++    check(search(" \u00A0\t").matches(cyrillic))
++    check(search("МЛЕ\u00A0ЯР").matches("Ярлыки оформления"))
++    check(search("офор проф").matches(cyrillic))
++    check(search("ＰＲＯＦＩＬＥＳ").matches(roman))
++    check(search("закреплен").matches("Закреплённые"))
++    check(search("custom profiles").matches(roman, "Custom themes"))
++    check(!search("проф каталог").matches(cyrillic))
++    check(!search("!repo").matches("Plugin center"))
++    check(search(" ".repeat(SettingsShortcutsSearch.MAX_LENGTH) + "missing").matches(roman))
++    check(!search("z".repeat(SettingsShortcutsSearch.MAX_LENGTH + 1)).matches(roman))
++    check(search("PLUGİN").matches("PLUGİN CATALOG"))
++    check(search("tab‐style").matches("Tab‐style"))
++    println("PASS: 13 RU/EN catalog queries, normalization, compound labels and bounded input")
++}
