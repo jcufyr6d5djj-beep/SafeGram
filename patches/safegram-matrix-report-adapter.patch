@@ -1,0 +1,118 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/matrix/SafeGramPermissionMatrixActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/matrix/SafeGramPermissionMatrixActivity.kt
+index f937ceb..75b51fc 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/matrix/SafeGramPermissionMatrixActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/matrix/SafeGramPermissionMatrixActivity.kt
+@@ -14,7 +14,7 @@ import com.exteragram.messenger.preferences.BasePreferencesActivity
+ import io.safegram.SafeGramStrings
+ import io.safegram.SafeGramStrings.format
+ import io.safegram.SafeGramStrings.text
+-import io.safegram.plugins.SafeAbilityGrants
++import io.safegram.plugins.SafeGrantReporting
+ import io.safegram.plugins.SafeAbilityPolicy
+ import io.safegram.plugins.SafeAbilityPolicy.Group
+ import io.safegram.plugins.SafeHookPolicy
+@@ -24,7 +24,6 @@ import io.safegram.plugins.SafePermissionReadiness.Pack
+ import io.safegram.plugins.SafePermissionReadiness.Quality
+ import io.safegram.plugins.SafePermissionReadiness.Report
+ import io.safegram.plugins.SafePermissionReadiness.Row
+-import io.safegram.plugins.SafePermissionReadiness.State
+ import io.safegram.plugins.SafePermissionReadiness.Status
+ import io.safegram.plugins.SafeRecipeCodec
+ import io.safegram.plugins.SafeRecipeCodec.Format
+@@ -100,7 +99,7 @@ class SafeGramPermissionMatrixActivity : BasePreferencesActivity() {
+         val reports = requestedGroups.associateWith { pack ->
+             SafePermissionReadiness.inspect(pack,
+                 if (recipeState == RecipeState.VALID) recipeMask else supportedMask(pack),
+-                installedState(activity.applicationContext, pack))
++                SafeGrantReporting.readiness(activity.applicationContext, pack))
+         }
+         items.add(row(FILTER, text(R.string.SafeGramMatrixFilter), statusName(filter)))
+         items.add(UItem.asHeader(text(R.string.SafeGramMatrixSummary)))
+@@ -161,8 +160,14 @@ class SafeGramPermissionMatrixActivity : BasePreferencesActivity() {
+     }
+ 
+     private fun summaryLines(reports: Collection<Report>): List<String> {
+-        if (reports.all { it.quality == Quality.COMPLETE }) return listOf(total(reports))
+-        return listOf(text(R.string.SafeGramMatrixIncomplete)) + knownGroupHint(reports)
++        val gaps = reports.map { it.quality }.filter { it != Quality.COMPLETE }.toSet()
++        if (gaps.isEmpty()) return listOf(total(reports))
++        return buildList {
++            add(text(R.string.SafeGramMatrixIncomplete))
++            if (Quality.UNKNOWN_IDS in gaps) add(text(R.string.SafeGramMatrixUnknownIds))
++            if (Quality.CORRUPT_STORAGE in gaps) add(text(R.string.SafeGramMatrixCorruptStorage))
++            addAll(knownGroupHint(reports))
++        }
+     }
+ 
+     private fun knownGroupHint(reports: Collection<Report>): List<String> =
+@@ -197,22 +202,6 @@ class SafeGramPermissionMatrixActivity : BasePreferencesActivity() {
+         format(R.string.SafeGramMatrixCounts, reports.sumOf { it.activeCount }, reports.sumOf { it.disabledCount },
+             reports.sumOf { it.unconfiguredCount }, reports.sumOf { it.unavailableCount })
+ 
+-    private fun installedState(context: Context, pack: Pack): State? = try {
+-        when (pack) {
+-            Pack.SCREENS -> State.of(pack, SafeHookUi.configured(context), SafeHookUi.enabled(context))
+-            Pack.DRAFTS -> grantSnapshot(context, pack, Group.DRAFT)
+-            Pack.VISUAL -> grantSnapshot(context, pack, Group.VISUAL)
+-        }
+-    } catch (_: RuntimeException) {
+-        // No fallback to a fabricated zero mask when the store is unavailable.
+-        null
+-    }
+-
+-    private fun grantSnapshot(context: Context, pack: Pack, group: Group): State {
+-        val snapshot = SafeAbilityGrants.snapshot(context, group)
+-        return State.of(pack, snapshot.requested, snapshot.enabled)
+-    }
+-
+     private fun capabilityName(pack: Pack, row: Row): String {
+         val index = row.capability.index
+         val russian = SafeGramStrings.isRussian()
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_permission_matrix.xml b/TMessagesProj/src/main/res/values-ru/safegram_permission_matrix.xml
+index 03e97ec..db70fe1 100644
+--- a/TMessagesProj/src/main/res/values-ru/safegram_permission_matrix.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_permission_matrix.xml
+@@ -2,7 +2,7 @@
+ <resources>
+     <string name="SafeGramMatrixTitle">Матрица прав</string>
+     <string name="SafeGramMatrixInstalledSource">Установленные наборы</string>
+-    <string name="SafeGramMatrixInstalledIntro">Здесь видны действующие права встроенных подсказок, инструментов черновика и оформления с учётом текущего режима разработчика. Исполняемые плагины в матрицу не входят.</string>
++    <string name="SafeGramMatrixInstalledIntro">Показывает, какие встроенные подсказки, инструменты черновика и настройки оформления запрошены и разрешены. Исполняемые плагины в матрицу не входят.</string>
+     <string name="SafeGramMatrixRecipeSource">Выбранный локальный рецепт</string>
+     <string name="SafeGramMatrixRecipeInvalid">Не удалось прочитать запросы этого рецепта. Действующие права не изменились.</string>
+     <string name="SafeGramMatrixRecipeAppearance">Это готовый стиль оформления, а не набор прав. Здесь нет запросов на возможности для сравнения.</string>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_permission_storage_status.xml b/TMessagesProj/src/main/res/values-ru/safegram_permission_storage_status.xml
+new file mode 100644
+index 0000000..6719a57
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_permission_storage_status.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramMatrixUnknownIds">В снимке есть неизвестные параметры. Действующие разрешения не определены.</string>
++    <string name="SafeGramMatrixCorruptStorage">Настройки разрешений не удалось прочитать в ожидаемом формате. Это не означает, что набор отсутствует.</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values/safegram_permission_matrix.xml b/TMessagesProj/src/main/res/values/safegram_permission_matrix.xml
+index 021c2f1..1340b6d 100644
+--- a/TMessagesProj/src/main/res/values/safegram_permission_matrix.xml
++++ b/TMessagesProj/src/main/res/values/safegram_permission_matrix.xml
+@@ -2,7 +2,7 @@
+ <resources>
+     <string name="SafeGramMatrixTitle">Permission matrix</string>
+     <string name="SafeGramMatrixInstalledSource">Installed declarative packs</string>
+-    <string name="SafeGramMatrixInstalledIntro">Shows the current permissions for built-in screen hints, draft tools, and appearance controls. The current developer mode is reflected in these states. Executable plugins are not included.</string>
++    <string name="SafeGramMatrixInstalledIntro">Shows which built-in hints, draft tools and appearance controls are requested and allowed. Executable plugins are not included.</string>
+     <string name="SafeGramMatrixRecipeSource">Selected local recipe</string>
+     <string name="SafeGramMatrixRecipeInvalid">Cannot read the requests in this recipe. The installed permissions have not changed.</string>
+     <string name="SafeGramMatrixRecipeAppearance">This is an appearance preset, not a permission pack. There are no capability requests to compare.</string>
+diff --git a/TMessagesProj/src/main/res/values/safegram_permission_storage_status.xml b/TMessagesProj/src/main/res/values/safegram_permission_storage_status.xml
+new file mode 100644
+index 0000000..fcd3d1d
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_permission_storage_status.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramMatrixUnknownIds">The snapshot contains unrecognized settings. Current grants could not be determined.</string>
++    <string name="SafeGramMatrixCorruptStorage">Permission settings could not be read in the expected format. This does not mean the pack is absent.</string>
++</resources>

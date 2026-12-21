@@ -1,0 +1,276 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/permissions/SafeGramAndroidPermissionsActivity.kt b/TMessagesProj/src/main/java/io/safegram/permissions/SafeGramAndroidPermissionsActivity.kt
+index 09ec4dd..2ccdb61 100644
+--- a/TMessagesProj/src/main/java/io/safegram/permissions/SafeGramAndroidPermissionsActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/permissions/SafeGramAndroidPermissionsActivity.kt
+@@ -27,6 +27,7 @@ import io.safegram.privacy.AndroidPermissionStatus.Kind
+ import io.safegram.privacy.AndroidPermissionStatus.Report
+ import io.safegram.privacy.AndroidPermissionStatus.Status
+ import io.safegram.privacy.SafeGramAndroidPermissions
++import io.safegram.plugins.review.SafeGramReviewChrome
+ import org.telegram.messenger.AndroidUtilities
+ import org.telegram.messenger.R
+ import org.telegram.ui.ActionBar.ActionBar
+@@ -35,6 +36,7 @@ import org.telegram.ui.ActionBar.Theme
+ 
+ /** Read-only snapshot of Android's own-app permissions. Does not issue permission requests. */
+ class SafeGramAndroidPermissionsActivity : BaseFragment() {
++    private val chrome by lazy { SafeGramReviewChrome(::getThemedColor) }
+     private var list: LinearLayout? = null
+     private var feedback: TextView? = null
+     private var summary: TextView? = null
+@@ -52,10 +54,12 @@ class SafeGramAndroidPermissionsActivity : BaseFragment() {
+             setPadding(dp(14), dp(12), dp(14), dp(24))
+             isFocusableInTouchMode = true
+         }
+-        val intro = card(context)
++        val intro = card(context).also { chrome.panel(it, true) }
+         intro.addView(heading(context, text(R.string.SafeGramAndroidPermissionsScope)))
+         intro.addView(label(context, text(R.string.SafeGramAndroidPermissionsScopeBody)))
+-        intro.addView(button(context, R.string.SafeGramAndroidPermissionsSettings) { openOwnSettings() })
++        intro.addView(button(context, R.string.SafeGramAndroidPermissionsSettings) { openOwnSettings() }.also {
++            chrome.action(it, true)
++        })
+         intro.addView(button(context, R.string.SafeGramAndroidPermissionsRefresh) { refresh() })
+         feedback = label(context, "").apply {
+             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+@@ -63,14 +67,14 @@ class SafeGramAndroidPermissionsActivity : BaseFragment() {
+         }.also { intro.addView(it) }
+         body.addView(intro)
+ 
+-        val separate = card(context)
++        val separate = card(context).also { chrome.panel(it) }
+         separate.addView(heading(context, text(R.string.SafeGramAndroidPermissionsLayers)))
+         separate.addView(label(context, text(R.string.SafeGramAndroidPermissionsLayerAndroid)))
+         separate.addView(label(context, text(R.string.SafeGramAndroidPermissionsLayerApp)))
+         separate.addView(label(context, text(R.string.SafeGramAndroidPermissionsLayerPlugin)))
+         body.addView(separate)
+ 
+-        val overview = card(context)
++        val overview = card(context).also { chrome.panel(it) }
+         overview.addView(heading(context, text(R.string.SafeGramAndroidPermissionsStatuses)))
+         summary = label(context, text(R.string.SafeGramAndroidPermissionsLoading)).apply {
+             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+@@ -106,12 +110,14 @@ class SafeGramAndroidPermissionsActivity : BaseFragment() {
+         } catch (_: RuntimeException) {
+             null
+         }
++        val focus = chrome.remember(rows)
+         rows.removeAllViews()
+         if (report == null || report.rows.isEmpty()) {
+             summary?.text = text(R.string.SafeGramAndroidPermissionsUnreadable)
+             return
+         }
+         renderReport(rows, report)
++        chrome.restore(rows, focus)
+     }
+ 
+     private fun renderReport(rows: LinearLayout, report: Report) {
+@@ -123,15 +129,20 @@ class SafeGramAndroidPermissionsActivity : BaseFragment() {
+         )
+         val context = rows.context
+         for (item in report.rows) {
+-            val section = card(context)
+-            section.addView(heading(context, text(titleFor(item.kind))))
++            val section = card(context).also { chrome.panel(it) }
++            val key = item.kind.name
++            section.addView(heading(context, text(titleFor(item.kind))).also { chrome.anchor(it, "title:$key") })
+             val verdict = format(R.string.SafeGramAndroidPermissionsStatus, text(statusFor(item.status)))
+-            section.addView(label(context, verdict).apply {
+-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
++            section.addView(label(context, verdict).also {
++                chrome.badge(it, item.status == Status.GRANTED && !item.mayBeLimited)
++                chrome.anchor(it, "status:$key")
+             })
+             section.addView(label(context, text(detailFor(item.kind))))
+             if (item.mayBeLimited) {
+-                section.addView(label(context, text(R.string.SafeGramAndroidPermissionsMayBeLimited)))
++                section.addView(label(context, text(R.string.SafeGramAndroidPermissionsMayBeLimited)).also {
++                    chrome.badge(it)
++                    chrome.anchor(it, "limited:$key")
++                })
+             }
+             rows.addView(section)
+         }
+@@ -220,6 +231,7 @@ class SafeGramAndroidPermissionsActivity : BaseFragment() {
+         setTextSize(16f)
+         setTextColor(getThemedColor(Theme.key_windowBackgroundWhiteBlackText))
+         setPadding(0, dp(5), 0, dp(5))
++        chrome.wrap(this)
+     }
+ 
+     private fun heading(context: Context, value: CharSequence) = label(context, value).apply {
+@@ -239,5 +251,6 @@ class SafeGramAndroidPermissionsActivity : BaseFragment() {
+             surface(12, Theme.key_windowBackgroundGray), null)
+         layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) }
+         setOnClickListener { action() }
++        chrome.action(this)
+     }
+ }
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/matrix/SafeGramPermissionMatrixActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/matrix/SafeGramPermissionMatrixActivity.kt
+index a9abbf6..f937ceb 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/matrix/SafeGramPermissionMatrixActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/matrix/SafeGramPermissionMatrixActivity.kt
+@@ -2,6 +2,7 @@
+ package io.safegram.plugins.matrix
+ 
+ import android.content.Context
++import android.graphics.Typeface
+ import android.os.Bundle
+ import android.util.TypedValue
+ import android.view.Gravity
+@@ -27,6 +28,7 @@ import io.safegram.plugins.SafePermissionReadiness.State
+ import io.safegram.plugins.SafePermissionReadiness.Status
+ import io.safegram.plugins.SafeRecipeCodec
+ import io.safegram.plugins.SafeRecipeCodec.Format
++import io.safegram.plugins.review.SafeGramReviewChrome
+ import java.util.ArrayList
+ import org.telegram.messenger.AndroidUtilities.dp
+ import org.telegram.messenger.R
+@@ -47,6 +49,7 @@ class SafeGramPermissionMatrixActivity : BasePreferencesActivity() {
+     private var group: Pack? = null
+     private var filter: Status? = null
+     private val rows = HashMap<Int, SelectedRow>()
++    private val chrome by lazy { SafeGramReviewChrome(::getThemedColor) }
+ 
+     override fun getTitle() = text(R.string.SafeGramMatrixTitle)
+ 
+@@ -101,10 +104,7 @@ class SafeGramPermissionMatrixActivity : BasePreferencesActivity() {
+         }
+         items.add(row(FILTER, text(R.string.SafeGramMatrixFilter), statusName(filter)))
+         items.add(UItem.asHeader(text(R.string.SafeGramMatrixSummary)))
+-        items.add(UItem.asShadow(total(reports.values)))
+-        if (reports.values.any { it.quality != Quality.COMPLETE }) {
+-            items.add(UItem.asShadow(text(R.string.SafeGramMatrixIncomplete)))
+-        }
++        items.add(summaryCard(activity, summaryLines(reports.values)))
+         val visibleCount = reports.values.sumOf { report -> report.rows.count { filter == null || filter == it.status } }
+         if (visibleCount == 0) {
+             items.add(UItem.asHeader(text(R.string.SafeGramMatrixEmptyTitle)))
+@@ -160,6 +160,39 @@ class SafeGramPermissionMatrixActivity : BasePreferencesActivity() {
+             .setMessage(description).setPositiveButton(text(R.string.SafeGramMatrixClose), null).create())
+     }
+ 
++    private fun summaryLines(reports: Collection<Report>): List<String> {
++        if (reports.all { it.quality == Quality.COMPLETE }) return listOf(total(reports))
++        return listOf(text(R.string.SafeGramMatrixIncomplete)) + knownGroupHint(reports)
++    }
++
++    private fun knownGroupHint(reports: Collection<Report>): List<String> =
++        if (recipeState == RecipeState.NONE && group == null && reports.any { it.quality == Quality.COMPLETE })
++            listOf(text(R.string.SafeGramPermissionStyleChooseKnown)) else emptyList()
++
++    private fun summaryCard(context: Context, lines: List<String>): UItem {
++        // The adapter owns the outer background. Keep the themed panel on an inner view.
++        val outer = LinearLayout(context).apply {
++            orientation = LinearLayout.VERTICAL
++            setPaddingRelative(dp(12f), dp(6f), dp(12f), dp(8f))
++        }
++        val panel = LinearLayout(context).apply {
++            orientation = LinearLayout.VERTICAL
++            setPaddingRelative(dp(12f), dp(8f), dp(12f), dp(8f))
++            chrome.panel(this, true)
++        }
++        fun paragraph(value: String) = TextView(context).apply {
++            text = value
++            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
++            setTextColor(getThemedColor(Theme.key_windowBackgroundWhiteBlackText))
++            setPaddingRelative(0, dp(4f), 0, dp(4f))
++            chrome.wrap(this)
++        }
++        lines.forEach { panel.addView(paragraph(it)) }
++        panel.addView(paragraph(text(R.string.SafeGramPermissionStyleMatrixHelp)))
++        outer.addView(panel, LinearLayout.LayoutParams(-1, -2))
++        return UItem.asCustomShadow(outer, -2)
++    }
++
+     private fun total(reports: Collection<Report>): String =
+         format(R.string.SafeGramMatrixCounts, reports.sumOf { it.activeCount }, reports.sumOf { it.disabledCount },
+             reports.sumOf { it.unconfiguredCount }, reports.sumOf { it.unavailableCount })
+@@ -221,8 +254,10 @@ class SafeGramPermissionMatrixActivity : BasePreferencesActivity() {
+ 
+     private class MatrixRow(context: Context, private val provider: Theme.ResourcesProvider?) :
+         LinearLayout(context), Theme.Colorable {
+-        private val title = label(context, 16f)
++        private val chrome = SafeGramReviewChrome { Theme.getColor(it, provider) }
++        private val title = label(context, 16f).apply { typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) }
+         private val status = label(context, 14f)
++        private var enabledAccent = false
+         init {
+             orientation = VERTICAL
+             gravity = Gravity.CENTER_VERTICAL
+@@ -230,21 +265,27 @@ class SafeGramPermissionMatrixActivity : BasePreferencesActivity() {
+             minimumHeight = dp(52f)
+             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+             addView(title, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+-            addView(status, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
++            addView(status, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
++                topMargin = dp(4f)
++                gravity = Gravity.START
++            })
+             updateColors()
+         }
+ 
+-        fun bind(name: CharSequence, value: CharSequence) {
++        fun bind(name: CharSequence, value: CharSequence, permission: Boolean) {
+             title.text = name
+             status.text = value
+-            // One accessible label for both lines; row selection comes from UniversalRecyclerView.
+-            contentDescription = "$name. $value"
++            enabledAccent = permission && value == text(R.string.SafeGramMatrixEnabled)
++            // Native button role and one spoken label; opening a row does not toggle its state.
++            contentDescription = format(if (permission) R.string.SafeGramPermissionStyleMatrixDetail
++                else R.string.SafeGramPermissionStyleMatrixFilter, name, value)
+         }
+ 
+         private fun label(context: Context, size: Float) = TextView(context).apply {
+             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+             gravity = Gravity.START
+             setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
++            chrome.wrap(this)
+         }
+ 
+         override fun getAccessibilityClassName(): CharSequence = Button::class.java.name
+@@ -252,7 +293,7 @@ class SafeGramPermissionMatrixActivity : BasePreferencesActivity() {
+         override fun updateColors() {
+             val ink = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, provider)
+             title.setTextColor(ink)
+-            status.setTextColor(ink)
++            chrome.badge(status, enabledAccent)
+         }
+     }
+ 
+@@ -263,7 +304,7 @@ class SafeGramPermissionMatrixActivity : BasePreferencesActivity() {
+         override fun bindView(view: View, item: UItem, divider: Boolean, adapter: UniversalAdapter,
+             listView: UniversalRecyclerView?) {
+             val row = view as MatrixRow
+-            row.bind(item.text, item.textValue)
++            row.bind(item.text, item.textValue, item.id >= FIRST)
+             row.updateColors()
+         }
+     }
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_permission_style.xml b/TMessagesProj/src/main/res/values-ru/safegram_permission_style.xml
+new file mode 100644
+index 0000000..3bc1613
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_permission_style.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramPermissionStyleMatrixHelp">Открой строку, чтобы узнать, что означает её статус. Это не меняет разрешения.</string>
++    <string name="SafeGramPermissionStyleMatrixDetail">%1$s. Статус: %2$s. Открыть сведения.</string>
++    <string name="SafeGramPermissionStyleMatrixFilter">%1$s. Выбрано: %2$s. Выбрать фильтр.</string>
++    <string name="SafeGramPermissionStyleChooseKnown">Выбери группу, чтобы увидеть её сводку отдельно.</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values/safegram_permission_style.xml b/TMessagesProj/src/main/res/values/safegram_permission_style.xml
+new file mode 100644
+index 0000000..e44e8bd
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_permission_style.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramPermissionStyleMatrixHelp">Open a row to see what it means. This does not change permissions.</string>
++    <string name="SafeGramPermissionStyleMatrixDetail">%1$s. Status: %2$s. Open details.</string>
++    <string name="SafeGramPermissionStyleMatrixFilter">%1$s. Current selection: %2$s. Choose a filter.</string>
++    <string name="SafeGramPermissionStyleChooseKnown">Choose a group to see its summary separately.</string>
++</resources>

@@ -1,0 +1,57 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+@@ -2925,7 +2925,8 @@
+             final GlassSourceCrossfade menuSource = new GlassSourceCrossfade(
+                 glassBackgroundSourceRenderNode != null ? glassBackgroundSourceRenderNode : glassBackgroundSourceFrostedRenderNode,
+                 glassBackgroundSourceFrostedRenderNode);
+-            final BlurredBackgroundDrawableViewFactory menuFactory = new BlurredBackgroundDrawableViewFactory(menuSource);
++            final BlurredBackgroundDrawableViewFactory menuFactory = new BlurredBackgroundDrawableViewFactory(
++                menuSource, menuSource, navbarContentSourceWallpaper);
+             menuFactory.setLiquidGlassEffectAllowed(true);
+             menuFactory.setGlassEngine(getGlassEngine());
+             menuFactory.setSourceRootView(viewPositionWatcher, parentView);
+@@ -2957,14 +2958,17 @@
+             glassBackgroundSourceFrostedRenderNode.setScrollableNoiseSuppressor(scrollableViewNoiseSuppressor, DownscaleScrollableNoiseSuppressor.DRAW_FROSTED_GLASS);
+             glassBackgroundSourceFrostedRenderNode.setUnderSource(navbarContentSourceWallpaper);
+ 
+-            glassBackgroundDrawableFactoryFrosted = new BlurredBackgroundDrawableViewFactory(glassBackgroundSourceFrostedRenderNode);
++            // Drawables survive "Less transparency" toggles. Their static source must not hold a chat capture.
++            glassBackgroundDrawableFactoryFrosted = new BlurredBackgroundDrawableViewFactory(
++                glassBackgroundSourceFrostedRenderNode, glassBackgroundSourceFrostedRenderNode, navbarContentSourceWallpaper);
+             glassBackgroundDrawableFactoryFrosted.setLiquidGlassEffectAllowed(true);
+ 
+             if (LiteMode.isEnabled(LiteMode.FLAG_LIQUID_GLASS)) {
+                 glassBackgroundSourceRenderNode = new GlassSourceRenderNode(navbarContentSourceWallpaper);
+                 glassBackgroundSourceRenderNode.setScrollableNoiseSuppressor(scrollableViewNoiseSuppressor, DownscaleScrollableNoiseSuppressor.DRAW_GLASS);
+                 glassBackgroundSourceRenderNode.setUnderSource(navbarContentSourceWallpaper);
+-                glassBackgroundDrawableFactory = new BlurredBackgroundDrawableViewFactory(glassBackgroundSourceRenderNode);
++                glassBackgroundDrawableFactory = new BlurredBackgroundDrawableViewFactory(
++                    glassBackgroundSourceRenderNode, glassBackgroundSourceFrostedRenderNode, navbarContentSourceWallpaper);
+                 glassBackgroundDrawableFactory.setLiquidGlassEffectAllowed(true);
+             } else {
+                 glassBackgroundSourceRenderNode = null;
+@@ -50474,8 +50478,12 @@
+         return false;
+     }
+ 
+-    public GlassSourceRenderNode getGlassSource() {
+-        return LiteMode.isEnabled(LiteMode.FLAG_LIQUID_GLASS) ? glassBackgroundSourceRenderNode : glassBackgroundSourceFrostedRenderNode;
++    public @Nullable GlassSourceRenderNode getGlassSource() {
++        if (!SharedConfig.chatBlurEnabled()) {
++            return null;
++        }
++        return glassBackgroundSourceRenderNode != null && LiteMode.isEnabled(LiteMode.FLAG_LIQUID_GLASS)
++            ? glassBackgroundSourceRenderNode : glassBackgroundSourceFrostedRenderNode;
+     }
+ 
+     public BlurredBackgroundDrawableViewFactory getGlassBackgroundDrawableFactory() {
+@@ -51336,7 +51344,7 @@
+     }
+ 
+     private void invalidateBlurCaptures(int flags) {
+-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || scrollableViewNoiseSuppressor == null) {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || scrollableViewNoiseSuppressor == null || !SharedConfig.chatBlurEnabled()) {
+             return;
+         }
+ 
