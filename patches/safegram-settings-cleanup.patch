@@ -404,6 +404,9 @@ diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/Ot
 -            HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING
 -        )
 -        return false
+-    }
+-}
+\ No newline at end of file
 +import android.content.DialogInterface
 +import android.os.CountDownTimer
 +import android.view.View
@@ -539,8 +542,8 @@ diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/Ot
 +                }.start()
 +            }
 +        }.also { showDialog(it) }
-     }
- }
++    }
++}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
 --- a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
