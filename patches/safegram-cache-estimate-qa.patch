@@ -1,0 +1,320 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/CacheControlActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/CacheControlActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/CacheControlActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/CacheControlActivity.java
+@@ -1730,8 +1730,10 @@
+             colors.add(Theme.key_actionBarActionModeDefaultSelector);
+         }
+ 
+-        AnimatedTextView title;
++        TextView title;
+         TextView[] subtitle = new TextView[3];
++        private CacheEstimatePresentation.Header header;
++        private int announcedSubtitle;
+ 
+         RectF progressRect = new RectF();
+         LoadingDrawable loadingDrawable = new LoadingDrawable();
+@@ -1749,22 +1751,24 @@
+         public CacheChartHeader(Context context) {
+             super(context);
+ 
+-            title = new AnimatedTextView(context);
+-            title.setAnimationProperties(.35f, 0, 350, CubicBezierInterpolator.EASE_OUT_QUINT);
++            title = new TextView(context);
+             title.setTypeface(AndroidUtilities.bold());
+-            title.setTextSize(AndroidUtilities.dp(20));
++            title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+             title.setText(LocaleController.getString(R.string.StorageUsage));
++            title.setPadding(dp(20), 0, dp(20), 0);
+             title.setGravity(Gravity.CENTER);
++            title.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+             ThemeBind.textColor(title, Theme.key_windowBackgroundWhiteBlackText);
+-            addView(title, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, 26, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
++            addView(title, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+ 
+             for (int i = 0; i < 3; ++i) {
+                 subtitle[i] = new TextView(context);
+-                subtitle[i].setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
++                subtitle[i].setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                 subtitle[i].setGravity(Gravity.CENTER);
++                subtitle[i].setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                 subtitle[i].setPadding(AndroidUtilities.dp(24), 0, AndroidUtilities.dp(24), 0);
+                 if (i == 0) {
+-                    subtitle[i].setText(LocaleController.getString(R.string.StorageUsageCalculating));
++                    subtitle[i].setText(io.safegram.SafeGramStrings.text(R.string.SafeGramCacheEstimating));
+                 } else if (i == 1) {
+                     subtitle[i].setAlpha(0);
+                     subtitle[i].setText(LocaleController.getString(R.string.StorageUsageTelegram));
+@@ -1775,8 +1779,12 @@
+                     subtitle[i].setVisibility(View.INVISIBLE);
+                 }
+                 ThemeBind.textColor(subtitle[i], Theme.key_windowBackgroundWhiteGrayText4);
+-                addView(subtitle[i], LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER, 0, i == 2 ? 12 : -6, 0, 0));
+-            }
++                addView(subtitle[i], LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
++            }
++            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
++            setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
++            androidx.core.view.ViewCompat.setAccessibilityHeading(this, true);
++            updateEstimateAnnouncement(0);
+ 
+             int color = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText4);
+             loadingDrawable.setColors(
+@@ -1803,10 +1811,19 @@
+             } else {
+                 switchSubtitle(2);
+             }
++            updateEstimateAnnouncement(hasCache ? 1 : 2);
+             firstSet = false;
+             this.percent = percent;
+             this.usedPercent = usedPercent;
+             invalidate();
++        }
++
++        private void updateEstimateAnnouncement(int index) {
++            final CharSequence announcement = TextUtils.concat(title.getText(), ". ", subtitle[index].getText());
++            if (announcedSubtitle != index || !TextUtils.equals(getContentDescription(), announcement)) {
++                setContentDescription(announcement);
++                announcedSubtitle = index;
++            }
+         }
+ 
+         private void switchSubtitle(int type) {
+@@ -1848,21 +1865,28 @@
+             int fullWidth = MeasureSpec.getSize(widthMeasureSpec);
+             int width = (int) Math.min(AndroidUtilities.dp(174), fullWidth * .8);
+ 
+-            super.measureChildren(MeasureSpec.makeMeasureSpec(fullWidth, MeasureSpec.EXACTLY), heightMeasureSpec);
+-            int height = AndroidUtilities.dp(90 - 18);
++            final int full = MeasureSpec.makeMeasureSpec(fullWidth, MeasureSpec.EXACTLY);
++            final int natural = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
++            title.measure(full, natural);
+             int maxSubtitleHeight = 0;
+-            for (int i = 0; i < subtitle.length; ++i) {
+-                maxSubtitleHeight = Math.max(maxSubtitleHeight, subtitle[i].getMeasuredHeight() - (i == 2 ? AndroidUtilities.dp(16) : 0));
+-            }
+-            height += maxSubtitleHeight;
+-            setMeasuredDimension(fullWidth, height);
+-
+-            progressRect.set(
+-                    (fullWidth - width) / 2f,
+-                    height - AndroidUtilities.dp(30),
+-                    (fullWidth + width) / 2f,
+-                    height - AndroidUtilities.dp(30 - 4)
+-            );
++            for (TextView text : subtitle) {
++                text.measure(full, natural);
++                maxSubtitleHeight = Math.max(maxSubtitleHeight, text.getMeasuredHeight());
++            }
++            header = CacheEstimatePresentation.header(title.getMeasuredHeight(), maxSubtitleHeight,
++                    dp(5), dp(14), dp(4), dp(16));
++            setMeasuredDimension(fullWidth, header.height);
++            progressRect.set((fullWidth - width) / 2f, header.progressTop,
++                    (fullWidth + width) / 2f, header.progressBottom);
++        }
++
++        @Override
++        protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
++            final int width = right - left;
++            title.layout(0, 0, width, title.getMeasuredHeight());
++            for (TextView text : subtitle) {
++                text.layout(0, header.subtitleTop, width, header.subtitleTop + text.getMeasuredHeight());
++            }
+         }
+ 
+         @Override
+@@ -2037,24 +2061,77 @@
+     }
+ 
+     private class ClearCacheButtonInternal extends ClearCacheButton {
++        private long displayedSize;
+ 
+         public ClearCacheButtonInternal(Context context) {
+             super(context);
+-            ((MarginLayoutParams) button.getLayoutParams()).topMargin = AndroidUtilities.dp(5);
++            final MarginLayoutParams margins = (MarginLayoutParams) button.getLayoutParams();
++            margins.topMargin = dp(5);
++            margins.height = LayoutHelper.WRAP_CONTENT;
++            button.setLayoutParams(margins);
++            button.setMinimumHeight(dp(48));
++            if (rtlTextView == null) {
++                rtlTextView = new TextView(context);
++                ThemeBind.textColor(rtlTextView, Theme.key_featuredStickers_buttonText);
++                button.addView(rtlTextView);
++            }
++            rtlTextView.setLayoutParams(LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
++            rtlTextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
++            rtlTextView.setPadding(dp(16), dp(10), dp(16), dp(10));
++            rtlTextView.setGravity(Gravity.CENTER);
++            rtlTextView.setTypeface(AndroidUtilities.bold());
++            rtlTextView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+             button.setOnClickListener(e -> {
+-                AlertDialog dialog =  new AlertDialog.Builder(getContext())
++                if (!CacheEstimatePresentation.canConfirm(calculating, displayedSize)) {
++                    return;
++                }
++                final AlertDialog.Builder builder = new AlertDialog.Builder(getContext())
+                         .setTitle(LocaleController.getString(R.string.ClearCache) + (TextUtils.isEmpty(valueTextView.getText()) ? "" : " (" + valueTextView.getText() + ")"))
+                         .setMessage(LocaleController.getString(R.string.StorageUsageInfo))
+                         .setPositiveButton(textView.getText(), (di, v) -> doClearCache())
+-                        .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+-                        .create();
++                        .setNegativeButton(LocaleController.getString(R.string.Cancel), null);
++                if (getWidth() <= dp(360) && getResources().getConfiguration().fontScale > 1.15f) {
++                    builder.setButtonsVertical(true);
++                }
++                final AlertDialog dialog = builder.create();
+                 showDialog(dialog);
+                 View clearButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+                 if (clearButton instanceof TextView) {
+                     ThemeBind.textColor((TextView) clearButton, Theme.key_text_RedRegular);
+                     clearButton.setBackground(Theme.getRoundRectSelectorDrawable(AndroidUtilities.dp(6), Theme.multAlpha(Theme.getColor(Theme.key_text_RedRegular), .12f)));
+                 }
++                final View cancelButton = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
++                if (cancelButton != null && !cancelButton.isInTouchMode()) {
++                    cancelButton.setFocusable(true);
++                    cancelButton.requestFocus();
++                }
+             });
++            refreshEstimate();
++        }
++
++        private void refreshEstimate() {
++            if (calculating) {
++                displayedSize = 0;
++                final String label = io.safegram.SafeGramStrings.text(R.string.SafeGramCacheEstimating);
++                rtlTextView.setText(label);
++                button.setContentDescription(label);
++                setDisabled(true);
++                button.setEnabled(false);
++            } else {
++                updateSize();
++            }
++        }
++
++        @Override
++        public void setSize(boolean allSelected, long size) {
++            displayedSize = size;
++            super.setSize(allSelected, size);
++            final CharSequence title = textView.getText();
++            final CharSequence amount = valueTextView.getText();
++            rtlTextView.setText(TextUtils.isEmpty(amount) ? title : TextUtils.concat(title, "  ·  ",
++                    android.text.BidiFormatter.getInstance(LocaleController.isRTL).unicodeWrap(amount)));
++            button.setContentDescription(TextUtils.isEmpty(amount) ? title : TextUtils.concat(title, ". ", amount));
++            button.setEnabled(CacheEstimatePresentation.canConfirm(calculating, size));
+         }
+ 
+         private void doClearCache() {
+@@ -2182,7 +2259,7 @@
+                     final int margin = AndroidUtilities.dp(8);
+                     int x = (getMeasuredWidth() - margin - (int) valueTextView.getCurrentWidth() + (int) textView.getCurrentWidth()) / 2;
+ 
+-                    if (LocaleController.isRTL) {
++                    if (rtlTextView != null) {
+                         super.dispatchDraw(canvas);
+                     } else {
+                         textView.setBounds(0, 0, x, getHeight());
+@@ -2601,6 +2678,9 @@
+                         );
+                     }
+                     break;
++                case VIEW_TYPE_CLEAR_CACHE_BUTTON:
++                    ((ClearCacheButtonInternal) holder.itemView).refreshEstimate();
++                    break;
+                 case VIEW_TYPE_SECTION:
+                     CheckBoxCell cell = (CheckBoxCell) holder.itemView;
+                     final boolean selected;
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/CacheEstimatePresentation.java b/TMessagesProj/src/main/java/org/telegram/ui/CacheEstimatePresentation.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/CacheEstimatePresentation.java
+@@ -0,0 +1,28 @@
++package org.telegram.ui;
++
++/** Read-only presentation of the current cache estimate. */
++final class CacheEstimatePresentation {
++    static final class Header {
++        final int subtitleTop, progressTop, progressBottom, height;
++
++        Header(int subtitleTop, int progressTop, int progressBottom, int height) {
++            this.subtitleTop = subtitleTop;
++            this.progressTop = progressTop;
++            this.progressBottom = progressBottom;
++            this.height = height;
++        }
++    }
++
++    private CacheEstimatePresentation() {}
++
++    static boolean canConfirm(boolean calculating, long displayedBytes) {
++        return !calculating && displayedBytes > 0;
++    }
++
++    static Header header(int title, int maxSubtitle, int titleGap, int progressGap, int barHeight, int bottom) {
++        final int subtitleTop = title + titleGap;
++        final int progressTop = subtitleTop + maxSubtitle + progressGap;
++        final int progressBottom = progressTop + barHeight;
++        return new Header(subtitleTop, progressTop, progressBottom, progressBottom + bottom);
++    }
++}
+diff --git a/Tools/safegram-tests/CacheEstimatePresentationTest.java b/Tools/safegram-tests/CacheEstimatePresentationTest.java
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram-tests/CacheEstimatePresentationTest.java
+@@ -0,0 +1,41 @@
++package org.telegram.ui;
++
++public final class CacheEstimatePresentationTest {
++    private static int assertions;
++
++    public static void main(String[] args) {
++        for (boolean estimating : new boolean[]{true, false}) {
++            for (long size : new long[]{Long.MIN_VALUE, -1, 0, 1, 1024, 999_999_999, Long.MAX_VALUE}) {
++                check(CacheEstimatePresentation.canConfirm(estimating, size) == (!estimating && size > 0));
++            }
++        }
++        for (int width : new int[]{240, 320, 360, 411, 720}) {
++            for (float density : new float[]{1, 1.25f, 1.5f, 2, 2.625f, 3, 4}) {
++                for (float fontScale : new float[]{.85f, 1, 1.3f, 1.5f, 2, 2.5f}) {
++                    for (int captionLength : new int[]{0, 18, 32, 60, 100, 150}) {
++                        // The view consumes the true Android measured caption height. This test supplies
++                        // one to many line fixtures at the same widths and font scales, including 320dp.
++                        final int title = dp(density, width <= 320 && fontScale >= 2 ? 48 * fontScale : 26 * fontScale);
++                        final int lines = captionLength == 0 ? 0 : (int) Math.ceil(captionLength * 7 * fontScale / (width - 48));
++                        final int text = dp(density, lines * 17 * fontScale);
++                        final var header = CacheEstimatePresentation.header(title, text,
++                                dp(density, 5), dp(density, 14), dp(density, 4), dp(density, 16));
++                        check(header.subtitleTop - title == dp(density, 5));
++                        // Existing in/out animation translates captions by 8dp; it must not hit the bar.
++                        check(header.progressTop - (header.subtitleTop + text + dp(density, 8)) >= dp(density, 5));
++                        check(header.progressBottom - header.progressTop == dp(density, 4));
++                        check(header.height - header.progressBottom == dp(density, 16));
++                    }
++                }
++            }
++        }
++        System.out.println(assertions + " cache estimate state and header layout checks passed");
++    }
++
++    private static int dp(float density, float dp) { return (int) Math.ceil(dp * density); }
++
++    private static void check(boolean ok) {
++        if (!ok) throw new AssertionError("Cache estimate regression at " + assertions);
++        assertions++;
++    }
++}
+diff --git a/TMessagesProj/src/main/res/values/safegram_cache_estimate.xml b/TMessagesProj/src/main/res/values/safegram_cache_estimate.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_cache_estimate.xml
+@@ -0,0 +1,3 @@
++<resources>
++    <string name="SafeGramCacheEstimating">Calculating cache size…</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_cache_estimate.xml b/TMessagesProj/src/main/res/values-ru/safegram_cache_estimate.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_cache_estimate.xml
+@@ -0,0 +1,3 @@
++<resources>
++    <string name="SafeGramCacheEstimating">Расчёт размера кэша…</string>
++</resources>

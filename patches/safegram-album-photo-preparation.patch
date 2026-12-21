@@ -1,0 +1,113 @@
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
+@@ -129,9 +129,12 @@
+ import java.util.Locale;
+ import java.util.Objects;
+ import java.util.concurrent.CountDownLatch;
++import java.util.concurrent.Executor;
+ import java.util.concurrent.LinkedBlockingQueue;
++import java.util.concurrent.RejectedExecutionException;
+ import java.util.concurrent.ThreadPoolExecutor;
+ import java.util.concurrent.TimeUnit;
++import java.util.function.Supplier;
+ import java.util.zip.ZipEntry;
+ import java.util.zip.ZipInputStream;
+ 
+@@ -614,9 +617,42 @@
+     }
+ 
+     private static class MediaSendPrepareWorker {
+-        public volatile TLRPC.TL_photo photo;
+-        public volatile String parentObject;
+-        public CountDownLatch sync;
++        private final CountDownLatch ready = new CountDownLatch(1);
++        private TLRPC.TL_photo photo;
++        private String parentObject;
++        private boolean failed;
++
++        void reuse(TLRPC.TL_photo photo, String parentObject) {
++            this.photo = photo;
++            this.parentObject = parentObject;
++            ready.countDown();
++        }
++
++        void enqueue(Executor executor, Supplier<TLRPC.TL_photo> prepare) {
++            try {
++                executor.execute(() -> {
++                    boolean completed = false;
++                    try {
++                        photo = prepare.get();
++                        completed = true;
++                    } catch (RuntimeException failure) {
++                        FileLog.e("Album photo preparation failed");
++                    } finally {
++                        failed = !completed;
++                        ready.countDown();
++                    }
++                });
++            } catch (RejectedExecutionException rejected) {
++                failed = true;
++                ready.countDown();
++                FileLog.e("Album photo preparation could not be scheduled");
++            }
++        }
++
++        boolean awaitReady() throws InterruptedException {
++            ready.await();
++            return !failed;
++        }
+     }
+ 
+     private LocationProvider locationProvider = new LocationProvider(new LocationProvider.LocationProviderDelegate() {
+@@ -11086,16 +11122,14 @@
+                         final MediaSendPrepareWorker worker = new MediaSendPrepareWorker();
+                         workers.put(info, worker);
+                         if (photo != null) {
+-                            worker.parentObject = parentObject;
+-                            worker.photo = photo;
++                            worker.reuse(photo, parentObject);
+                         } else {
+-                            worker.sync = new CountDownLatch(1);
+-                            mediaSendThreadPool.execute(() -> {
+-                                worker.photo = accountInstance.getSendMessagesHelper().generatePhotoSizes(null, info.path, info.uri, info.highQuality);
++                            worker.enqueue(mediaSendThreadPool, () -> {
++                                TLRPC.TL_photo generated = accountInstance.getSendMessagesHelper().generatePhotoSizes(null, info.path, info.uri, info.highQuality);
+                                 if (isEncrypted && info.canDeleteAfter) {
+                                     new File(info.path).delete();
+                                 }
+-                                worker.sync.countDown();
++                                return generated;
+                             });
+                         }
+                     }
+@@ -11704,17 +11738,21 @@
+                             String parentObject = null;
+                             if (workers != null) {
+                                 MediaSendPrepareWorker worker = workers.get(info);
+-                                photo = worker.photo;
+-                                parentObject = worker.parentObject;
+-                                if (photo == null) {
+-                                    try {
+-                                        worker.sync.await();
+-                                    } catch (Exception e) {
+-                                        FileLog.e(e);
++                                try {
++                                    if (worker == null || !worker.awaitReady()) {
++                                        // An exception is not a request to send the original as a document.
++                                        handleError(ERROR_TYPE_UNSUPPORTED, accountInstance);
++                                        continue;
++                                    }
++                                } catch (InterruptedException interrupted) {
++                                    Thread.currentThread().interrupt();
++                                    if (inputContent != null) {
++                                        inputContent.releasePermission();
+                                     }
+-                                    photo = worker.photo;
+-                                    parentObject = worker.parentObject;
++                                    return;
+                                 }
++                                photo = worker.photo;
++                                parentObject = worker.parentObject;
+                             } else {
+                                 if (info.originalPhotoEntry != null && info.highQuality) {
+                                     info.originalPhotoEntry.rebuildPhoto(true);
