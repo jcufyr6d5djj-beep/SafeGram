@@ -1,0 +1,70 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramDraftOutlineActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramDraftOutlineActivity.kt
+index 3351828..7ef16d1 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramDraftOutlineActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramDraftOutlineActivity.kt
+@@ -314,6 +314,20 @@ class SafeGramDraftOutlineActivity : BaseFragment() {
+         content.addView(button(activity, text(R.string.SafeGramOutlineFind), inDialog = true) {
+             act { jump(current, selection.start, selection.end) }
+         }, width())
++        val workshopStatus = SafeDraftWorkbench.validateInput(snippet)
++        content.addView(button(activity, text(R.string.SafeGramOutlineWorkshop),
++            enabled = workshopStatus == SafeDraftWorkbench.Status.READY, inDialog = true) {
++            if (workshopStatus != SafeDraftWorkbench.Status.READY) return@button
++            act {
++                SafeGramTextWorkshopActivity.forLocalExcerpt(snippet)?.let { presentFragment(it) }
++            }
++        }, width())
++        if (workshopStatus != SafeDraftWorkbench.Status.READY) {
++            val guidance = if (workshopStatus == SafeDraftWorkbench.Status.TOO_LONG)
++                format(R.string.SafeGramOutlineWorkshopLimit, SafeDraftWorkbench.MAX_INPUT)
++            else text(R.string.SafeGramOutlineWorkshopUnavailable)
++            content.addView(dialogLabel(activity, guidance), width())
++        }
+         content.addView(button(activity, text(R.string.SafeGramOutlineClose), inDialog = true) {
+             dialog.dismiss()
+         }, width())
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramTextWorkshopActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramTextWorkshopActivity.kt
+index 5e82034..506a48e 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramTextWorkshopActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramTextWorkshopActivity.kt
+@@ -492,4 +492,12 @@ class SafeGramTextWorkshopActivity : BaseFragment() {
+         model = SafeDraftWorkbench()
+         super.onFragmentDestroy()
+     }
++
++    internal companion object {
++        /** Opens an independent editor in memory; no source back-reference or steps are carried. */
++        fun forLocalExcerpt(excerpt: String): SafeGramTextWorkshopActivity? {
++            if (SafeDraftWorkbench.validateInput(excerpt) != Status.READY) return null
++            return SafeGramTextWorkshopActivity().apply { model.setInput(excerpt) }
++        }
++    }
+ }
+diff --git a/TMessagesProj/src/main/res/values/safegram_draft_outline.xml b/TMessagesProj/src/main/res/values/safegram_draft_outline.xml
+index b9d364c..48de5de 100644
+--- a/TMessagesProj/src/main/res/values/safegram_draft_outline.xml
++++ b/TMessagesProj/src/main/res/values/safegram_draft_outline.xml
+@@ -39,6 +39,9 @@
+     <string name="SafeGramOutlineHeadingLevel">Heading level: %1$d</string>
+     <string name="SafeGramOutlinePartPreview">Part preview</string>
+     <string name="SafeGramOutlineFind">Find in text</string>
++    <string name="SafeGramOutlineWorkshop">Open in Text Workshop</string>
++    <string name="SafeGramOutlineWorkshopLimit">Text Workshop accepts excerpts up to %1$d UTF-16 units. This excerpt will not be shortened.</string>
++    <string name="SafeGramOutlineWorkshopUnavailable">This excerpt cannot be opened in Text Workshop.</string>
+     <string name="SafeGramOutlineClose">Close</string>
+     <string name="SafeGramOutlineCopySnippet">Copy this part</string>
+     <string name="SafeGramOutlineSnippetCopied">Part copied to clipboard</string>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_draft_outline.xml b/TMessagesProj/src/main/res/values-ru/safegram_draft_outline.xml
+index 645b330..d6e60d7 100644
+--- a/TMessagesProj/src/main/res/values-ru/safegram_draft_outline.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_draft_outline.xml
+@@ -39,6 +39,9 @@
+     <string name="SafeGramOutlineHeadingLevel">Уровень заголовка: %1$d</string>
+     <string name="SafeGramOutlinePartPreview">Предпросмотр фрагмента</string>
+     <string name="SafeGramOutlineFind">Найти в тексте</string>
++    <string name="SafeGramOutlineWorkshop">Открыть в мастерской</string>
++    <string name="SafeGramOutlineWorkshopLimit">Мастерская принимает фрагменты до %1$d единиц UTF-16. Этот фрагмент не будет обрезан.</string>
++    <string name="SafeGramOutlineWorkshopUnavailable">Этот фрагмент нельзя открыть в мастерской.</string>
+     <string name="SafeGramOutlineClose">Закрыть</string>
+     <string name="SafeGramOutlineCopySnippet">Копировать фрагмент</string>
+     <string name="SafeGramOutlineSnippetCopied">Фрагмент скопирован в буфер обмена</string>

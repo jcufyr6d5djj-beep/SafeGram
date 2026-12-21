@@ -1,0 +1,97 @@
+--- a/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceProfilesActivity.java
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceProfilesActivity.java
+@@ -12,7 +12,6 @@
+ import android.view.View;
+ import android.widget.Button;
+ import android.widget.EditText;
+-import android.widget.FrameLayout;
+ import android.widget.LinearLayout;
+ import android.widget.ScrollView;
+ import android.widget.TextView;
+@@ -156,7 +155,13 @@
+     }
+ 
+     private void capture(Context context) {
+-        FrameLayout frame = new FrameLayout(context);
++        if (isFinished || getParentActivity() == null) return;
++        final AppearanceProfile.Style reviewed;
++        try { reviewed = AppearanceSettingsBridge.current(); }
++        catch (RuntimeException ex) { afterDialog(R.string.sg_profiles_capture_unavailable); return; }
++
++        LinearLayout frame = new LinearLayout(context);
++        frame.setOrientation(LinearLayout.VERTICAL);
+         frame.setPadding(dp(24), 0, dp(24), dp(8));
+         EditText input = new EditText(context);
+         input.setTextColor(getThemedColor(Theme.key_dialogTextBlack));
+@@ -164,13 +169,20 @@
+         input.setHint(text(R.string.sg_profiles_name_hint));
+         input.setSingleLine();
+         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(AppearanceProfile.MAX_NAME_CODE_POINTS * 2)});
+-        frame.addView(input);
++        frame.addView(input, new LinearLayout.LayoutParams(-1, -2));
++        TextView review = new TextView(context);
++        review.setTextColor(getThemedColor(Theme.key_dialogTextBlack));
++        review.setTextSize(14);
++        review.setText(text(R.string.sg_profiles_capture_scope) + "\n\n" + detail(reviewed, null));
++        review.setPadding(0, dp(12), 0, dp(8));
++        frame.addView(review, new LinearLayout.LayoutParams(-1, -2));
+         AlertDialog dialog = dialog().setTitle(text(R.string.sg_profiles_capture)).setView(frame)
+             .setCheckFocusable(true).setNegativeButton(text(R.string.sg_folders_cancel), (d, w) -> d.dismiss())
+             .setPositiveButton(text(R.string.sg_folders_save), (d, w) -> {
++                if (isFinished || getParentActivity() == null) return;
+                 final AppearanceProfile profile;
+                 try {
+-                    profile = new AppearanceProfile(input.getText().toString(), AppearanceSettingsBridge.current());
++                    profile = new AppearanceProfile(input.getText().toString(), reviewed);
+                 } catch (IllegalArgumentException badName) {
+                     input.setError(text(R.string.sg_profiles_bad_name));
+                     return;
+@@ -363,6 +375,7 @@
+             current == null ? null : radius(current.sectionRadiusDp), radius(chosen.sectionRadiusDp));
+         appendValues(lines, R.string.sg_settings_layout_spacing,
+             current == null ? null : density(current.settingsDensity), density(chosen.settingsDensity));
++        if (current != null && !lines.isEmpty()) lines.add(0, text(R.string.sg_profiles_saved_to_file));
+         return String.join("\n", lines);
+     }
+ 
+@@ -377,12 +390,12 @@
+     }
+ 
+     private String radius(Integer dp) {
+-        return dp == null ? text(R.string.sg_profile_layout_keep)
++        return dp == null ? text(R.string.sg_profiles_not_in_profile)
+             : SafeGramStrings.format(R.string.sg_profile_layout_dp, dp);
+     }
+ 
+     private String density(LayoutDensity spacing) {
+-        if (spacing == null) return text(R.string.sg_profile_layout_keep);
++        if (spacing == null) return text(R.string.sg_profiles_not_in_profile);
+         return text(spacing == LayoutDensity.COMPACT ? R.string.sg_settings_layout_compact
+             : R.string.sg_settings_layout_comfortable);
+     }
+--- a/TMessagesProj/src/main/res/values/safegram_appearance_profiles.xml
++++ b/TMessagesProj/src/main/res/values/safegram_appearance_profiles.xml
+@@ -3,6 +3,10 @@
+     <string name="sg_profiles_explanation">Save combinations for folder tabs, the header, and the bottom bar. Profiles are stored on this device.</string>
+     <string name="sg_profiles_storage_problem">Could not read or save profiles. No existing data was deleted.</string>
+     <string name="sg_profiles_capture">Save current appearance</string>
++    <string name="sg_profiles_capture_scope">Only the previewed settings below are included. Values are captured when you open this review. Saving the profile won’t change your appearance.</string>
++    <string name="sg_profiles_capture_unavailable">Could not read the current appearance. No profile was saved.</string>
++    <string name="sg_profiles_saved_to_file">Saved profile on this device → Profile from the file. A setting not in the profile won’t be changed when you apply it.</string>
++    <string name="sg_profiles_not_in_profile">not included in the profile</string>
+     <string name="sg_profiles_import">Import profiles</string>
+     <string name="sg_profiles_export">Export profiles</string>
+     <string name="sg_profiles_empty">No saved profiles yet.</string>
+--- a/TMessagesProj/src/main/res/values-ru/safegram_appearance_profiles.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_appearance_profiles.xml
+@@ -3,6 +3,10 @@
+     <string name="sg_profiles_explanation">Сохраняйте сочетания оформления для вкладок папок, шапки и нижней панели. Профили хранятся на этом устройстве.</string>
+     <string name="sg_profiles_storage_problem">Не удалось прочитать или сохранить профили. Сохранённые данные не удалялись.</string>
+     <string name="sg_profiles_capture">Сохранить текущее оформление</string>
++    <string name="sg_profiles_capture_scope">В профиль войдут только показанные ниже параметры. Это значения на момент открытия окна. Текущее оформление не изменится при сохранении.</string>
++    <string name="sg_profiles_capture_unavailable">Не удалось прочитать текущее оформление. Профиль не сохранён.</string>
++    <string name="sg_profiles_saved_to_file">Сохранённый профиль на этом устройстве → Профиль из файла. Если параметра нет в профиле, при применении он не изменится.</string>
++    <string name="sg_profiles_not_in_profile">не входит в профиль</string>
+     <string name="sg_profiles_import">Импортировать профили</string>
+     <string name="sg_profiles_export">Экспортировать профили</string>
+     <string name="sg_profiles_empty">Пока нет сохранённых профилей.</string>

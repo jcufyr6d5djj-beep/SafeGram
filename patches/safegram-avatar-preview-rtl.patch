@@ -1,0 +1,141 @@
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/components/AvatarCornersPreviewCell.java
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/components/AvatarCornersPreviewCell.java
+@@ -78,6 +78,7 @@
+     private LoadingDrawable loadingDrawable;
+     private Paint mockPaint;
+     private Paint brightMockPaint;
++    private final Path mockOnlineCutout = new Path();
+ 
+     private static final long EXTERAGRAM_ID = 1571726392;
+     private static final String EXTERAGRAM_USERNAME = "exteraGram";
+@@ -185,79 +186,64 @@
+ 
+     @SuppressWarnings("deprecation")
+     private void drawMock(Canvas canvas) {
+-        float cellY = dp(1);
+-        float avatarStart = dp(15);
+-        float messageStart = dp(83);
+-        int avatarSize = dp(56);
+-        float previewWidth = preview.getWidth();
+-
+-        RectF rect = AndroidUtilities.rectTmp;
+-
+-        float avatarTop = cellY + dp(12);
+-        float avatarRight = avatarStart + avatarSize;
+-        float avatarBottom = avatarTop + avatarSize;
++        final float cellY = dp(1);
++        final float avatarStart = dp(15);
++        final float avatarSize = dp(56);
++        final float avatarRight = avatarStart + avatarSize;
++        final float previewWidth = preview.getWidth();
++        if (previewWidth < avatarRight + dp(8)) return;
++
++        // Everything in this mock row is a geometric shape. Flipping the row mirrors its
++        // avatar, timestamp and online indicator just like DialogCell, without mirroring text.
++        final int row = canvas.save();
++        if (LocaleController.isRTL) {
++            canvas.translate(previewWidth, 0);
++            canvas.scale(-1f, 1f);
++        }
+ 
++        final RectF rect = AndroidUtilities.rectTmp;
++        final float avatarTop = cellY + dp(12);
++        final float avatarBottom = avatarTop + avatarSize;
+         rect.set(avatarStart, avatarTop, avatarRight, avatarBottom);
+ 
+-        float t = 1.0f - (ExteraConfig.getAvatarCorners() / 28.0f);
+-        t = Math.max(0, Math.min(1.0f, t));
+-
+-        float outerR = AndroidUtilities.dpf2(7.0f + 2.0f * t);
+-        float innerR = AndroidUtilities.dpf2(5.0f + t);
+-
+-        float ox = ExteraConfig.getOnlineDotOffset(AndroidUtilities.dpf2(8.0f), outerR);
+-        float oy = ExteraConfig.getOnlineDotOffset(AndroidUtilities.dpf2(7.5f), outerR);
+-
+-        float dotX = avatarRight - ox;
+-        float dotY = avatarBottom - oy;
+-
+-        canvas.save();
+-
+-        @SuppressLint("DrawAllocation")
+-        Path online = new Path();
+-        online.addCircle(dotX, dotY, outerR, Path.Direction.CCW);
+-        canvas.clipPath(online, Region.Op.DIFFERENCE);
+-
+-        canvas.drawRoundRect(rect, ExteraConfig.getAvatarCorners(56), ExteraConfig.getAvatarCorners(56), brightMockPaint);
+-
+-        canvas.restore();
++        final float outerRadius = ExteraConfig.getOnlineDotOuterRadius();
++        final float innerRadius = ExteraConfig.getOnlineDotInnerRadius();
++        final float dotX = avatarRight - ExteraConfig.getOnlineDotOffset(dp(6), outerRadius);
++        final float dotY = avatarBottom - ExteraConfig.getOnlineDotOffset(dp(8), outerRadius);
++
++        final int avatar = canvas.save();
++        mockOnlineCutout.rewind();
++        mockOnlineCutout.addCircle(dotX, dotY, outerRadius, Path.Direction.CCW);
++        canvas.clipPath(mockOnlineCutout, Region.Op.DIFFERENCE);
++        final float corner = ExteraConfig.getAvatarCorners(56);
++        canvas.drawRoundRect(rect, corner, corner, brightMockPaint);
++        canvas.restoreToCount(avatar);
+ 
+         Theme.dialogs_onlineCirclePaint.setColor(Theme.getColor(Theme.key_chats_onlineCircle));
+-        canvas.drawCircle(dotX, dotY, innerR, Theme.dialogs_onlineCirclePaint);
+-
+-        float textRadius = dp(4);
++        canvas.drawCircle(dotX, dotY, innerRadius, Theme.dialogs_onlineCirclePaint);
+ 
+-        rect.set(
+-                messageStart + dp(6),
+-                cellY + dp(16),
+-                messageStart + dp(6) + previewWidth * 0.4f,
+-                cellY + dp(16 + 8.33f)
+-        );
+-        canvas.drawRoundRect(rect, textRadius, textRadius, brightMockPaint);
+-
+-        rect.set(
+-                messageStart + dp(6),
+-                cellY + dp(38),
+-                messageStart + dp(6) + previewWidth * 0.5f,
+-                cellY + dp(38 + 8.33f)
+-        );
+-        canvas.drawRoundRect(rect, textRadius, textRadius, mockPaint);
+-
+-        rect.set(
+-                messageStart + dp(6),
+-                cellY + dp(38 + 18),
+-                messageStart + dp(6) + previewWidth * 0.36f,
+-                cellY + dp(38 + 18 + 8.33f)
+-        );
+-        canvas.drawRoundRect(rect, textRadius, textRadius, mockPaint);
++        final float textStart = dp(83) + dp(6);
++        final float end = previewWidth - dp(16);
++        final float timeStart = end - dp(43);
++        final boolean showTime = timeStart - dp(8) >= textStart + dp(32);
++        final float nameLimit = showTime ? timeStart - dp(8) : end;
++        drawMockBar(canvas, rect, textStart, Math.min(nameLimit, textStart + previewWidth * 0.4f),
++                cellY + dp(16), brightMockPaint);
++        drawMockBar(canvas, rect, textStart, Math.min(end, textStart + previewWidth * 0.5f),
++                cellY + dp(38), mockPaint);
++        drawMockBar(canvas, rect, textStart, Math.min(end, textStart + previewWidth * 0.36f),
++                cellY + dp(56), mockPaint);
++        if (showTime) {
++            drawMockBar(canvas, rect, timeStart, end, cellY + dp(16), mockPaint);
++        }
++        canvas.restoreToCount(row);
++    }
+ 
+-        rect.set(
+-                previewWidth - dp(16) - dp(43),
+-                cellY + dp(16),
+-                previewWidth - dp(16),
+-                cellY + dp(16 + 8.33f)
+-        );
+-        canvas.drawRoundRect(rect, textRadius, textRadius, mockPaint);
++    private static void drawMockBar(Canvas canvas, RectF rect, float start, float end, float top, Paint paint) {
++        if (end <= start) return;
++        rect.set(start, top, end, top + dp(8.33f));
++        final float radius = dp(4);
++        canvas.drawRoundRect(rect, radius, radius, paint);
+     }
+ 
+     private void drawLoading(Canvas canvas) {

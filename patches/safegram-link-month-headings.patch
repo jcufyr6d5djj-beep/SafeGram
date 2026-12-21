@@ -1,0 +1,123 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/SharedMediaLayout.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/SharedMediaLayout.java
+index 9cbd30a..d6e793b 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/SharedMediaLayout.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/SharedMediaLayout.java
+@@ -135,7 +135,6 @@ import org.telegram.ui.Cells.ChatMessageCell;
+ import org.telegram.ui.Cells.CheckBoxCell;
+ import org.telegram.ui.Cells.ContextLinkCell;
+ import org.telegram.ui.Cells.DialogCell;
+-import org.telegram.ui.Cells.GraySectionCell;
+ import org.telegram.ui.Cells.LoadingCell;
+ import org.telegram.ui.Cells.ManageChatTextCell;
+ import org.telegram.ui.Cells.ManageChatUserCell;
+@@ -7957,6 +7956,39 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
+         }
+     };
+ 
++    private static final class LinkMonthHeading extends FrameLayout {
++        private final TextView monthView;
++
++        LinkMonthHeading(Context context, Theme.ResourcesProvider resourcesProvider, boolean pinned) {
++            super(context);
++            setImportantForAccessibility(pinned ? IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS : IMPORTANT_FOR_ACCESSIBILITY_NO);
++            ThemeBind.backgroundColor(this, Theme.key_graySection, resourcesProvider);
++
++            monthView = new TextView(context);
++            monthView.setImportantForAccessibility(pinned ? IMPORTANT_FOR_ACCESSIBILITY_NO : IMPORTANT_FOR_ACCESSIBILITY_YES);
++            ViewCompat.setAccessibilityHeading(monthView, !pinned);
++            monthView.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
++            monthView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
++            monthView.setTypeface(AndroidUtilities.bold());
++            monthView.setPadding(dp(28), dp(6), dp(28), dp(6));
++            monthView.setMinHeight(dp(32));
++            ThemeBind.textColor(monthView, Theme.key_windowBackgroundWhiteBlackText, resourcesProvider);
++            addView(monthView, new FrameLayout.LayoutParams(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
++        }
++
++        void setMonth(CharSequence month) {
++            monthView.setLayoutDirection(LocaleController.isRTL ? LAYOUT_DIRECTION_RTL : LAYOUT_DIRECTION_LTR);
++            monthView.setText(month);
++        }
++    }
++
++    private static String linkSectionMonth(ArrayList<MessageObject> messages) {
++        if (messages == null || messages.isEmpty()) {
++            return null;
++        }
++        return LocaleController.formatSectionDate(messages.get(0).messageOwner.date);
++    }
++
+     private class SharedLinksAdapter extends RecyclerListView.SectionsAdapter {
+ 
+         private Context mContext;
+@@ -7999,20 +8031,18 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
+ 
+         @Override
+         public View getSectionHeaderView(int section, View view) {
+-            if (view == null) {
+-                view = new GraySectionCell(mContext, 28, resourcesProvider);
+-//                ((GraySectionCell) view).setNoBackground(true);
+-            }
+-            if (section == 0) {
+-                view.setAlpha(0.0f);
+-            } else if (section < sharedMediaData[3].sections.size()) {
+-                view.setAlpha(1.0f);
++            LinkMonthHeading heading = view instanceof LinkMonthHeading
++                    ? (LinkMonthHeading) view
++                    : new LinkMonthHeading(mContext, resourcesProvider, true);
++            // Section zero deliberately has no date bar. The loading footer has no month, either.
++            String month = null;
++            if (section > 0 && section < sharedMediaData[3].sections.size()) {
+                 String name = sharedMediaData[3].sections.get(section);
+-                ArrayList<MessageObject> messageObjects = sharedMediaData[3].sectionArrays.get(name);
+-                MessageObject messageObject = messageObjects.get(0);
+-                ((GraySectionCell) view).setText(LocaleController.formatSectionDate(messageObject.messageOwner.date));
++                month = linkSectionMonth(sharedMediaData[3].sectionArrays.get(name));
+             }
+-            return view;
++            heading.setMonth(month);
++            heading.setAlpha(month == null ? 0.0f : 1.0f);
++            return heading;
+         }
+ 
+         @Override
+@@ -8020,8 +8050,7 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
+             View view;
+             switch (viewType) {
+                 case VIEW_TYPE_LINK_DATE:
+-                    view = new GraySectionCell(mContext, 28, resourcesProvider);
+-//                    ((GraySectionCell) view).setNoBackground(true);
++                    view = new LinkMonthHeading(mContext, resourcesProvider, false);
+                     break;
+                 case VIEW_TYPE_LINK:
+                     view = new SharedLinkCell(mContext, SharedLinkCell.VIEW_TYPE_DEFAULT, resourcesProvider);
+@@ -8051,9 +8080,8 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
+                 ArrayList<MessageObject> messageObjects = sharedMediaData[3].sectionArrays.get(name);
+                 switch (holder.getItemViewType()) {
+                     case VIEW_TYPE_LINK_DATE: {
+-                        MessageObject messageObject = messageObjects.get(0);
+-                        if (holder.itemView instanceof GraySectionCell) {
+-                            ((GraySectionCell) holder.itemView).setText(LocaleController.formatSectionDate(messageObject.messageOwner.date));
++                        if (holder.itemView instanceof LinkMonthHeading) {
++                            ((LinkMonthHeading) holder.itemView).setMonth(linkSectionMonth(messageObjects));
+                         }
+                         break;
+                     }
+@@ -13492,8 +13520,15 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
+             updateActionModeItemsColors();
+             invalidate();
+             for (MediaPage page : mediaPages) {
+-                if (page != null && page.drawPageBackground) {
+-                    page.invalidate();
++                if (page != null) {
++                    if (page.drawPageBackground) {
++                        page.invalidate();
++                    }
++                    // The overlay is drawn by the list rather than attached as an item.
++                    if (page.listView != null && page.listView.getPinnedHeader() instanceof LinkMonthHeading) {
++                        ThemeBind.updateTree(page.listView.getPinnedHeader(), false);
++                        page.listView.invalidate();
++                    }
+                 }
+             }
+         } catch (Exception e) {
