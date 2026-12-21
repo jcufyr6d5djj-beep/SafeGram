@@ -1,0 +1,3198 @@
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -69,7 +69,7 @@
+     enum class PreferenceItem {
+         STYLE, INVENTORY, IMPORT, REMOVE_HOOKS, GRANT_HOOKS, REVOKE_HOOKS, SCREENS, DRAFTS, VISUAL,
+         REMOVE_DRAFTS, REMOVE_VISUAL, CHECK_LOCAL, CHECK_PYTHON, CHECK_DEX, REMOVE_RUNTIME,
+-        DEVELOPER, DIAGNOSTICS, WALLPAPER_PICK, WALLPAPER_REMOVE, REVOKE_DRAFTS, REVOKE_VISUAL, CATALOG, EXPLORER, RECIPE_EDITOR, PERMISSION_HISTORY, RECIPE_SHELF, RECIPE_BACKUP, TEXT_WORKSHOP;
++        DEVELOPER, DIAGNOSTICS, WALLPAPER_PICK, WALLPAPER_REMOVE, REVOKE_DRAFTS, REVOKE_VISUAL, CATALOG, EXPLORER, RECIPE_EDITOR, PERMISSION_HISTORY, RECIPE_SHELF, RECIPE_BACKUP, TEXT_WORKSHOP, RECIPE_COMPARE;
+         val id: Int get() = ordinal + 1
+     }
+ 
+@@ -159,8 +159,11 @@
+         items.add(uButton(PreferenceItem.CATALOG, safeString(R.string.SafeGramCatalogTitle), R.drawable.outline_shield_check))
+         items.add(uButton(PreferenceItem.EXPLORER, safeString(R.string.SafeGramExplorerTitle), R.drawable.outline_shield_check))
+         items.add(uButton(PreferenceItem.RECIPE_EDITOR, safeString(R.string.SafeGramRecipeEditorTitle), R.drawable.msg_openin))
+-        items.add(uButton(PreferenceItem.RECIPE_SHELF, safeString(R.string.SafeGramRecipeShelfTitle), R.drawable.msg_fave))
+-        items.add(uButton(PreferenceItem.RECIPE_BACKUP, safeString(R.string.SafeGramRecipeBackupTitle), R.drawable.msg_openin))
++        if (Build.VERSION.SDK_INT >= 26) {
++            items.add(uButton(PreferenceItem.RECIPE_SHELF, safeString(R.string.SafeGramRecipeShelfTitle), R.drawable.msg_fave))
++            items.add(uButton(PreferenceItem.RECIPE_BACKUP, safeString(R.string.SafeGramRecipeBackupTitle), R.drawable.msg_openin))
++            items.add(uButton(PreferenceItem.RECIPE_COMPARE, safeString(R.string.SafeGramRecipeCompareTitle), R.drawable.outline_shield_check))
++        }
+         items.add(uButton(PreferenceItem.TEXT_WORKSHOP, safeString(R.string.SafeGramWorkshopTitle), R.drawable.msg_discussion))
+         items.add(uButton(PreferenceItem.PERMISSION_HISTORY, safeString(R.string.SafeGramPermissionHistoryTitle), R.drawable.outline_shield_check))
+         parentActivity?.let { activity ->
+@@ -322,8 +325,16 @@
+                 presentFragment(io.safegram.plugins.explorer.SafeGramCapabilityExplorerActivity())
+                 return
+             }
++            PreferenceItem.RECIPE_COMPARE.id -> {
++                if (Build.VERSION.SDK_INT >= 26) {
++                    presentFragment(io.safegram.plugins.recipe.SafeGramRecipeCompareActivity())
++                }
++                return
++            }
+             PreferenceItem.RECIPE_BACKUP.id -> {
+-                presentFragment(io.safegram.plugins.recipe.SafeGramRecipeBackupActivity())
++                if (Build.VERSION.SDK_INT >= 26) {
++                    presentFragment(io.safegram.plugins.recipe.SafeGramRecipeBackupActivity())
++                }
+                 return
+             }
+             PreferenceItem.TEXT_WORKSHOP.id -> {
+@@ -331,7 +342,9 @@
+                 return
+             }
+             PreferenceItem.RECIPE_SHELF.id -> {
+-                presentFragment(io.safegram.plugins.recipe.SafeGramRecipeShelfActivity())
++                if (Build.VERSION.SDK_INT >= 26) {
++                    presentFragment(io.safegram.plugins.recipe.SafeGramRecipeShelfActivity())
++                }
+                 return
+             }
+             PreferenceItem.RECIPE_EDITOR.id -> {
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AppearancePreferencesActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AppearancePreferencesActivity.kt
+@@ -103,7 +103,8 @@
+         REDUCED_TRANSPARENCY,
+         SAFEGRAM_FOLDER_STUDIO,
+         ACCESSIBILITY_PREVIEW,
+-        APPEARANCE_PROFILES;
++        APPEARANCE_PROFILES,
++        PALETTE_PLAYGROUND;
+ 
+         val id: Int = ordinal + 1
+     }
+@@ -216,6 +217,8 @@
+             io.safegram.SafeGramStrings.text(R.string.sg_folders_title), linkAlias = "safegramFolderStudio"))
+         items.add(uButton(AppearanceItem.APPEARANCE_PROFILES, safeString(R.string.sg_profiles_title),
+             linkAlias = "safegramAppearanceProfiles"))
++        items.add(uButton(AppearanceItem.PALETTE_PLAYGROUND, safeString(R.string.sg_palette_title),
++            R.drawable.msg_theme, subtext = safeString(R.string.sg_palette_summary), linkAlias = "safegramPalette"))
+         items.add(uButton(AppearanceItem.TAB_TITLE, getString(R.string.TabTitleStyle), value = tabIconsOptions[TabIconsMode.entries.indexOf(tabIcons)], linkAlias = "tabTitleStyle"))
+         items.add(uButton(AppearanceItem.TAB_COUNTER, getString(R.string.TabCounter), value = tabCounterModes[tabCounterMode.ordinal], linkAlias = "tabCounter"))
+         items.add(uCheck(AppearanceItem.HIDE_ALL_CHATS, LocaleController.formatString(R.string.HideAllChats, getString(R.string.FilterAllChats)), hideAllChats, linkAlias = "hideAllChats"))
+@@ -307,6 +310,7 @@
+         if (item.id <= 0 || item.id > AppearanceItem.entries.size) return
+         val clickedItem = AppearanceItem.entries[item.id - 1]
+         when (clickedItem) {
++            AppearanceItem.PALETTE_PLAYGROUND -> presentFragment(io.safegram.appearance.PalettePlaygroundActivity())
+             AppearanceItem.APPEARANCE_PROFILES -> presentFragment(io.safegram.appearance.AppearanceProfilesActivity())
+ 
+             AppearanceItem.ACCESSIBILITY_PREVIEW -> presentFragment(AccessibilityPreviewActivity())
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/PaletteAccentSwatch.kt
+@@ -0,0 +1,12 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.appearance
++
++/** Color-only UI shortcuts. Each changes only the selected preview's accent. */
++internal enum class PaletteAccentSwatch(val color: Int) {
++    BLUE(0xFF1264D0.toInt()),
++    TEAL(0xFF08796F.toInt()),
++    VIOLET(0xFF704BBF.toInt());
++
++    fun withAccent(palette: PalettePlayground.Palette): PalettePlayground.Palette =
++        palette.with(PalettePlayground.Role.ACCENT, color)
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/PalettePlayground.java
+@@ -0,0 +1,230 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.appearance;
++
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.Collections;
++import java.util.List;
++import java.util.Locale;
++import java.util.Objects;
++
++/** Opaque sRGB colors for sample UI only. Neither reads nor applies the active theme. */
++public final class PalettePlayground {
++    public enum Role {
++        BACKGROUND, SURFACE, TEXT, SECONDARY_TEXT, ACCENT, INCOMING_BUBBLE, OUTGOING_BUBBLE, BUBBLE_TEXT, OUTGOING_TEXT
++    }
++
++    public enum Pair {
++        HEADER_TITLE(Role.TEXT, Role.SURFACE, true),
++        HEADER_SECONDARY(Role.SECONDARY_TEXT, Role.SURFACE, true),
++        SETTINGS_TEXT(Role.TEXT, Role.BACKGROUND, true),
++        SETTINGS_SECONDARY(Role.SECONDARY_TEXT, Role.BACKGROUND, true),
++        INCOMING_MESSAGE(Role.BUBBLE_TEXT, Role.INCOMING_BUBBLE, true),
++        OUTGOING_MESSAGE(Role.OUTGOING_TEXT, Role.OUTGOING_BUBBLE, true),
++        ACCENT_TEXT(Role.ACCENT, Role.SURFACE, true),
++        ACCENT_ICON(Role.ACCENT, Role.BACKGROUND, false);
++
++        public final Role foreground;
++        public final Role background;
++        public final boolean text;
++        public final double minimum;
++        public final double enhanced;
++
++        Pair(Role foreground, Role background, boolean text) {
++            this.foreground = foreground;
++            this.background = background;
++            this.text = text;
++            minimum = text ? 4.5 : 3.0;
++            enhanced = text ? 7.0 : 4.5; // Extra margin, not an AAA grade for non-text.
++        }
++    }
++
++    public enum Preset {
++        DAY(new Palette(0xffeef3fb, 0xffffffff, 0xff172b4a, 0xff465b79, 0xff154e9f,
++            0xffffffff, 0xff1455a6, 0xff172b4a, 0xffffffff)),
++        NIGHT(new Palette(0xff0e1628, 0xff162137, 0xfff7faff, 0xffbac7de, 0xff9cc9ff,
++            0xff202f49, 0xff235ba3, 0xfff7faff, 0xffffffff)),
++        HIGH_CONTRAST(new Palette(0xff000000, 0xff0b101b, 0xffffffff, 0xffd9e4f7, 0xffb1d6ff,
++            0xff111f32, 0xff183a67, 0xffffffff, 0xffffffff));
++
++        private final Palette colors;
++        Preset(Palette colors) { this.colors = colors; }
++        public Palette palette() { return colors; }
++    }
++
++    public static final class Palette {
++        private final int[] colors;
++
++        private Palette(int... colors) {
++            if (colors.length != Role.values().length) throw new IllegalArgumentException("role count");
++            for (int color : colors) requireOpaque(color);
++            this.colors = colors.clone();
++        }
++
++        public int get(Role role) { return colors[Objects.requireNonNull(role).ordinal()]; }
++
++        public Palette with(Role role, int color) {
++            requireOpaque(color);
++            int position = Objects.requireNonNull(role).ordinal();
++            if (colors[position] == color) return this;
++            int[] edited = colors.clone();
++            edited[position] = color;
++            return new Palette(edited);
++        }
++
++        @Override public boolean equals(Object other) {
++            return other instanceof Palette && Arrays.equals(colors, ((Palette) other).colors);
++        }
++
++        @Override public int hashCode() { return Arrays.hashCode(colors); }
++    }
++
++    public static final class Finding {
++        public final Pair pair;
++        public final double ratio;
++        public final boolean aa;
++        public final boolean aaa;
++        private Finding(Pair pair, double ratio) {
++            this.pair = pair;
++            this.ratio = ratio;
++            aa = ratio >= pair.minimum;
++            aaa = pair.text && ratio >= pair.enhanced;
++        }
++    }
++
++    public static final class Suggestion {
++        public final Palette palette;
++        public final Pair pair;
++        public final Role changedRole;
++        public final double ratio;
++        public final boolean enhanced;
++        private Suggestion(Palette palette, Pair pair, double ratio) {
++            this.palette = palette;
++            this.pair = pair;
++            this.changedRole = pair.foreground;
++            this.ratio = ratio;
++            enhanced = ratio >= pair.enhanced;
++        }
++    }
++
++    private static final double[] LINEAR = new double[256];
++    static {
++        for (int i = 0; i < LINEAR.length; i++) {
++            double s = i / 255.0;
++            LINEAR[i] = s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
++        }
++    }
++
++    private PalettePlayground() {}
++
++    /** Strict non-alpha RGB input. No interpreted names, shorthand or Android color syntax. */
++    public static int parseHex(String input) {
++        if (input == null) throw new IllegalArgumentException("hex");
++        int start = input.startsWith("#") ? 1 : 0;
++        if (input.length() != start + 6) throw new IllegalArgumentException("hex");
++        int color = 0;
++        for (int i = start; i < input.length(); i++) {
++            char c = input.charAt(i);
++            int n;
++            if (c >= '0' && c <= '9') n = c - '0';
++            else if (c >= 'A' && c <= 'F') n = c - 'A' + 10;
++            else if (c >= 'a' && c <= 'f') n = c - 'a' + 10;
++            else throw new IllegalArgumentException("hex");
++            color = (color << 4) | n;
++        }
++        return 0xff000000 | color;
++    }
++
++    public static String formatHex(int color) {
++        requireOpaque(color);
++        return String.format(Locale.ROOT, "#%06X", color & 0xffffff);
++    }
++
++    /** WCAG 2.2 relative luminance for opaque sRGB; never rounds a result for grading. */
++    public static double luminance(int color) {
++        requireOpaque(color);
++        return 0.2126 * LINEAR[(color >>> 16) & 255] + 0.7152 * LINEAR[(color >>> 8) & 255]
++            + 0.0722 * LINEAR[color & 255];
++    }
++
++    public static double contrast(int first, int second) {
++        double l1 = luminance(first), l2 = luminance(second);
++        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
++    }
++
++    public static List<Finding> evaluate(Palette palette) {
++        Objects.requireNonNull(palette);
++        List<Finding> items = new ArrayList<>(Pair.values().length);
++        for (Pair pair : Pair.values()) items.add(new Finding(pair, ratio(palette, pair)));
++        return Collections.unmodifiableList(items);
++    }
++
++    /**
++     * Suggests exactly one foreground edit for a failing pair. Try the enhanced target first,
++     * then the minimum. Search toward black/white and choose the nearest RGB candidate which
++     * does not make another previously passing pair fail. Null means no proposal.
++     */
++    public static Suggestion suggest(Palette palette, Pair pair) {
++        Objects.requireNonNull(palette);
++        Objects.requireNonNull(pair);
++        if (ratio(palette, pair) >= pair.minimum) return null;
++        int source = palette.get(pair.foreground);
++        int background = palette.get(pair.background);
++        List<Pair> protect = new ArrayList<>();
++        for (Pair p : Pair.values()) {
++            if (p != pair && (p.foreground == pair.foreground || p.background == pair.foreground)
++                    && ratio(palette, p) >= p.minimum) protect.add(p);
++        }
++        int best = source;
++        double bestRatio = 0;
++        int bestDistance = Integer.MAX_VALUE;
++        boolean bestEnhanced = false;
++        for (int anchor : new int[]{0, 255}) {
++            for (int step = 1; step <= 255; step++) {
++                int candidate = toward(source, anchor, step);
++                double candidateRatio = contrast(candidate, background);
++                if (candidateRatio < pair.minimum) continue;
++                boolean enhanced = candidateRatio >= pair.enhanced;
++                if (bestEnhanced && !enhanced) continue;
++                int distance = distance(source, candidate);
++                if (enhanced == bestEnhanced && distance >= bestDistance) continue;
++                boolean safe = true;
++                for (Pair p : protect) {
++                    int fg = p.foreground == pair.foreground ? candidate : palette.get(p.foreground);
++                    int bg = p.background == pair.foreground ? candidate : palette.get(p.background);
++                    if (contrast(fg, bg) < p.minimum) { safe = false; break; }
++                }
++                if (safe) {
++                    best = candidate;
++                    bestRatio = candidateRatio;
++                    bestDistance = distance;
++                    bestEnhanced = enhanced;
++                }
++            }
++        }
++        return best == source ? null : new Suggestion(palette.with(pair.foreground, best), pair, bestRatio);
++    }
++
++    private static double ratio(Palette palette, Pair p) {
++        return contrast(palette.get(p.foreground), palette.get(p.background));
++    }
++
++    private static int toward(int color, int sample, int step) {
++        int r = mix((color >>> 16) & 255, sample, step), g = mix((color >>> 8) & 255, sample, step),
++            b = mix(color & 255, sample, step);
++        return 0xff000000 | (r << 16) | (g << 8) | b;
++    }
++
++    private static int mix(int x, int y, int step) { return (x * (255 - step) + y * step + 127) / 255; }
++
++    private static int distance(int a, int b) {
++        int r = ((a >>> 16) & 255) - ((b >>> 16) & 255);
++        int g = ((a >>> 8) & 255) - ((b >>> 8) & 255);
++        int blue = (a & 255) - (b & 255);
++        return r * r + g * g + blue * blue;
++    }
++
++    private static void requireOpaque(int color) {
++        if ((color >>> 24) != 255) throw new IllegalArgumentException("only opaque sRGB");
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/PalettePlaygroundActivity.kt
+@@ -0,0 +1,423 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.appearance
++
++import android.content.Context
++import android.content.res.ColorStateList
++import android.graphics.Typeface
++import android.graphics.drawable.GradientDrawable
++import android.graphics.drawable.RippleDrawable
++import android.text.InputFilter
++import android.text.InputType
++import android.view.Gravity
++import android.view.View
++import android.view.inputmethod.EditorInfo
++import android.view.inputmethod.InputMethodManager
++import android.widget.Button
++import android.widget.EditText
++import android.widget.FrameLayout
++import android.widget.LinearLayout
++import android.widget.ScrollView
++import android.widget.TextView
++import androidx.core.view.ViewCompat
++import io.safegram.SafeGramStrings.format as safeFormat
++import io.safegram.SafeGramStrings.text as safeString
++import io.safegram.appearance.PalettePlayground.Finding
++import io.safegram.appearance.PalettePlayground.Pair
++import io.safegram.appearance.PalettePlayground.Palette
++import io.safegram.appearance.PalettePlayground.Preset
++import io.safegram.appearance.PalettePlayground.Role
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.ActionBar
++import org.telegram.ui.ActionBar.AlertDialog
++import org.telegram.ui.ActionBar.BaseFragment
++import org.telegram.ui.ActionBar.Theme
++
++/** Local, fictional chat. Nothing here writes the theme, sees account state or opens a file. */
++class PalettePlaygroundActivity : BaseFragment() {
++    private var palette: Palette = Preset.DAY.palette()
++    private var role = Role.ACCENT
++    private var sourceLabel = R.string.sg_palette_day
++    private lateinit var prefs: PalettePrefs
++    private var panel: Playground? = null
++
++    override fun createView(context: Context): View {
++        prefs = PalettePrefs.open(context)
++        actionBar.apply {
++            setTitle(safeString(R.string.sg_palette_title))
++            setBackButtonImage(R.drawable.ic_ab_back)
++            setCastShadows(false)
++            setActionBarMenuOnItemClick(object : ActionBar.ActionBarMenuOnItemClick() {
++                override fun onItemClick(id: Int) { if (id == -1) finishFragment() }
++            })
++        }
++        return Playground(context).also { panel = it; fragmentView = it }
++    }
++
++    override fun clearViews() {
++        panel = null
++        super.clearViews()
++    }
++
++    private fun pickRole(context: Context) {
++        val available = Role.values()
++        showDialog(AlertDialog.Builder(context, resourceProvider)
++            .setTitle(safeString(R.string.sg_palette_pick_role))
++            .setItems(available.map { roleName(it) }.toTypedArray()) { _, choice ->
++                available.getOrNull(choice)?.let {
++                    role = it
++                    panel?.redraw()
++                }
++            }.create())
++    }
++
++    private fun pickPreset(context: Context) {
++        val builtIns = Preset.values().toList()
++        val saved = prefs.load()
++        val choices = builtIns.map { safeString(presetLabel(it)) } +
++            (if (saved == null) emptyList() else listOf(safeString(R.string.sg_palette_saved)))
++        showDialog(AlertDialog.Builder(context, resourceProvider)
++            .setTitle(safeString(R.string.sg_palette_pick_preset))
++            .setItems(choices.toTypedArray()) { _, choice ->
++                if (choice == builtIns.size && saved != null) {
++                    updatePalette(saved, R.string.sg_palette_saved)
++                } else {
++                    builtIns.getOrNull(choice)?.let { updatePalette(it.palette(), presetLabel(it)) }
++                }
++            }.create())
++    }
++
++    private fun updatePalette(next: Palette, label: Int = R.string.sg_palette_edited) {
++        palette = next
++        sourceLabel = label
++        panel?.redraw()
++    }
++
++    private fun save(context: Context) {
++        val saved = prefs.load()
++        if (saved != null && saved != palette) {
++            showDialog(AlertDialog.Builder(context, resourceProvider)
++                .setTitle(safeString(R.string.sg_palette_save))
++                .setMessage(safeString(R.string.sg_palette_overwrite))
++                .setNegativeButton(safeString(R.string.sg_palette_cancel), null)
++                .setPositiveButton(safeString(R.string.sg_palette_replace)) { _, _ -> persist() }.create())
++        } else persist()
++    }
++
++    private fun persist() {
++        val changed = prefs.save(palette)
++        panel?.redraw()
++        panel?.say(safeString(if (changed) R.string.sg_palette_saved_notice else R.string.sg_palette_same_notice))
++    }
++
++    private fun deleteCopy(context: Context) {
++        showDialog(AlertDialog.Builder(context, resourceProvider)
++            .setTitle(safeString(R.string.sg_palette_delete))
++            .setMessage(safeString(R.string.sg_palette_delete_detail))
++            .setNegativeButton(safeString(R.string.sg_palette_cancel), null)
++            .setPositiveButton(safeString(R.string.sg_palette_delete)) { _, _ ->
++                if (prefs.reset()) {
++                    if (sourceLabel == R.string.sg_palette_saved) sourceLabel = R.string.sg_palette_edited
++                    panel?.redraw()
++                    panel?.say(safeString(R.string.sg_palette_deleted_notice))
++                }
++            }.create())
++    }
++
++    private fun suggest(context: Context, finding: Finding) {
++        val proposed = PalettePlayground.suggest(palette, finding.pair) ?: run {
++            panel?.say(safeString(R.string.sg_palette_no_suggestion))
++            return
++        }
++        val changed = proposed.changedRole
++        showDialog(AlertDialog.Builder(context, resourceProvider)
++            .setTitle(safeString(R.string.sg_palette_suggestion))
++            .setMessage(safeFormat(R.string.sg_palette_suggestion_detail, roleName(changed),
++                PalettePlayground.formatHex(palette.get(changed)),
++                PalettePlayground.formatHex(proposed.palette.get(changed)), proposed.ratio))
++            .setNegativeButton(safeString(R.string.sg_palette_cancel), null)
++            .setPositiveButton(safeString(R.string.sg_palette_preview_change)) { _, _ ->
++                role = changed
++                updatePalette(proposed.palette)
++                panel?.say(safeString(R.string.sg_palette_preview_only))
++            }.create())
++    }
++
++    private inner class Playground(context: Context) : ScrollView(context), Theme.Colorable {
++        private val body = column(context)
++        private val intro = label(context, safeString(R.string.sg_palette_intro))
++        private val mode = button(context, "") { pickPreset(context) }
++        private val sampleTitle = heading(context, R.string.sg_palette_sample)
++        private val sample = sampleChat()
++        private val editorTitle = heading(context, R.string.sg_palette_editor)
++        private val roleButton = button(context, "") { pickRole(context) }
++        private val hexLabel = label(context, safeString(R.string.sg_palette_hex))
++        private val hex = EditText(context).apply {
++            id = View.generateViewId()
++            setSingleLine(true)
++            filters = arrayOf(InputFilter.LengthFilter(7))
++            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
++            imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_ACTION_DONE
++            hint = "#RRGGBB"
++            typeface = Typeface.MONOSPACE
++            minHeight = dp(52)
++            setPaddingRelative(dp(12), dp(6), dp(12), dp(6))
++        }
++        private val applyColor = button(context, safeString(R.string.sg_palette_preview_change)) { setColorFromInput() }
++        private val reportTitle = heading(context, R.string.sg_palette_report)
++        private val disclaimer = label(context, safeString(R.string.sg_palette_report_detail), 14f)
++        private val report = column(context)
++        private val status = TextView(context).apply {
++            textSize = 14f
++            visibility = View.GONE
++            ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
++        }
++        private val summary = label(context, "", 15f)
++        private val saveCopy = button(context, safeString(R.string.sg_palette_save)) { save(context) }
++        private val delete = button(context, safeString(R.string.sg_palette_delete)) { deleteCopy(context) }
++
++        init {
++            isFillViewport = true
++            body.isFocusableInTouchMode = true
++            body.setPaddingRelative(dp(16), dp(14), dp(16), dp(26))
++            body.addView(intro, row())
++            body.addView(mode, row(10))
++            body.addView(sampleTitle, row(22))
++            body.addView(sample, row(8))
++            body.addView(editorTitle, row(22))
++            body.addView(roleButton, row(8))
++            hexLabel.labelFor = hex.id
++            body.addView(hexLabel, row(10))
++            body.addView(hex, row(6))
++            body.addView(applyColor, row(8))
++            body.addView(status, row(10))
++            body.addView(heading(context, R.string.sg_palette_quick_accents), row(18))
++            body.addView(accentSwatches(), row(8))
++            body.addView(reportTitle, row(22))
++            body.addView(disclaimer, row(8))
++            body.addView(summary, row(8))
++            body.addView(report, row(6))
++            body.addView(saveCopy, row(18))
++            body.addView(delete, row(6))
++            addView(body, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
++            body.requestFocus()
++            hex.setOnEditorActionListener { _, action, _ ->
++                if (action == EditorInfo.IME_ACTION_DONE) { setColorFromInput(); true } else false
++            }
++            updateColors()
++        }
++
++        override fun updateColors() {
++            setBackgroundColor(theme(Theme.key_windowBackgroundGray))
++            val text = theme(Theme.key_windowBackgroundWhiteBlackText)
++            listOf(intro, sampleTitle, editorTitle, hexLabel, reportTitle, disclaimer, summary, status).forEach {
++                it.setTextColor(text)
++            }
++            listOf(mode, roleButton, applyColor, saveCopy, delete).forEach(::tintControl)
++            hex.setTextColor(text)
++            hex.setHintTextColor(theme(Theme.key_windowBackgroundWhiteGrayText))
++            hex.background = rounded(theme(Theme.key_windowBackgroundWhite), 14)
++            redraw()
++        }
++
++        fun say(message: String) {
++            status.visibility = View.VISIBLE
++            status.text = message
++        }
++
++        private fun setColorFromInput() {
++            val color = try { PalettePlayground.parseHex(hex.text.toString()) } catch (_: IllegalArgumentException) {
++                hex.error = safeString(R.string.sg_palette_invalid_hex)
++                say(safeString(R.string.sg_palette_invalid_hex))
++                return
++            }
++            hex.error = null
++            (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
++                ?.hideSoftInputFromWindow(hex.windowToken, 0)
++            updatePalette(palette.with(role, color))
++            say(safeString(R.string.sg_palette_preview_only))
++        }
++
++        fun redraw() {
++            mode.text = safeFormat(R.string.sg_palette_current_preset, safeString(sourceLabel))
++            roleButton.text = safeFormat(R.string.sg_palette_current_role, roleName(role))
++            hex.setText(PalettePlayground.formatHex(palette.get(role)))
++            hex.error = null
++            val results = PalettePlayground.evaluate(palette)
++            summary.text = safeFormat(R.string.sg_palette_report_count, results.count { it.aa }, results.size)
++            sample.render(palette)
++            report.removeAllViews()
++            results.forEach {
++                report.addView(finding(it), row(8))
++            }
++            delete.visibility = if (prefs.load() == null) View.GONE else View.VISIBLE
++        }
++
++        private fun finding(finding: Finding): View = column(context).apply {
++            background = rounded(theme(Theme.key_windowBackgroundWhite), 16)
++            setPaddingRelative(dp(12), dp(10), dp(12), dp(10))
++            addView(label(context, pairName(finding.pair), 16f).apply {
++                setTypeface(typeface, Typeface.BOLD)
++            }, row())
++            val result = when {
++                !finding.aa -> R.string.sg_palette_below
++                finding.pair.text && finding.aaa -> R.string.sg_palette_aaa
++                else -> R.string.sg_palette_aa
++            }
++            addView(label(context, safeFormat(R.string.sg_palette_ratio, finding.ratio,
++                finding.pair.minimum, safeString(result)), 14f), row(3))
++            if (!finding.aa) {
++                addView(button(context, safeString(R.string.sg_palette_suggestion)) { suggest(context, finding) }, row(4))
++            }
++        }
++
++        private fun accentSwatches(): View = LinearLayout(context).apply {
++            orientation = LinearLayout.HORIZONTAL
++            for ((index, accent) in PaletteAccentSwatch.entries.withIndex()) {
++                val title = swatchName(accent)
++                val swatch = button(context, title) {
++                    role = Role.ACCENT
++                    updatePalette(accent.withAccent(palette))
++                    say(safeString(R.string.sg_palette_preview_only))
++                }.apply {
++                    minimumWidth = 0
++                    minWidth = 0
++                    contentDescription = safeFormat(R.string.sg_palette_swatch_accessible,
++                        title, PalettePlayground.formatHex(accent.color))
++                    setTextColor(android.graphics.Color.WHITE)
++                    setPaddingRelative(dp(4), dp(8), dp(4), dp(8))
++                    background = RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), rounded(accent.color, 14), null)
++                }
++                addView(swatch, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
++                    if (index > 0) marginStart = dp(6)
++                })
++            }
++        }
++
++        private fun sampleChat() = SampleChat(context)
++    }
++
++    private inner class SampleChat(context: Context) : LinearLayout(context) {
++        private val header = column(context)
++        private val title = label(context, safeString(R.string.sg_palette_chat_title), 18f)
++        private val detail = label(context, safeString(R.string.sg_palette_chat_subtitle), 14f)
++        private val incoming = label(context, safeString(R.string.sg_palette_incoming))
++        private val outgoing = label(context, safeString(R.string.sg_palette_outgoing))
++        private val footer = column(context)
++        private val footerText = label(context, safeString(R.string.sg_palette_sample_setting), 16f)
++        private val footerNote = label(context, safeString(R.string.sg_palette_sample_setting_info), 14f)
++        private val accentLabel = label(context, safeString(R.string.sg_palette_sample_accent), 15f)
++        private val accentIcon = label(context, "✦", 19f).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
++
++        init {
++            orientation = VERTICAL
++            setPaddingRelative(dp(10), dp(10), dp(10), dp(10))
++            title.setTypeface(title.typeface, Typeface.BOLD)
++            header.setPaddingRelative(dp(12), dp(8), dp(12), dp(8))
++            header.addView(title, row())
++            header.addView(detail, row(2))
++            addView(header, row())
++            for (bubble in listOf(incoming, outgoing)) bubble.setPaddingRelative(dp(10), dp(9), dp(10), dp(9))
++            addView(incoming, row(10).apply { marginEnd = dp(20) })
++            addView(outgoing, row(6).apply { marginStart = dp(20) })
++            footer.setPaddingRelative(dp(12), dp(8), dp(12), dp(8))
++            footer.addView(footerText, row())
++            footer.addView(footerNote, row(2))
++            footer.addView(accentLabel, row(6))
++            addView(footer, row(10))
++            accentIcon.gravity = Gravity.CENTER
++            addView(accentIcon, LayoutParams(dp(36), dp(30)).apply { gravity = Gravity.END; topMargin = dp(7) })
++        }
++
++        fun render(values: Palette) {
++            background = rounded(values.get(Role.BACKGROUND), 22)
++            header.background = rounded(values.get(Pair.HEADER_TITLE.background), 15)
++            footer.background = rounded(values.get(Pair.SETTINGS_TEXT.background), 15)
++            title.setTextColor(values.get(Pair.HEADER_TITLE.foreground))
++            detail.setTextColor(values.get(Pair.HEADER_SECONDARY.foreground))
++            paint(incoming, Pair.INCOMING_MESSAGE, values)
++            paint(outgoing, Pair.OUTGOING_MESSAGE, values)
++            footerText.setTextColor(values.get(Pair.SETTINGS_TEXT.foreground))
++            footerNote.setTextColor(values.get(Pair.SETTINGS_SECONDARY.foreground))
++            paint(accentLabel, Pair.ACCENT_TEXT, values)
++            paint(accentIcon, Pair.ACCENT_ICON, values)
++        }
++
++        private fun paint(view: TextView, pair: Pair, palette: Palette) {
++            view.setTextColor(palette.get(pair.foreground))
++            view.background = rounded(palette.get(pair.background), 14)
++        }
++    }
++
++    private fun swatchName(accent: PaletteAccentSwatch) = safeString(when (accent) {
++        PaletteAccentSwatch.BLUE -> R.string.sg_palette_swatch_blue
++        PaletteAccentSwatch.TEAL -> R.string.sg_palette_swatch_teal
++        PaletteAccentSwatch.VIOLET -> R.string.sg_palette_swatch_violet
++    })
++
++    private fun presetLabel(preset: Preset): Int = when (preset) {
++        Preset.DAY -> R.string.sg_palette_day
++        Preset.NIGHT -> R.string.sg_palette_night
++        Preset.HIGH_CONTRAST -> R.string.sg_palette_high
++    }
++
++    private fun roleName(role: Role) = safeString(when (role) {
++        Role.BACKGROUND -> R.string.sg_palette_background
++        Role.SURFACE -> R.string.sg_palette_surface
++        Role.TEXT -> R.string.sg_palette_text
++        Role.SECONDARY_TEXT -> R.string.sg_palette_secondary
++        Role.ACCENT -> R.string.sg_palette_accent
++        Role.INCOMING_BUBBLE -> R.string.sg_palette_incoming_surface
++        Role.OUTGOING_BUBBLE -> R.string.sg_palette_outgoing_surface
++        Role.BUBBLE_TEXT -> R.string.sg_palette_incoming_text
++        Role.OUTGOING_TEXT -> R.string.sg_palette_outgoing_text
++    })
++
++    private fun pairName(pair: Pair) = safeString(when (pair) {
++        Pair.HEADER_TITLE -> R.string.sg_palette_header_title
++        Pair.HEADER_SECONDARY -> R.string.sg_palette_header_secondary
++        Pair.SETTINGS_TEXT -> R.string.sg_palette_settings_text
++        Pair.SETTINGS_SECONDARY -> R.string.sg_palette_settings_secondary
++        Pair.INCOMING_MESSAGE -> R.string.sg_palette_incoming_message
++        Pair.OUTGOING_MESSAGE -> R.string.sg_palette_outgoing_message
++        Pair.ACCENT_TEXT -> R.string.sg_palette_accent_text
++        Pair.ACCENT_ICON -> R.string.sg_palette_accent_icon
++    })
++
++    private fun tintControl(button: Button) {
++        button.setTextColor(theme(Theme.key_windowBackgroundWhiteBlueText4))
++        button.background = RippleDrawable(ColorStateList.valueOf(theme(Theme.key_listSelector)),
++            rounded(theme(Theme.key_windowBackgroundWhite), 14), null)
++    }
++
++    private fun button(context: Context, title: String, click: () -> Unit) = Button(context).apply {
++        text = title
++        isAllCaps = false
++        setSingleLine(false)
++        maxLines = Int.MAX_VALUE
++        minimumHeight = dp(52)
++        textSize = 15f
++        setPaddingRelative(dp(12), dp(8), dp(12), dp(8))
++        setOnClickListener { click() }
++        tintControl(this)
++    }
++
++    private fun heading(context: Context, title: Int) = label(context, safeString(title), 17f).apply {
++        setTypeface(typeface, Typeface.BOLD)
++        ViewCompat.setAccessibilityHeading(this, true)
++    }
++
++    private fun label(context: Context, title: String, size: Float = 15f) = TextView(context).apply {
++        text = title
++        textSize = size
++        gravity = Gravity.START
++        setTextColor(theme(Theme.key_windowBackgroundWhiteBlackText))
++    }
++
++    private fun row(top: Int = 0) = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
++        LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(top) }
++    private fun dp(value: Int) = AndroidUtilities.dp(value.toFloat())
++    private fun column(context: Context) = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
++    private fun theme(key: Int) = getThemedColor(key)
++    private fun rounded(fill: Int, radius: Int) = GradientDrawable().apply { setColor(fill); cornerRadius = dp(radius).toFloat() }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/PalettePrefs.java
+@@ -0,0 +1,35 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.appearance;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++
++/** Own private preference file for the visual test bench only; no theme or account settings. */
++public final class PalettePrefs {
++    private static final String KEY = "saved_sample";
++    private final PaletteStore store;
++
++    private PalettePrefs(PaletteStore store) { this.store = store; }
++
++    public static PalettePrefs open(Context context) {
++        SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(
++            "safegram_palette_playground", Context.MODE_PRIVATE);
++        return new PalettePrefs(new PaletteStore(new PaletteStore.Backend() {
++            @Override public String read() {
++                try { return prefs.getString(KEY, null); }
++                catch (ClassCastException corrupt) { return "invalid"; }
++            }
++
++            @Override public void write(String value) {
++                SharedPreferences.Editor editor = prefs.edit();
++                if (value == null) editor.remove(KEY);
++                else editor.putString(KEY, value);
++                editor.apply();
++            }
++        }));
++    }
++
++    public PalettePlayground.Palette load() { return store.load(); }
++    public boolean save(PalettePlayground.Palette palette) { return store.save(palette); }
++    public boolean reset() { return store.reset(); }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/PaletteStore.java
+@@ -0,0 +1,70 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.appearance;
++
++import java.util.EnumSet;
++import java.util.Objects;
++
++import io.safegram.appearance.PalettePlayground.Palette;
++import io.safegram.appearance.PalettePlayground.Preset;
++import io.safegram.appearance.PalettePlayground.Role;
++
++/** One optional saved sample. No reads ever rewrite stored preferences. */
++public final class PaletteStore {
++    public interface Backend {
++        String read();
++        void write(String value);
++    }
++    private static final String MAGIC = "safegram-palette-v1";
++    private static final int MAX_CHARS = 384;
++    private static final Object LOCK = new Object();
++    private final Backend backend;
++
++    public PaletteStore(Backend backend) { this.backend = Objects.requireNonNull(backend); }
++
++    public Palette load() {
++        synchronized (LOCK) { return decode(backend.read()); }
++    }
++
++    public boolean save(Palette palette) {
++        Objects.requireNonNull(palette);
++        synchronized (LOCK) {
++            if (palette.equals(decode(backend.read()))) return false;
++            backend.write(encode(palette));
++            return true;
++        }
++    }
++
++    public boolean reset() {
++        synchronized (LOCK) {
++            if (backend.read() == null) return false;
++            backend.write(null);
++            return true;
++        }
++    }
++
++    private static String encode(Palette palette) {
++        StringBuilder out = new StringBuilder(MAGIC);
++        for (Role role : Role.values()) out.append('|').append(role.name()).append('=')
++            .append(PalettePlayground.formatHex(palette.get(role)));
++        return out.toString();
++    }
++
++    private static Palette decode(String raw) {
++        if (raw == null || raw.length() > MAX_CHARS) return null;
++        String[] parts = raw.split("\\|", -1);
++        if (parts.length != Role.values().length + 1 || !MAGIC.equals(parts[0])) return null;
++        Palette palette = Preset.DAY.palette();
++        EnumSet<Role> seen = EnumSet.noneOf(Role.class);
++        for (int i = 1; i < parts.length; i++) {
++            String s = parts[i];
++            int split = s.indexOf('=');
++            if (split <= 0 || s.length() != split + 8 || s.charAt(split + 1) != '#') return null;
++            try {
++                Role role = Role.valueOf(s.substring(0, split));
++                if (!seen.add(role)) return null;
++                palette = palette.with(role, PalettePlayground.parseHex(s.substring(split + 1)));
++            } catch (IllegalArgumentException rejected) { return null; }
++        }
++        return palette;
++    }
++}
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeDraftWorkbench.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeDraftWorkbench.java
+@@ -114,6 +114,16 @@
+         if (action == null || action.analysis || actions.size() == MAX_STEPS) return false;
+         List<SafeDraftTools.Action> next = new ArrayList<>(actions);
+         next.add(action);
++        return edit(next);
++    }
++
++    /** Replace the whole ordered chain as one undoable edit. Does not change the typed input. */
++    public synchronized boolean replaceActions(List<SafeDraftTools.Action> replacement) {
++        if (replacement == null || replacement.size() > MAX_STEPS) return false;
++        List<SafeDraftTools.Action> next = new ArrayList<>(replacement);
++        if (next.size() > MAX_STEPS) return false;
++        for (SafeDraftTools.Action action : next)
++            if (action == null || action.analysis) return false;
+         return edit(next);
+     }
+ 
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramTextWorkshopActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramTextWorkshopActivity.kt
+@@ -144,6 +144,11 @@
+             history.addView(it, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(4f) })
+         }
+         clearButton = button(context, text(R.string.SafeGramWorkshopClearSteps)) { confirmClearSteps() }.also { plan.addView(it) }
++        if (Build.VERSION.SDK_INT >= 26) {
++            plan.addView(button(context, text(R.string.SafeGramWorkshopProfiles)) { openSavedSequences() })
++        } else {
++            plan.addView(label(context, text(R.string.SafeGramWorkshopProfilesOldAndroid)))
++        }
+ 
+         val output = card(body)
+         outputCard = output
+@@ -215,6 +220,19 @@
+                     options.getOrNull(picked)?.let { editPlan(it.second()) }
+                 }
+             }.setNegativeButton(text(R.string.SafeGramWorkshopClose), null).create())
++    }
++
++    private fun openSavedSequences() {
++        if (!active() || Build.VERSION.SDK_INT < 26) return
++        val actions = model.snapshot().actions
++        presentFragment(SafeGramWorkshopProfilesActivity().forWorkbench(actions) { selectedActions ->
++            if (isFinished || parentActivity == null) false
++            else {
++                val changed = model.replaceActions(selectedActions)
++                if (changed) editPlan(true)
++                changed || model.snapshot().actions == selectedActions
++            }
++        })
+     }
+ 
+     private fun confirmClearSteps() {
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramWorkshopProfilesActivity.kt
+@@ -0,0 +1,391 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.draft
++
++import android.content.Context
++import android.graphics.Typeface
++import android.graphics.drawable.GradientDrawable
++import android.text.InputFilter
++import android.text.InputType
++import android.util.TypedValue
++import android.view.Gravity
++import android.view.View
++import android.view.ViewGroup.LayoutParams.MATCH_PARENT
++import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
++import android.view.inputmethod.EditorInfo
++import android.widget.Button
++import android.widget.EditText
++import android.widget.FrameLayout
++import android.widget.LinearLayout
++import android.widget.ScrollView
++import android.widget.TextView
++import androidx.core.view.ViewCompat
++import io.safegram.SafeGramStrings
++import io.safegram.SafeGramStrings.format
++import io.safegram.SafeGramStrings.text
++import io.safegram.plugins.SafeDraftTools.Action
++import io.safegram.plugins.draft.SafeWorkbenchProfiles.Code
++import io.safegram.plugins.draft.SafeWorkbenchProfiles.Entry
++import java.io.File
++import java.io.IOException
++import java.text.Collator
++import java.util.Locale
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.AndroidUtilities.dp
++import org.telegram.messenger.R
++import org.telegram.messenger.Utilities
++import org.telegram.ui.ActionBar.ActionBar
++import org.telegram.ui.ActionBar.AlertDialog
++import org.telegram.ui.ActionBar.BaseFragment
++import org.telegram.ui.ActionBar.Theme
++
++/** Stores user-named step sequences, never the workbench input or its results. */
++class SafeGramWorkshopProfilesActivity : BaseFragment() {
++    private enum class Sort(val label: Int) {
++        RECENT(R.string.SafeGramWorkshopSortRecent),
++        NAME(R.string.SafeGramWorkshopSortName),
++        SIZE(R.string.SafeGramWorkshopSortSize),
++    }
++
++    private data class Outcome<T>(val value: T? = null, val error: Code? = null)
++    private var source: List<Action> = emptyList()
++    private var onUse: ((List<Action>) -> Boolean)? = null
++    private var content: LinearLayout? = null
++    private var scroll: ScrollView? = null
++    private var profiles: List<Entry> = emptyList()
++    private var selected: String? = null
++    private var sort = Sort.RECENT
++    private var busy = false
++    private var loaded = false
++    private var notice = 0
++
++    fun forWorkbench(actions: List<Action>, accept: (List<Action>) -> Boolean): SafeGramWorkshopProfilesActivity {
++        require(actions.size <= SafeDraftWorkbench.MAX_STEPS && actions.all { !it.analysis })
++        check(fragmentView == null)
++        source = actions.toList()
++        onUse = accept
++        return this
++    }
++
++    override fun createView(context: Context): View {
++        actionBar.setBackButtonImage(R.drawable.ic_ab_back)
++        actionBar.setActionBarMenuOnItemClick(object : ActionBar.ActionBarMenuOnItemClick() {
++            override fun onItemClick(id: Int) {
++                if (id == -1 && onBackPressed(true)) finishFragment()
++            }
++        })
++        content = column(context).apply {
++            isFocusableInTouchMode = true
++            setPaddingRelative(dp(14f), dp(12f), dp(14f), dp(24f))
++        }
++        val screen = ScrollView(context).apply {
++            isFillViewport = true
++            setBackgroundColor(getThemedColor(Theme.key_windowBackgroundGray))
++            addView(requireNotNull(content), FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
++        }
++        fragmentView = screen
++        scroll = screen
++        busy = false
++        load()
++        return screen
++    }
++
++    override fun onBackPressed(invoked: Boolean): Boolean {
++        if (selected != null) {
++            if (invoked) showProfile(null)
++            return false
++        }
++        return super.onBackPressed(invoked)
++    }
++
++    private fun showProfile(id: String?) {
++        selected = id
++        notice = 0
++        render()
++        scroll?.scrollTo(0, 0)
++    }
++
++    private fun load(message: Int = 0) {
++        query({ it.load() }) { result ->
++            val state = result.value
++            loaded = state != null
++            notice = result.error?.let(::errorText) ?: message
++            if (state != null) {
++                profiles = state.entries.toList()
++                if (profiles.none { it.id == selected }) selected = null
++            } else {
++                profiles = emptyList()
++            }
++        }
++    }
++
++    private fun <T> query(work: (SafeWorkbenchProfiles) -> T, complete: (Outcome<T>) -> Unit) {
++        val activity = parentActivity ?: return
++        val owner = fragmentView ?: return
++        if (busy || isFinished || activity.isFinishing || activity.isDestroyed) return
++        val app = activity.applicationContext
++        busy = true
++        render()
++        Utilities.globalQueue.postRunnable {
++            val result = try {
++                Outcome(value = work(SafeWorkbenchProfiles(File(app.noBackupFilesDir, "safegram-workbench"))))
++            } catch (failure: SafeWorkbenchProfiles.Failure) {
++                Outcome<T>(error = failure.code)
++            } catch (_: IOException) {
++                Outcome<T>(error = Code.IO)
++            } catch (_: SecurityException) {
++                Outcome<T>(error = Code.IO)
++            }
++            AndroidUtilities.runOnUIThread {
++                if (fragmentView !== owner || parentActivity !== activity || isFinished) return@runOnUIThread
++                busy = false
++                complete(result)
++                render()
++            }
++        }
++    }
++
++    private fun render() {
++        val root = content ?: return
++        root.removeAllViews()
++        val open = profiles.firstOrNull { it.id == selected }
++        actionBar.setTitle(text(if (open == null) R.string.SafeGramWorkshopProfiles else R.string.SafeGramWorkshopDetails))
++        if (notice != 0 || busy) {
++            val status = panel(root)
++            status.addView(label(status.context, text(if (busy) R.string.SafeGramWorkshopProfilesReading else notice))
++                .apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }, width())
++        }
++        if (!loaded) {
++            if (!busy) addButton(panel(root), R.string.SafeGramWorkshopProfilesRetry) { load() }
++            return
++        }
++        if (open != null) details(root, open) else list(root)
++    }
++
++    private fun list(root: LinearLayout) {
++        val overview = panel(root)
++        overview.addView(heading(root.context, text(R.string.SafeGramWorkshopProfiles)), width())
++        overview.addView(label(root.context, text(R.string.SafeGramWorkshopProfilesIntro)), width())
++        addButton(overview, R.string.SafeGramWorkshopProfileSaveCurrent,
++            enabled = source.isNotEmpty()) { edit(null) }
++        if (source.isEmpty()) overview.addView(label(root.context, text(R.string.SafeGramWorkshopProfileNoSource)), width())
++        if (profiles.isEmpty()) {
++            panel(root).addView(label(root.context, text(R.string.SafeGramWorkshopProfilesEmpty)), width())
++            return
++        }
++        val rows = panel(root)
++        rows.addView(heading(root.context, format(R.string.SafeGramWorkshopProfilesCount, profiles.size)), width())
++        rows.addView(button(root.context, format(R.string.SafeGramWorkshopSort, text(sort.label))) { chooseSort() }, width())
++        val collator = Collator.getInstance(if (SafeGramStrings.isRussian()) Locale.forLanguageTag("ru") else Locale.ENGLISH)
++        val names = Comparator<Entry> { left, right ->
++            val match = collator.compare(left.title, right.title)
++            if (match == 0) left.id.compareTo(right.id) else match
++        }
++        val sorted = when (sort) {
++            Sort.RECENT -> profiles.sortedWith(compareByDescending<Entry> { it.revision }.then(names))
++            Sort.NAME -> profiles.sortedWith(names)
++            Sort.SIZE -> profiles.sortedWith(compareBy<Entry> { it.actions.size }.then(names))
++        }
++        for (entry in sorted) {
++            val title = format(R.string.SafeGramWorkshopProfileRow, entry.title, entry.actions.size)
++            rows.addView(button(root.context, title) { showProfile(entry.id) }, width())
++        }
++    }
++
++    private fun details(root: LinearLayout, entry: Entry) {
++        val overview = panel(root)
++        overview.addView(heading(root.context, entry.title), width())
++        if (entry.description.isNotEmpty()) overview.addView(label(root.context, entry.description), width())
++        overview.addView(label(root.context, text(R.string.SafeGramWorkshopUseNote)), width())
++        if (onUse != null) addButton(overview, R.string.SafeGramWorkshopUse) { confirmUse(entry) }
++        val plan = panel(root)
++        plan.addView(heading(root.context, text(R.string.SafeGramWorkshopStepsPreview)), width())
++        val ru = SafeGramStrings.isRussian()
++        entry.actions.forEachIndexed { index, action ->
++            val title = if (ru) action.labelRu else action.labelEn
++            val explanation = if (ru) action.detailRu else action.detailEn
++            plan.addView(heading(root.context, format(R.string.SafeGramWorkshopNumbered, index + 1, title)), width())
++            plan.addView(label(root.context, explanation), width())
++        }
++        val actions = panel(root)
++        addButton(actions, R.string.SafeGramWorkshopProfileEdit) { edit(entry) }
++        addButton(actions, R.string.SafeGramWorkshopReplace,
++            enabled = source.isNotEmpty() && source != entry.actions) { confirmReplace(entry) }
++        addButton(actions, R.string.SafeGramWorkshopProfileDelete, dangerous = true) { confirmDelete(entry) }
++    }
++
++    private fun chooseSort() {
++        val activity = parentActivity ?: return
++        val choices = Sort.values()
++        showDialog(AlertDialog.Builder(activity, resourceProvider).setTitle(text(R.string.SafeGramWorkshopSortTitle))
++            .setItems(choices.map { text(it.label) }.toTypedArray()) { _, index ->
++                choices.getOrNull(index)?.let { sort = it; render() }
++            }.setNegativeButton(text(R.string.SafeGramWorkshopClose), null).create())
++    }
++
++    private fun edit(old: Entry?) {
++        val activity = parentActivity ?: return
++        if (busy || !loaded || (old == null && source.isEmpty())) return
++        val form = column(activity).apply { setPaddingRelative(dp(22f), dp(6f), dp(22f), dp(8f)) }
++        val title = field(activity, R.string.SafeGramWorkshopNameField, old?.title.orEmpty(), SafeWorkbenchProfiles.MAX_TITLE)
++        val description = field(activity, R.string.SafeGramWorkshopDescriptionField, old?.description.orEmpty(),
++            SafeWorkbenchProfiles.MAX_DESCRIPTION)
++        form.addView(title, width())
++        form.addView(description, width().apply { topMargin = dp(12f) })
++        form.addView(label(activity, format(R.string.SafeGramWorkshopMetadataHint, SafeWorkbenchProfiles.MAX_TITLE,
++            SafeWorkbenchProfiles.MAX_DESCRIPTION)), width())
++        val message = label(activity, "").apply {
++            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
++        }
++        form.addView(message, width())
++        val dialog = AlertDialog.Builder(activity, resourceProvider)
++            .setTitle(text(if (old == null) R.string.SafeGramWorkshopProfileSaveCurrent else R.string.SafeGramWorkshopProfileEdit))
++            .setView(form)
++            .setNegativeButton(text(R.string.SafeGramWorkshopClose)) { d, _ -> d.dismiss() }
++            .setPositiveButton(text(R.string.SafeGramWorkshopProfileSave), null).create()
++        dialog.setDismissDialogByButtons(false)
++        dialog.setPositiveButtonListener { _, _ ->
++            if (!busy && dialog.isShowing && parentActivity === activity && !isPaused()) {
++                val name = title.text.toString()
++                val note = description.text.toString()
++                val actions = old?.actions ?: source
++                if (name.isBlank()) {
++                    message.text = text(R.string.SafeGramWorkshopProfileInvalidName)
++                    title.requestFocus()
++                } else {
++                    message.text = text(R.string.SafeGramWorkshopProfilesReading)
++                    query({ store ->
++                        if (old == null) store.create(name, note, actions)
++                        else store.replace(old.id, old.revision, name, note, actions)
++                    }) { outcome ->
++                        if (outcome.value != null) {
++                            if (dialog.isShowing) dialog.dismiss()
++                            load(R.string.SafeGramWorkshopProfileSaved)
++                        } else {
++                            val code = outcome.error ?: Code.IO
++                            if (code == Code.STALE || code == Code.NOT_FOUND || !dialog.isShowing) {
++                                if (dialog.isShowing) dialog.dismiss()
++                                load(errorText(code))
++                            } else {
++                                message.text = text(errorText(code))
++                            }
++                        }
++                    }
++                }
++            }
++        }
++        showDialog(dialog)
++    }
++
++    private fun confirmUse(entry: Entry) = confirm(R.string.SafeGramWorkshopUse, R.string.SafeGramWorkshopUseNote) {
++        if (onUse?.invoke(entry.actions.toList()) == true) finishFragment()
++        else {
++            notice = R.string.SafeGramWorkshopProfileChanged
++            render()
++        }
++    }
++
++    private fun confirmReplace(entry: Entry) = confirm(R.string.SafeGramWorkshopReplace, R.string.SafeGramWorkshopReplaceNote) {
++        if (source.isNotEmpty() && source != entry.actions) {
++            query({ it.replace(entry.id, entry.revision, entry.title, entry.description, source) }) { result ->
++                load(result.error?.let(::errorText) ?: R.string.SafeGramWorkshopProfileSaved)
++            }
++        }
++    }
++
++    private fun confirmDelete(entry: Entry) = confirm(R.string.SafeGramWorkshopProfileDelete, R.string.SafeGramWorkshopDeleteNote) {
++        query({ it.delete(entry.id, entry.revision); Unit }) { result ->
++            load(result.error?.let(::errorText) ?: R.string.SafeGramWorkshopProfileRemoved)
++        }
++    }
++
++    private fun confirm(title: Int, description: Int, confirmed: () -> Unit) {
++        val activity = parentActivity ?: return
++        if (busy) return
++        showDialog(AlertDialog.Builder(activity, resourceProvider).setTitle(text(title)).setMessage(text(description))
++            .setNegativeButton(text(R.string.SafeGramWorkshopClose), null)
++            .setPositiveButton(text(title)) { _, _ ->
++                if (parentActivity === activity && !isFinished && !isPaused() && !busy && !activity.isFinishing) confirmed()
++            }.create())
++    }
++
++    private fun errorText(code: Code): Int = when (code) {
++        Code.INVALID_METADATA -> R.string.SafeGramWorkshopProfileInvalidName
++        Code.INVALID_ACTIONS -> R.string.SafeGramWorkshopProfileInvalidSteps
++        Code.DUPLICATE_NAME -> R.string.SafeGramWorkshopProfileDuplicate
++        Code.LIMIT -> R.string.SafeGramWorkshopProfileLimit
++        Code.NOT_FOUND, Code.STALE -> R.string.SafeGramWorkshopProfileChanged
++        Code.CORRUPT, Code.UNSUPPORTED_VERSION -> R.string.SafeGramWorkshopProfileUnreadable
++        Code.IO -> R.string.SafeGramWorkshopProfileIo
++    }
++
++    private fun field(context: Context, hintId: Int, initial: String, limit: Int) = EditText(context).apply {
++        hint = text(hintId)
++        isSaveEnabled = false
++        isSaveFromParentEnabled = false
++        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
++        imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
++        setSingleLine(true)
++        filters = arrayOf(InputFilter.LengthFilter(limit))
++        setText(initial)
++        setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
++        setTextColor(ink())
++        setHintTextColor(getThemedColor(Theme.key_windowBackgroundWhiteGrayText))
++    }
++
++    private fun addButton(container: LinearLayout, title: Int, enabled: Boolean = true, dangerous: Boolean = false,
++        action: () -> Unit) {
++        container.addView(button(container.context, text(title), enabled, dangerous, action), width())
++    }
++
++    private fun button(context: Context, value: String, enabled: Boolean = true, dangerous: Boolean = false,
++        action: () -> Unit) = Button(context).apply {
++        text = value
++        setSingleLine(false)
++        isAllCaps = false
++        minHeight = dp(48f)
++        isEnabled = enabled && !busy
++        alpha = if (isEnabled) 1f else .55f
++        gravity = Gravity.START or Gravity.CENTER_VERTICAL
++        setTextColor(if (dangerous) getThemedColor(Theme.key_text_RedRegular) else ink())
++        setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
++        setOnClickListener { if (!busy) action() }
++    }
++
++    private fun label(context: Context, value: String) = TextView(context).apply {
++        text = value
++        gravity = Gravity.START
++        setTextColor(ink())
++        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
++        setPaddingRelative(0, dp(4f), 0, dp(4f))
++    }
++
++    private fun heading(context: Context, value: String) = label(context, value).apply {
++        setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
++        setTypeface(typeface, Typeface.BOLD)
++        ViewCompat.setAccessibilityHeading(this, true)
++    }
++
++    private fun ink() = getThemedColor(Theme.key_windowBackgroundWhiteBlackText)
++    private fun width() = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
++    private fun column(context: Context) = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
++    private fun panel(parent: LinearLayout) = column(parent.context).apply {
++        background = GradientDrawable().apply {
++            cornerRadius = dp(18f).toFloat()
++            setColor(getThemedColor(Theme.key_windowBackgroundWhite))
++        }
++        setPaddingRelative(dp(15f), dp(12f), dp(15f), dp(12f))
++        parent.addView(this, width().apply { bottomMargin = dp(10f) })
++    }
++
++    override fun clearViews() {
++        content = null
++        scroll = null
++        super.clearViews()
++    }
++
++    override fun onFragmentDestroy() {
++        onUse = null
++        source = emptyList()
++        super.onFragmentDestroy()
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeWorkbenchProfiles.java
+@@ -0,0 +1,199 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.draft;
++
++import io.safegram.plugins.SafeDraftTools;
++
++import java.io.File;
++import java.io.IOException;
++import java.nio.ByteBuffer;
++import java.nio.channels.FileChannel;
++import java.nio.channels.FileLock;
++import java.nio.file.Files;
++import java.nio.file.LinkOption;
++import java.nio.file.NoSuchFileException;
++import java.nio.file.Path;
++import java.nio.file.StandardCopyOption;
++import java.nio.file.StandardOpenOption;
++import java.nio.file.attribute.BasicFileAttributes;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.Comparator;
++import java.util.List;
++import java.util.UUID;
++
++import static io.safegram.plugins.draft.WorkbenchProfileCodec.*;
++
++/** App-private, explicitly saved profiles. The API accepts metadata and ordered action IDs, never draft text or output. */
++public final class SafeWorkbenchProfiles {
++    public static final int MAX_ITEMS = 32, MAX_TITLE = 64, MAX_DESCRIPTION = 160;
++    private static final Object PROCESS_LOCK = new Object();
++    private static final String STORAGE = "workbench.profiles";
++    private static final String STAGING = "workbench.pending";
++    private static final String LOCK = "workbench.lock";
++    private final Path directory;
++
++    public enum Code {
++        INVALID_METADATA, INVALID_ACTIONS, DUPLICATE_NAME, LIMIT, NOT_FOUND, STALE,
++        CORRUPT, UNSUPPORTED_VERSION, IO
++    }
++
++    public static final class Failure extends IOException {
++        public final Code code;
++        Failure(Code code) { this(code, null); }
++        Failure(Code code, Throwable cause) { super(code.name(), cause); this.code = code; }
++    }
++
++    public static final class Entry {
++        public final String id, title, description;
++        public final List<SafeDraftTools.Action> actions;
++        public final long revision;
++
++        Entry(String id, long revision, Form form) {
++            this.id = id;
++            this.revision = revision;
++            this.title = form.title;
++            this.description = form.description;
++            this.actions = form.actions;
++        }
++    }
++
++    public static final class Snapshot {
++        public final List<Entry> entries;
++        public final long revision;
++
++        Snapshot(List<Entry> entries, long revision) {
++            List<Entry> copy = new ArrayList<>(entries);
++            copy.sort(Comparator.comparingLong((Entry entry) -> entry.revision).reversed());
++            this.entries = Collections.unmodifiableList(copy);
++            this.revision = revision;
++        }
++    }
++
++    /** Provide a directory under the Android app's noBackupFilesDir. Call operations off the UI thread. */
++    public SafeWorkbenchProfiles(File privateDirectory) {
++        this.directory = privateDirectory.toPath().toAbsolutePath().normalize();
++    }
++
++    public Snapshot load() throws Failure { return transaction(snapshot -> snapshot); }
++
++    public Entry create(String title, String description, List<SafeDraftTools.Action> actions) throws Failure {
++        Form form = form(title, description, actions);
++        return transaction(snapshot -> {
++            checkTitle(snapshot, titleKey(form.title), null);
++            if (snapshot.entries.size() >= MAX_ITEMS) throw new Failure(Code.LIMIT);
++            List<Entry> entries = new ArrayList<>(snapshot.entries);
++            Entry added = new Entry(UUID.randomUUID().toString(), nextRevision(snapshot), form);
++            entries.add(added);
++            commit(new Snapshot(entries, added.revision));
++            return added;
++        });
++    }
++
++    public Entry replace(String id, long expectedRevision, String title, String description,
++                         List<SafeDraftTools.Action> actions) throws Failure {
++        Form form = form(title, description, actions);
++        return transaction(snapshot -> {
++            Entry old = find(snapshot, id, expectedRevision);
++            checkTitle(snapshot, titleKey(form.title), old.id);
++            if (old.title.equals(form.title) && old.description.equals(form.description)
++                    && old.actions.equals(form.actions)) return old;
++            Entry changed = new Entry(old.id, nextRevision(snapshot), form);
++            List<Entry> entries = new ArrayList<>(snapshot.entries);
++            entries.set(entries.indexOf(old), changed);
++            commit(new Snapshot(entries, changed.revision));
++            return changed;
++        });
++    }
++
++    public void delete(String id, long expectedRevision) throws Failure {
++        transaction(snapshot -> {
++            Entry old = find(snapshot, id, expectedRevision);
++            List<Entry> entries = new ArrayList<>(snapshot.entries);
++            entries.remove(old);
++            commit(new Snapshot(entries, nextRevision(snapshot)));
++            return null;
++        });
++    }
++
++    private static long nextRevision(Snapshot snapshot) throws Failure {
++        if (snapshot.revision == Long.MAX_VALUE) throw new Failure(Code.LIMIT);
++        return snapshot.revision + 1;
++    }
++
++    private static Entry find(Snapshot snapshot, String id, long expectedRevision) throws Failure {
++        if (!validId(id)) throw new Failure(Code.NOT_FOUND);
++        for (Entry entry : snapshot.entries) {
++            if (entry.id.equals(id)) {
++                if (entry.revision != expectedRevision) throw new Failure(Code.STALE);
++                return entry;
++            }
++        }
++        throw new Failure(Code.NOT_FOUND);
++    }
++
++    private static void checkTitle(Snapshot snapshot, String key, String exceptId) throws Failure {
++        for (Entry entry : snapshot.entries)
++            if (!entry.id.equals(exceptId) && key.equals(titleKey(entry.title))) throw new Failure(Code.DUPLICATE_NAME);
++    }
++
++    private interface Operation<T> { T run(Snapshot current) throws IOException; }
++
++    private <T> T transaction(Operation<T> action) throws Failure {
++        synchronized (PROCESS_LOCK) {
++            try {
++                Files.createDirectories(directory);
++                if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) throw new Failure(Code.IO);
++                try (FileChannel channel = FileChannel.open(directory.resolve(LOCK), StandardOpenOption.CREATE,
++                            StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
++                        FileLock lock = channel.lock()) {
++                    return action.run(read());
++                }
++            } catch (Failure e) {
++                throw e;
++            } catch (IOException | SecurityException e) {
++                throw new Failure(Code.IO, e);
++            }
++        }
++    }
++
++    private Snapshot read() throws IOException {
++        Path file = directory.resolve(STORAGE);
++        final BasicFileAttributes attrs;
++        try {
++            attrs = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
++        } catch (NoSuchFileException e) {
++            return new Snapshot(Collections.emptyList(), 0L);
++        }
++        if (!attrs.isRegularFile() || attrs.size() < MIN_BYTES || attrs.size() > MAX_BYTES)
++            throw new Failure(Code.CORRUPT);
++        byte[] data = new byte[(int) attrs.size()];
++        try (FileChannel channel = FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
++            ByteBuffer buffer = ByteBuffer.wrap(data);
++            while (buffer.hasRemaining()) {
++                if (channel.read(buffer) < 0) throw new Failure(Code.CORRUPT);
++            }
++            if (channel.read(ByteBuffer.allocate(1)) != -1) throw new Failure(Code.CORRUPT);
++        }
++        return decode(data);
++    }
++
++    private void commit(Snapshot snapshot) throws IOException {
++        byte[] bytes = encode(snapshot);
++        Path pending = directory.resolve(STAGING);
++        // One fixed staging slot. Unexpected process death cannot build up orphan copies.
++        Files.deleteIfExists(pending);
++        boolean committed = false;
++        try {
++            try (FileChannel channel = FileChannel.open(pending, StandardOpenOption.CREATE_NEW,
++                        StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
++                ByteBuffer buffer = ByteBuffer.wrap(bytes);
++                while (buffer.hasRemaining()) channel.write(buffer);
++                channel.force(true);
++            }
++            Files.move(pending, directory.resolve(STORAGE), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
++            committed = true;
++        } finally {
++            if (!committed) Files.deleteIfExists(pending);
++        }
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/draft/WorkbenchProfileCodec.java
+@@ -0,0 +1,158 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.draft;
++
++import io.safegram.plugins.SafeDraftTools;
++
++import java.io.ByteArrayInputStream;
++import java.io.ByteArrayOutputStream;
++import java.io.DataInputStream;
++import java.io.DataOutputStream;
++import java.io.IOException;
++import java.nio.ByteBuffer;
++import java.text.Normalizer;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.HashSet;
++import java.util.List;
++import java.util.Locale;
++import java.util.Set;
++import java.util.UUID;
++import java.util.zip.CRC32;
++
++import static io.safegram.plugins.draft.SafeWorkbenchProfiles.*;
++
++/** Internal schema for workbench settings, intentionally not a plugin import/export type. */
++final class WorkbenchProfileCodec {
++    static final int MAGIC = 0x53475750; // SGWP
++    static final int VERSION = 1;
++    static final int MIN_BYTES = 4 + 2 + 8 + 4 + 4;
++    static final int MAX_BYTES = 48 * 1024;
++
++    private WorkbenchProfileCodec() {}
++
++    static final class Form {
++        final String title, description;
++        final List<SafeDraftTools.Action> actions;
++
++        Form(String title, String description, List<SafeDraftTools.Action> actions) {
++            this.title = title;
++            this.description = description;
++            this.actions = Collections.unmodifiableList(actions);
++        }
++    }
++
++    static Form form(String title, String description, List<SafeDraftTools.Action> actions) throws Failure {
++        String name = metadata(title, MAX_TITLE);
++        String summary = metadata(description == null ? "" : description, MAX_DESCRIPTION);
++        if (name == null || name.isEmpty() || titleKey(name).trim().isEmpty() || summary == null)
++            throw new Failure(Code.INVALID_METADATA);
++        if (actions == null || actions.isEmpty() || actions.size() > SafeDraftWorkbench.MAX_STEPS)
++            throw new Failure(Code.INVALID_ACTIONS);
++        List<SafeDraftTools.Action> checked = new ArrayList<>(actions);
++        if (checked.isEmpty() || checked.size() > SafeDraftWorkbench.MAX_STEPS) throw new Failure(Code.INVALID_ACTIONS);
++        for (SafeDraftTools.Action action : checked)
++            if (action == null || action.analysis) throw new Failure(Code.INVALID_ACTIONS);
++        return new Form(name, summary, checked);
++    }
++
++    static String titleKey(String text) {
++        return Normalizer.normalize(text, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
++    }
++
++    private static String metadata(String text, int limit) {
++        if (text == null || text.length() > limit * 4) return null;
++        StringBuilder result = new StringBuilder(text.length());
++        boolean pendingSpace = false;
++        for (int i = 0; i < text.length();) {
++            int cp = text.codePointAt(i);
++            i += Character.charCount(cp);
++            int type = Character.getType(cp);
++            if (type == Character.SURROGATE || type == Character.CONTROL || type == Character.FORMAT
++                    || type == Character.LINE_SEPARATOR || type == Character.PARAGRAPH_SEPARATOR) return null;
++            if (type == Character.SPACE_SEPARATOR) {
++                pendingSpace = result.length() != 0;
++            } else {
++                if (pendingSpace) result.append(' ');
++                result.appendCodePoint(cp);
++                pendingSpace = false;
++            }
++        }
++        String normalized = Normalizer.normalize(result, Normalizer.Form.NFC);
++        return normalized.length() > limit ? null : normalized;
++    }
++
++    static boolean validId(String id) {
++        if (id == null || id.length() != 36) return false;
++        try { return UUID.fromString(id).toString().equals(id); }
++        catch (IllegalArgumentException ignored) { return false; }
++    }
++
++    static byte[] encode(Snapshot snapshot) throws IOException {
++        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
++        try (DataOutputStream output = new DataOutputStream(buffer)) {
++            output.writeInt(MAGIC);
++            output.writeShort(VERSION);
++            output.writeLong(snapshot.revision);
++            output.writeInt(snapshot.entries.size());
++            for (Entry profile : snapshot.entries) {
++                output.writeUTF(profile.id);
++                output.writeLong(profile.revision);
++                output.writeUTF(profile.title);
++                output.writeUTF(profile.description);
++                output.writeByte(profile.actions.size());
++                for (SafeDraftTools.Action action : profile.actions) output.writeUTF(action.key);
++                if (buffer.size() > MAX_BYTES - Integer.BYTES) throw new Failure(Code.LIMIT);
++            }
++            byte[] record = buffer.toByteArray();
++            output.writeInt(checksum(record, record.length));
++        }
++        return buffer.toByteArray();
++    }
++
++    static Snapshot decode(byte[] bytes) throws Failure {
++        if (bytes.length < MIN_BYTES || bytes.length > MAX_BYTES) throw new Failure(Code.CORRUPT);
++        int bodyLength = bytes.length - Integer.BYTES;
++        if (ByteBuffer.wrap(bytes, bodyLength, Integer.BYTES).getInt() != checksum(bytes, bodyLength))
++            throw new Failure(Code.CORRUPT);
++        try (DataInputStream input = new DataInputStream(new ByteArrayInputStream(bytes, 0, bodyLength))) {
++            if (input.readInt() != MAGIC) throw new Failure(Code.CORRUPT);
++            if (input.readUnsignedShort() != VERSION) throw new Failure(Code.UNSUPPORTED_VERSION);
++            long revision = input.readLong();
++            int count = input.readInt();
++            if (revision < 0 || count < 0 || count > MAX_ITEMS || count > revision)
++                throw new Failure(Code.CORRUPT);
++            List<Entry> entries = new ArrayList<>(count);
++            Set<String> ids = new HashSet<>(), titles = new HashSet<>();
++            Set<Long> revisions = new HashSet<>();
++            for (int i = 0; i < count; i++) {
++                String id = input.readUTF();
++                long entryRevision = input.readLong();
++                String title = input.readUTF();
++                String description = input.readUTF();
++                int steps = input.readUnsignedByte();
++                if (steps < 1 || steps > SafeDraftWorkbench.MAX_STEPS) throw new Failure(Code.CORRUPT);
++                List<SafeDraftTools.Action> actions = new ArrayList<>(steps);
++                for (int s = 0; s < steps; s++) actions.add(SafeDraftTools.fromKey(input.readUTF()));
++                Form form = form(title, description, actions);
++                if (!title.equals(form.title) || !description.equals(form.description)
++                        || !validId(id) || !ids.add(id) || !titles.add(titleKey(title))
++                        || entryRevision <= 0 || entryRevision > revision || !revisions.add(entryRevision))
++                    throw new Failure(Code.CORRUPT);
++                entries.add(new Entry(id, entryRevision, form));
++            }
++            if (input.read() != -1) throw new Failure(Code.CORRUPT);
++            return new Snapshot(entries, revision);
++        } catch (Failure e) {
++            if (e.code == Code.UNSUPPORTED_VERSION || e.code == Code.CORRUPT) throw e;
++            throw new Failure(Code.CORRUPT, e);
++        } catch (IOException e) {
++            throw new Failure(Code.CORRUPT, e);
++        }
++    }
++
++    private static int checksum(byte[] bytes, int length) {
++        CRC32 crc = new CRC32();
++        crc.update(bytes, 0, length);
++        return (int) crc.getValue();
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeCompareActivity.kt
+@@ -0,0 +1,286 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe
++
++import android.content.Context
++import android.text.Editable
++import android.text.TextWatcher
++import android.view.View
++import android.widget.LinearLayout
++import io.safegram.SafeGramStrings.format
++import io.safegram.SafeGramStrings.text
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.AlertDialog
++
++/** A comparison of explicitly selected, stored declarative recipes. Reads, but never writes, the shelf. */
++class SafeGramRecipeCompareActivity : SafeGramRecipeShelfScreen() {
++    private var body: LinearLayout? = null
++    private var before: SafeRecipeShelf.Entry? = null
++    private var after: SafeRecipeShelf.Entry? = null
++    private var report: SafeRecipeReviewDiff.Result? = null
++    private var filter = SafeGramRecipeCompareFilter.ALL
++    private var busy = false
++    private var status: String? = null
++
++    override fun createView(context: Context): View = page(context, R.string.SafeGramRecipeCompareTitle) {
++        body = it
++        render()
++    }
++
++    override fun clearViews() {
++        body = null
++        super.clearViews()
++    }
++
++    private fun invalidateReport() {
++        report = null
++        status = null
++        filter = SafeGramRecipeCompareFilter.ALL
++    }
++
++    private fun render() {
++        val root = body ?: return
++        val context = root.context
++        root.removeAllViews()
++        val intro = card(context)
++        intro.addView(label(context, text(R.string.SafeGramRecipeComparePurpose)))
++        intro.addView(label(context, text(R.string.SafeGramRecipeCompareAuthority)))
++        root.addView(intro)
++        root.addView(selection(context, true))
++        root.addView(selection(context, false))
++        val actions = card(context)
++        val ready = !busy && before != null && after != null
++        actions.addView(button(context, text(R.string.SafeGramRecipeCompareRun)) { compare() }.apply { isEnabled = ready })
++        actions.addView(button(context, text(R.string.SafeGramRecipeCompareSwap)) {
++            if (!busy) {
++                val first = before
++                before = after
++                after = first
++                invalidateReport()
++                render()
++            }
++        }.apply { isEnabled = ready })
++        status?.let { actions.addView(notice(context, it)) }
++        root.addView(actions)
++        report?.let { result -> renderReport(root, context, result) }
++    }
++
++    private fun selection(context: Context, baseline: Boolean): LinearLayout = card(context).apply {
++        val heading = if (baseline) R.string.SafeGramRecipeCompareBefore else R.string.SafeGramRecipeCompareAfter
++        val selected = if (baseline) before else after
++        addView(label(context, text(heading), true))
++        if (selected == null) addView(label(context, text(R.string.SafeGramRecipeCompareNotSelected)))
++        else {
++            addView(label(context, selected.title))
++            addView(label(context, meta(selected)))
++        }
++        addView(button(context, text(if (baseline) R.string.SafeGramRecipeCompareChooseBefore
++            else R.string.SafeGramRecipeCompareChooseAfter)) { choose(baseline) }.apply { isEnabled = !busy })
++    }
++
++    private fun choose(baseline: Boolean) {
++        if (busy) return
++        val oppositeId = (if (baseline) after else before)?.id
++        presentFragment(SafeGramRecipeComparePicker(baseline, oppositeId) { entry ->
++            if (!isFinished) {
++                if (baseline) before = entry else after = entry
++                invalidateReport()
++                render()
++            }
++        })
++    }
++
++    private fun compare() {
++        val context = parentActivity ?: return
++        val lhs = before ?: return
++        val rhs = after ?: return
++        if (busy || lhs.id == rhs.id) return
++        invalidateReport()
++        busy = true
++        status = text(R.string.SafeGramRecipeCompareWorking)
++        render()
++        SafeGramRecipeShelfAccess.run(context, { storage ->
++            val current = storage.load()
++            val l = current.entries.firstOrNull { it.id == lhs.id && it.revision == lhs.revision }
++            val r = current.entries.firstOrNull { it.id == rhs.id && it.revision == rhs.revision }
++            if (l == null || r == null) throw SafeRecipeShelf.Failure(SafeRecipeShelf.Code.STALE)
++            SafeRecipeReviewDiff.compare(l.source, r.source)
++        }) { result, error ->
++            busy = false
++            if (!isFinished) {
++                report = result?.takeIf { it.valid() }
++                status = when {
++                    result != null && !result.valid() -> text(R.string.SafeGramRecipeCompareInvalid)
++                    error == SafeRecipeShelf.Code.STALE -> {
++                        before = null
++                        after = null
++                        text(R.string.SafeGramRecipeCompareStale)
++                    }
++                    result == null -> SafeGramRecipeShelfAccess.message(error ?: SafeRecipeShelf.Code.IO)
++                    else -> text(R.string.SafeGramRecipeCompareReady)
++                }
++                render()
++            }
++        }
++    }
++
++    private fun renderReport(root: LinearLayout, context: Context, result: SafeRecipeReviewDiff.Result) {
++        val changes = filter.apply(result)
++        val review = card(context)
++        review.addView(label(context, text(R.string.SafeGramRecipeCompareSummary), true))
++        review.addView(label(context, format(R.string.SafeGramRecipeCompareCounts,
++            result.addedCount, result.removedCount, result.changedCount)))
++        review.addView(label(context, format(R.string.SafeGramRecipeCompareRequests,
++            result.requestsAdded, result.requestsRemoved)))
++        if (!result.sameFamily()) review.addView(label(context, text(R.string.SafeGramRecipeCompareFamily)))
++        if (result.changes.isEmpty()) {
++            review.addView(label(context, text(R.string.SafeGramRecipeCompareNoChanges)))
++        } else {
++            review.addView(button(context, format(R.string.SafeGramRecipeCompareFilter,
++                text(filterName(filter)))) { selectFilter() })
++            review.addView(label(context, format(R.string.SafeGramRecipeCompareShown, changes.size, result.changes.size)))
++        }
++        root.addView(review)
++        if (changes.isEmpty() && result.changes.isNotEmpty()) {
++            root.addView(label(context, text(R.string.SafeGramRecipeCompareNoMatch)))
++        }
++        for (change in changes) {
++            val row = card(context)
++            row.addView(label(context, change.key, true))
++            row.addView(label(context, format(R.string.SafeGramRecipeCompareChangeType,
++                text(kind(change.kind)), text(category(change.category)))))
++            row.addView(label(context, format(R.string.SafeGramRecipeCompareFrom,
++                change.beforeValue ?: text(R.string.SafeGramRecipeCompareAbsent))))
++            row.addView(label(context, format(R.string.SafeGramRecipeCompareTo,
++                change.afterValue ?: text(R.string.SafeGramRecipeCompareAbsent))))
++            row.addView(label(context, text(impact(change.impact))))
++            root.addView(row)
++        }
++    }
++
++    private fun selectFilter() {
++        val activity = parentActivity ?: return
++        val options = SafeGramRecipeCompareFilter.values()
++        val labels = Array<CharSequence>(options.size) { text(filterName(options[it])) }
++        showDialog(AlertDialog.Builder(activity, resourceProvider)
++            .setTitle(text(R.string.SafeGramRecipeCompareTypes))
++            .setItems(labels) { _, index ->
++                options.getOrNull(index)?.let { filter = it; render() }
++            }
++            .setNegativeButton(text(R.string.SafeGramRecipeCompareCancel), null)
++            .create())
++    }
++
++    private fun filterName(choice: SafeGramRecipeCompareFilter): Int = when (choice) {
++        SafeGramRecipeCompareFilter.ALL -> R.string.SafeGramRecipeCompareAll
++        SafeGramRecipeCompareFilter.ADDED -> R.string.SafeGramRecipeCompareAdded
++        SafeGramRecipeCompareFilter.REMOVED -> R.string.SafeGramRecipeCompareRemoved
++        SafeGramRecipeCompareFilter.CHANGED -> R.string.SafeGramRecipeCompareChanged
++        SafeGramRecipeCompareFilter.REQUESTS -> R.string.SafeGramRecipeCompareOnlyRequests
++    }
++
++    private fun kind(value: SafeRecipeReviewDiff.Kind): Int = when (value) {
++        SafeRecipeReviewDiff.Kind.ADDED -> R.string.SafeGramRecipeCompareAdded
++        SafeRecipeReviewDiff.Kind.REMOVED -> R.string.SafeGramRecipeCompareRemoved
++        SafeRecipeReviewDiff.Kind.CHANGED -> R.string.SafeGramRecipeCompareChanged
++    }
++
++    private fun category(value: SafeRecipeReviewDiff.Category): Int = when (value) {
++        SafeRecipeReviewDiff.Category.APPEARANCE_PRESET -> R.string.SafeGramRecipeComparePreset
++        SafeRecipeReviewDiff.Category.APPEARANCE_CONTROL -> R.string.SafeGramRecipeCompareControl
++        SafeRecipeReviewDiff.Category.SCREEN_HINT -> R.string.SafeGramRecipeCompareHint
++        SafeRecipeReviewDiff.Category.DRAFT_TRIM -> R.string.SafeGramRecipeCompareTrim
++        SafeRecipeReviewDiff.Category.DRAFT_EDIT -> R.string.SafeGramRecipeCompareDraftEdit
++        SafeRecipeReviewDiff.Category.DRAFT_ANALYSIS -> R.string.SafeGramRecipeCompareDraftAnalysis
++    }
++
++    private fun impact(value: SafeRecipeReviewDiff.Impact): Int = when (value) {
++        SafeRecipeReviewDiff.Impact.PRESENTATION_ONLY -> R.string.SafeGramRecipeComparePresentOnly
++        SafeRecipeReviewDiff.Impact.REQUEST_ADDED -> R.string.SafeGramRecipeCompareRequestAppears
++        SafeRecipeReviewDiff.Impact.REQUEST_REMOVED -> R.string.SafeGramRecipeCompareRequestLeaves
++        SafeRecipeReviewDiff.Impact.NO_REQUEST_CHANGE -> R.string.SafeGramRecipeCompareRequestSame
++    }
++}
++
++/** A large-text friendly picker listing only local shelf entries. */
++private class SafeGramRecipeComparePicker(
++    private val baseline: Boolean,
++    private val excluded: String?,
++    private val selected: (SafeRecipeShelf.Entry) -> Unit,
++) : SafeGramRecipeShelfScreen() {
++    private var body: LinearLayout? = null
++    private var snapshot: SafeRecipeShelf.Snapshot? = null
++    private var query = ""
++    private var error: SafeRecipeShelf.Code? = null
++    private var busy = false
++
++    override fun createView(context: Context): View = page(context, if (baseline) R.string.SafeGramRecipeCompareChooseBefore
++        else R.string.SafeGramRecipeCompareChooseAfter) { root ->
++        val header = card(context)
++        field(header, R.string.SafeGramRecipeCompareSearch, query, SafeRecipeShelf.MAX_QUERY).addTextChangedListener(object : TextWatcher {
++            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
++            override fun afterTextChanged(s: Editable?) = Unit
++            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
++                query = s?.toString().orEmpty()
++                listing()
++            }
++        })
++        root.addView(header)
++        body = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }.also { root.addView(it) }
++        listing()
++    }
++
++    override fun onResume() {
++        super.onResume()
++        refresh()
++    }
++
++    override fun clearViews() {
++        body = null
++        super.clearViews()
++    }
++
++    private fun refresh() {
++        val context = parentActivity ?: return
++        if (busy) return
++        busy = true
++        error = null
++        listing()
++        SafeGramRecipeShelfAccess.run(context, { it.load() }) { value, trouble ->
++            busy = false
++            if (!isFinished) {
++                snapshot = value
++                error = trouble
++                listing()
++            }
++        }
++    }
++
++    private fun listing() {
++        val root = body ?: return
++        val context = root.context
++        root.removeAllViews()
++        val data = snapshot
++        val failure = error
++        if (busy || data == null) {
++            root.addView(notice(context, if (failure == null) text(R.string.SafeGramRecipeCompareWorking)
++                else SafeGramRecipeShelfAccess.message(failure)))
++            if (failure != null) root.addView(button(context, text(R.string.SafeGramRecipeCompareRetry)) { refresh() })
++            return
++        }
++        val entries = data.search(query, null, null).filter { it.id != excluded }
++        if (entries.isEmpty()) {
++            val message = if (query.isBlank()) R.string.SafeGramRecipeCompareNoRecipes else R.string.SafeGramRecipeCompareNoMatch
++            root.addView(label(context, text(message)))
++        }
++        for (entry in entries) {
++            val row = card(context)
++            row.addView(label(context, entry.title, true))
++            row.addView(label(context, meta(entry)))
++            row.addView(button(context, text(R.string.SafeGramRecipeComparePick)) {
++                selected(entry)
++                finishFragment()
++            }.apply { contentDescription = format(R.string.SafeGramRecipeComparePickNamed, entry.title) })
++            root.addView(row)
++        }
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeCompareFilter.kt
+@@ -0,0 +1,21 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe
++
++/** Filter only the already validated comparison rows. This cannot change a recipe or a grant. */
++internal enum class SafeGramRecipeCompareFilter {
++    ALL, ADDED, REMOVED, CHANGED, REQUESTS;
++
++    fun apply(result: SafeRecipeReviewDiff.Result): List<SafeRecipeReviewDiff.Change> {
++        if (!result.valid()) return emptyList()
++        return when (this) {
++            ALL -> result.changes
++            ADDED -> result.changes.filter { it.kind == SafeRecipeReviewDiff.Kind.ADDED }
++            REMOVED -> result.changes.filter { it.kind == SafeRecipeReviewDiff.Kind.REMOVED }
++            CHANGED -> result.changes.filter { it.kind == SafeRecipeReviewDiff.Kind.CHANGED }
++            REQUESTS -> result.changes.filter {
++                it.impact == SafeRecipeReviewDiff.Impact.REQUEST_ADDED ||
++                    it.impact == SafeRecipeReviewDiff.Impact.REQUEST_REMOVED
++            }
++        }
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeRecipeReviewDiff.java
+@@ -0,0 +1,187 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe;
++
++import io.safegram.plugins.SafeDraftTools;
++import io.safegram.plugins.SafeHookPolicy;
++import io.safegram.plugins.SafeRecipeCodec;
++import io.safegram.plugins.SafeRecipeCodec.Format;
++
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.LinkedHashMap;
++import java.util.LinkedHashSet;
++import java.util.List;
++import java.util.Map;
++import java.util.Objects;
++import java.util.Set;
++
++/**
++ * Read-only differences between two validated built-in recipes. An added request is a change
++ * in recipe text, not a grant. No file I/O, evaluation, application or external data sources.
++ * Results retain allowlisted changed keys/values and sanitized diagnostics, never input text.
++ */
++public final class SafeRecipeReviewDiff {
++    public enum Kind { ADDED, REMOVED, CHANGED }
++
++    public enum Category {
++        APPEARANCE_PRESET, APPEARANCE_CONTROL, SCREEN_HINT, DRAFT_TRIM, DRAFT_EDIT, DRAFT_ANALYSIS
++    }
++
++    public enum Impact {
++        PRESENTATION_ONLY, REQUEST_ADDED, REQUEST_REMOVED, NO_REQUEST_CHANGE
++    }
++
++    private enum Family { APPEARANCE_PRESET, CONTROLS, HOOKS, TOOLS }
++
++    public static final class Problem {
++        public final SafeRecipeCodec.Code code;
++        /** One-based source line, or zero for a whole-recipe problem. */
++        public final int line;
++
++        private Problem(SafeRecipeCodec.Diagnostic diagnostic) {
++            code = diagnostic.code;
++            line = diagnostic.line;
++        }
++    }
++
++    public static final class Change {
++        public final String key;
++        /** null means the field was not present; literal "off" means it was explicitly disabled. */
++        public final String beforeValue, afterValue;
++        public final Kind kind;
++        public final Category category;
++        public final Impact impact;
++
++        private Change(String key, String beforeValue, String afterValue, Category category) {
++            this.key = key;
++            this.beforeValue = beforeValue;
++            this.afterValue = afterValue;
++            this.category = category;
++            kind = beforeValue == null ? Kind.ADDED : afterValue == null ? Kind.REMOVED : Kind.CHANGED;
++            impact = impact(category, beforeValue, afterValue);
++        }
++    }
++
++    public static final class Result {
++        public final Format beforeFormat, afterFormat;
++        public final List<Problem> beforeProblems, afterProblems;
++        public final boolean beforeDiagnosticsTruncated, afterDiagnosticsTruncated;
++        public final List<Change> changes;
++        public final int addedCount, removedCount, changedCount, requestsAdded, requestsRemoved;
++        private final boolean valid;
++
++        private Result(SafeRecipeCodec.Result before, SafeRecipeCodec.Result after, List<Change> changes) {
++            beforeFormat = before.format;
++            afterFormat = after.format;
++            beforeProblems = problems(before.diagnostics);
++            afterProblems = problems(after.diagnostics);
++            beforeDiagnosticsTruncated = before.diagnosticsTruncated;
++            afterDiagnosticsTruncated = after.diagnosticsTruncated;
++            valid = before.valid() && after.valid();
++            this.changes = immutable(changes);
++            int added = 0, removed = 0, changed = 0, requestAdds = 0, requestRemovals = 0;
++            for (Change change : changes) {
++                if (change.kind == Kind.ADDED) added++;
++                else if (change.kind == Kind.REMOVED) removed++;
++                else changed++;
++                if (change.impact == Impact.REQUEST_ADDED) requestAdds++;
++                if (change.impact == Impact.REQUEST_REMOVED) requestRemovals++;
++            }
++            addedCount = added;
++            removedCount = removed;
++            changedCount = changed;
++            requestsAdded = requestAdds;
++            requestsRemoved = requestRemovals;
++        }
++
++        public boolean valid() { return valid; }
++        public boolean sameFamily() { return valid && family(beforeFormat) == family(afterFormat); }
++    }
++
++    private SafeRecipeReviewDiff() {}
++
++    public static Result compare(String beforeText, String afterText) {
++        SafeRecipeCodec.Result before = SafeRecipeCodec.preflight(beforeText);
++        SafeRecipeCodec.Result after = SafeRecipeCodec.preflight(afterText);
++        if (!before.valid() || !after.valid()) return new Result(before, after, Collections.emptyList());
++
++        Map<String, String> oldValues = values(before.canonicalText);
++        Map<String, String> newValues = values(after.canonicalText);
++        List<Change> rows = new ArrayList<>();
++        if (family(before.format) == family(after.format)) {
++            // Stable schema order, never the order of user input. Visual versions share keys.
++            Set<String> keys = new LinkedHashSet<>(SafeRecipeCodec.fields(before.format).keySet());
++            keys.addAll(SafeRecipeCodec.fields(after.format).keySet());
++            for (String key : keys) {
++                String oldValue = oldValues.get(key), newValue = newValues.get(key);
++                if (!Objects.equals(oldValue, newValue)) {
++                    rows.add(new Change(key, oldValue, newValue, category(
++                            newValue == null ? before.format : after.format, key)));
++                }
++            }
++        } else {
++            // A matching spelling across different families never implies equivalent behavior.
++            oldValues.forEach((key, value) ->
++                    rows.add(new Change(key, value, null, category(before.format, key))));
++            newValues.forEach((key, value) ->
++                    rows.add(new Change(key, null, value, category(after.format, key))));
++        }
++        return new Result(before, after, rows);
++    }
++
++    private static Map<String, String> values(String canonical) {
++        Map<String, String> values = new LinkedHashMap<>();
++        String[] lines = canonical.split("\n");
++        for (int i = 1; i < lines.length; i++) {
++            int equals = lines[i].indexOf('=');
++            values.put(lines[i].substring(0, equals), lines[i].substring(equals + 1));
++        }
++        return values;
++    }
++
++    private static Family family(Format format) {
++        return switch (format) {
++            case VISUAL_V1, VISUAL_V2, VISUAL_V3 -> Family.APPEARANCE_PRESET;
++            case CONTROLS_V1 -> Family.CONTROLS;
++            case HOOKS_V1 -> Family.HOOKS;
++            case TOOLS_V1 -> Family.TOOLS;
++        };
++    }
++
++    private static Category category(Format format, String key) {
++        return switch (family(format)) {
++            case APPEARANCE_PRESET -> Category.APPEARANCE_PRESET;
++            case CONTROLS -> Category.APPEARANCE_CONTROL;
++            case HOOKS -> SafeHookPolicy.Event.DRAFT_TRIM.key.equals(key) ? Category.DRAFT_TRIM : Category.SCREEN_HINT;
++            case TOOLS -> {
++                SafeDraftTools.Action action = SafeDraftTools.Action.fromKey(key);
++                if (action == null) throw new AssertionError("validated key outside draft catalog");
++                yield action.analysis ? Category.DRAFT_ANALYSIS : Category.DRAFT_EDIT;
++            }
++        };
++    }
++
++    private static Impact impact(Category category, String before, String after) {
++        if (category == Category.APPEARANCE_PRESET) return Impact.PRESENTATION_ONLY;
++        String request = switch (category) {
++            case SCREEN_HINT -> "hint";
++            case DRAFT_TRIM -> "trim";
++            case DRAFT_EDIT, DRAFT_ANALYSIS, APPEARANCE_CONTROL -> "request";
++            case APPEARANCE_PRESET -> throw new AssertionError("preset is not a request");
++        };
++        boolean previouslyRequested = request.equals(before);
++        boolean nowRequested = request.equals(after);
++        if (previouslyRequested == nowRequested) return Impact.NO_REQUEST_CHANGE;
++        return nowRequested ? Impact.REQUEST_ADDED : Impact.REQUEST_REMOVED;
++    }
++
++    private static List<Problem> problems(List<SafeRecipeCodec.Diagnostic> diagnostics) {
++        List<Problem> result = new ArrayList<>(diagnostics.size());
++        for (SafeRecipeCodec.Diagnostic problem : diagnostics) result.add(new Problem(problem));
++        return immutable(result);
++    }
++
++    private static <T> List<T> immutable(List<T> values) {
++        return values.isEmpty() ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(values));
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_palette.xml
+@@ -0,0 +1,68 @@
++<resources>
++    <string name="sg_palette_title">Palette and contrast</string>
++    <string name="sg_palette_summary">Try colors and check readability without changing your theme.</string>
++    <string name="sg_palette_intro">This sample chat isn’t connected to your messages. Preview colors never change the app theme.</string>
++    <string name="sg_palette_pick_preset">Choose a preview palette</string>
++    <string name="sg_palette_current_preset">Palette: %1$s</string>
++    <string name="sg_palette_day">Light</string>
++    <string name="sg_palette_night">Dark</string>
++    <string name="sg_palette_high">High contrast</string>
++    <string name="sg_palette_saved">Saved copy</string>
++    <string name="sg_palette_edited">Custom preview</string>
++    <string name="sg_palette_sample">Chat preview</string>
++    <string name="sg_palette_chat_title">Lena</string>
++    <string name="sg_palette_chat_subtitle">Demo conversation</string>
++    <string name="sg_palette_incoming">Let’s meet at the library at 11.</string>
++    <string name="sg_palette_outgoing">Sounds good. I’ll bring the book.</string>
++    <string name="sg_palette_sample_setting">Chat appearance</string>
++    <string name="sg_palette_sample_setting_info">Settings card · sample</string>
++    <string name="sg_palette_sample_accent">Accent label</string>
++    <string name="sg_palette_editor">Edit preview colors</string>
++    <string name="sg_palette_pick_role">Choose an element</string>
++    <string name="sg_palette_current_role">Editing: %1$s</string>
++    <string name="sg_palette_hex">Color in HEX format</string>
++    <string name="sg_palette_preview_change">Use in preview</string>
++    <string name="sg_palette_invalid_hex">Enter 6 hexadecimal digits, for example #1264D0.</string>
++    <string name="sg_palette_preview_only">Preview updated. The app theme didn’t change.</string>
++    <string name="sg_palette_quick_accents">Quick accent colors</string>
++    <string name="sg_palette_swatch_blue">Blue</string>
++    <string name="sg_palette_swatch_teal">Teal</string>
++    <string name="sg_palette_swatch_violet">Violet</string>
++    <string name="sg_palette_swatch_accessible">Preview accent: %1$s, %2$s</string>
++    <string name="sg_palette_report">Contrast check</string>
++    <string name="sg_palette_report_detail">Ratios are measured on this sample. Text needs 4.5:1 for AA; the icon needs 3:1. This isn’t a check of every app screen.</string>
++    <string name="sg_palette_report_count">Meet the minimum: %1$d of %2$d</string>
++    <string name="sg_palette_ratio">%1$.2f:1 · minimum %2$.1f:1 · %3$s</string>
++    <string name="sg_palette_below">below AA</string>
++    <string name="sg_palette_aa">AA</string>
++    <string name="sg_palette_aaa">AAA</string>
++    <string name="sg_palette_suggestion">Suggest a readable color</string>
++    <string name="sg_palette_suggestion_detail">%1$s: %2$s → %3$s. This pair improves to %4$.2f:1. Other ratios can change. Only the preview will update.</string>
++    <string name="sg_palette_no_suggestion">No adjustment was found for this pair. Try changing the colors by hand.</string>
++    <string name="sg_palette_save">Save preview copy</string>
++    <string name="sg_palette_overwrite">Replace the previously saved preview copy? The app theme won’t change.</string>
++    <string name="sg_palette_cancel">Cancel</string>
++    <string name="sg_palette_replace">Replace copy</string>
++    <string name="sg_palette_saved_notice">Preview copy saved on this device. The app theme didn’t change.</string>
++    <string name="sg_palette_same_notice">This preview is already saved.</string>
++    <string name="sg_palette_delete">Delete saved copy</string>
++    <string name="sg_palette_delete_detail">Only the saved copy will be removed. The preview on this screen stays open.</string>
++    <string name="sg_palette_deleted_notice">The saved copy was removed.</string>
++    <string name="sg_palette_background">Chat wallpaper and settings background</string>
++    <string name="sg_palette_surface">Header background</string>
++    <string name="sg_palette_text">Main text</string>
++    <string name="sg_palette_secondary">Secondary text</string>
++    <string name="sg_palette_accent">Accent</string>
++    <string name="sg_palette_incoming_surface">Incoming bubble</string>
++    <string name="sg_palette_outgoing_surface">Outgoing bubble</string>
++    <string name="sg_palette_incoming_text">Incoming message text</string>
++    <string name="sg_palette_outgoing_text">Outgoing message text</string>
++    <string name="sg_palette_header_title">Header title</string>
++    <string name="sg_palette_header_secondary">Header subtitle</string>
++    <string name="sg_palette_settings_text">Settings labels</string>
++    <string name="sg_palette_settings_secondary">Settings descriptions</string>
++    <string name="sg_palette_incoming_message">Incoming message</string>
++    <string name="sg_palette_outgoing_message">Outgoing message</string>
++    <string name="sg_palette_accent_text">Accent text on header</string>
++    <string name="sg_palette_accent_icon">Accent icon on wallpaper</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_recipe_compare.xml
+@@ -0,0 +1,51 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramRecipeCompareTitle">Compare recipes</string>
++    <string name="SafeGramRecipeComparePurpose">Choose two saved recipes. SafeGram compares rules, not names, categories or tags.</string>
++    <string name="SafeGramRecipeCompareAuthority">Comparison does not grant or revoke permissions and does not install or run recipes.</string>
++    <string name="SafeGramRecipeCompareRun">Compare rules</string>
++    <string name="SafeGramRecipeCompareSwap">Swap recipes</string>
++    <string name="SafeGramRecipeCompareBefore">Baseline recipe</string>
++    <string name="SafeGramRecipeCompareAfter">Comparison recipe</string>
++    <string name="SafeGramRecipeCompareNotSelected">No recipe selected.</string>
++    <string name="SafeGramRecipeCompareChooseBefore">Choose baseline</string>
++    <string name="SafeGramRecipeCompareChooseAfter">Choose second recipe</string>
++    <string name="SafeGramRecipeCompareWorking">Reading on this device…</string>
++    <string name="SafeGramRecipeCompareInvalid">One recipe did not pass validation. Changes are not shown.</string>
++    <string name="SafeGramRecipeCompareStale">A selected recipe was changed or removed. Select recipes again.</string>
++    <string name="SafeGramRecipeCompareReady">Comparison ready.</string>
++    <string name="SafeGramRecipeCompareSummary">Comparison summary</string>
++    <string name="SafeGramRecipeCompareCounts">Added: %1$d. Removed: %2$d. Changed: %3$d.</string>
++    <string name="SafeGramRecipeCompareRequests">New requests in the recipes: %1$d. Removed requests: %2$d.</string>
++    <string name="SafeGramRecipeCompareFamily">The formats belong to different families. Rules from one recipe are shown as removed and rules from the other as added.</string>
++    <string name="SafeGramRecipeCompareNoChanges">These recipes have identical rules.</string>
++    <string name="SafeGramRecipeCompareFilter">Show: %1$s</string>
++    <string name="SafeGramRecipeCompareShown">Showing %1$d of %2$d changes.</string>
++    <string name="SafeGramRecipeCompareNoMatch">No matches.</string>
++    <string name="SafeGramRecipeCompareChangeType">%1$s · %2$s</string>
++    <string name="SafeGramRecipeCompareFrom">Before: %1$s</string>
++    <string name="SafeGramRecipeCompareTo">After: %1$s</string>
++    <string name="SafeGramRecipeCompareAbsent">not set</string>
++    <string name="SafeGramRecipeCompareTypes">Change type</string>
++    <string name="SafeGramRecipeCompareCancel">Cancel</string>
++    <string name="SafeGramRecipeCompareAll">All changes</string>
++    <string name="SafeGramRecipeCompareAdded">Added</string>
++    <string name="SafeGramRecipeCompareRemoved">Removed</string>
++    <string name="SafeGramRecipeCompareChanged">Changed</string>
++    <string name="SafeGramRecipeCompareOnlyRequests">Request changes</string>
++    <string name="SafeGramRecipeComparePreset">Appearance</string>
++    <string name="SafeGramRecipeCompareControl">Interface control</string>
++    <string name="SafeGramRecipeCompareHint">Screen hint</string>
++    <string name="SafeGramRecipeCompareTrim">Trim draft</string>
++    <string name="SafeGramRecipeCompareDraftEdit">Draft edit</string>
++    <string name="SafeGramRecipeCompareDraftAnalysis">Draft analysis</string>
++    <string name="SafeGramRecipeComparePresentOnly">Appearance only; this rule does not request permissions.</string>
++    <string name="SafeGramRecipeCompareRequestAppears">The recipe adds a request. No permission was granted.</string>
++    <string name="SafeGramRecipeCompareRequestLeaves">The recipe removes a request. Current permissions did not change.</string>
++    <string name="SafeGramRecipeCompareRequestSame">The change neither adds nor removes a request.</string>
++    <string name="SafeGramRecipeCompareSearch">Search shelf</string>
++    <string name="SafeGramRecipeCompareRetry">Retry</string>
++    <string name="SafeGramRecipeCompareNoRecipes">There is no other saved recipe. Save another recipe to the shelf first.</string>
++    <string name="SafeGramRecipeComparePick">Choose this recipe</string>
++    <string name="SafeGramRecipeComparePickNamed">Choose recipe “%1$s”</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_workshop_profiles.xml
+@@ -0,0 +1,40 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramWorkshopProfiles">Saved sequences</string>
++    <string name="SafeGramWorkshopDetails">Saved sequence</string>
++    <string name="SafeGramWorkshopProfilesIntro">Keep reusable sequences of built-in steps. Only a name, a description, and the steps are stored on this device. Text you enter and its results are never saved.</string>
++    <string name="SafeGramWorkshopProfilesReading">Updating saved sequences…</string>
++    <string name="SafeGramWorkshopProfilesRetry">Try again</string>
++    <string name="SafeGramWorkshopProfileSaveCurrent">Save workshop steps</string>
++    <string name="SafeGramWorkshopProfileNoSource">Add steps in the workshop to save a sequence.</string>
++    <string name="SafeGramWorkshopProfilesEmpty">Nothing saved yet.</string>
++    <string name="SafeGramWorkshopProfilesCount">Saved: %1$d</string>
++    <string name="SafeGramWorkshopSort">Sort: %1$s</string>
++    <string name="SafeGramWorkshopSortTitle">Sort saved sequences</string>
++    <string name="SafeGramWorkshopSortRecent">Most recently edited</string>
++    <string name="SafeGramWorkshopSortName">By name</string>
++    <string name="SafeGramWorkshopSortSize">By number of steps</string>
++    <string name="SafeGramWorkshopProfileRow">%1$s · Steps: %2$d</string>
++    <string name="SafeGramWorkshopUseNote">Loading replaces the steps in your workshop, not your text. You can undo it. Nothing runs until you choose Preview.</string>
++    <string name="SafeGramWorkshopUse">Load steps</string>
++    <string name="SafeGramWorkshopStepsPreview">Sequence preview</string>
++    <string name="SafeGramWorkshopProfileEdit">Edit name and description</string>
++    <string name="SafeGramWorkshopReplace">Replace with workshop steps</string>
++    <string name="SafeGramWorkshopReplaceNote">Replace this saved sequence with the current workshop steps? The name and description remain unchanged.</string>
++    <string name="SafeGramWorkshopProfileDelete">Delete saved sequence</string>
++    <string name="SafeGramWorkshopDeleteNote">This removes only the saved sequence. The text and steps currently in the workshop are not changed.</string>
++    <string name="SafeGramWorkshopNameField">Sequence name</string>
++    <string name="SafeGramWorkshopDescriptionField">Short description (optional)</string>
++    <string name="SafeGramWorkshopMetadataHint">One line each. Name up to %1$d characters; description up to %2$d.</string>
++    <string name="SafeGramWorkshopProfileSave">Save</string>
++    <string name="SafeGramWorkshopProfileSaved">Sequence saved on this device.</string>
++    <string name="SafeGramWorkshopProfileRemoved">Saved sequence removed.</string>
++    <string name="SafeGramWorkshopProfileInvalidName">Enter a name and check that both fields fit on one line.</string>
++    <string name="SafeGramWorkshopProfileInvalidSteps">The sequence contains a step that cannot be saved.</string>
++    <string name="SafeGramWorkshopProfileDuplicate">A saved sequence already uses this name. Choose a different name.</string>
++    <string name="SafeGramWorkshopProfileLimit">The library is full. Delete an unused sequence to save a new one.</string>
++    <string name="SafeGramWorkshopProfileChanged">This sequence changed since you opened it. Review it again.</string>
++    <string name="SafeGramWorkshopProfileUnreadable">The saved library cannot be read. Its contents were not replaced.</string>
++    <string name="SafeGramWorkshopProfileIo">Could not access the saved sequences on this device.</string>
++    <string name="SafeGramWorkshopProfilesOldAndroid">Saved sequences require Android 8 or newer.</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_palette.xml
+@@ -0,0 +1,68 @@
++<resources>
++    <string name="sg_palette_title">Палитра и контраст</string>
++    <string name="sg_palette_summary">Примерьте цвета и проверьте читаемость, не меняя тему.</string>
++    <string name="sg_palette_intro">Это вымышленный чат. Цвета предпросмотра не меняют тему приложения.</string>
++    <string name="sg_palette_pick_preset">Выбрать палитру предпросмотра</string>
++    <string name="sg_palette_current_preset">Палитра: %1$s</string>
++    <string name="sg_palette_day">Светлая</string>
++    <string name="sg_palette_night">Тёмная</string>
++    <string name="sg_palette_high">Высококонтрастная</string>
++    <string name="sg_palette_saved">Сохранённая копия</string>
++    <string name="sg_palette_edited">Свой предпросмотр</string>
++    <string name="sg_palette_sample">Пример чата</string>
++    <string name="sg_palette_chat_title">Лена</string>
++    <string name="sg_palette_chat_subtitle">Вымышленный разговор</string>
++    <string name="sg_palette_incoming">Встретимся у библиотеки в 11.</string>
++    <string name="sg_palette_outgoing">Договорились. Я захвачу книгу.</string>
++    <string name="sg_palette_sample_setting">Оформление чата</string>
++    <string name="sg_palette_sample_setting_info">Карточка настроек · пример</string>
++    <string name="sg_palette_sample_accent">Цветной текст</string>
++    <string name="sg_palette_editor">Цвета предпросмотра</string>
++    <string name="sg_palette_pick_role">Выбрать элемент</string>
++    <string name="sg_palette_current_role">Элемент: %1$s</string>
++    <string name="sg_palette_hex">Цвет в формате HEX</string>
++    <string name="sg_palette_preview_change">Показать в предпросмотре</string>
++    <string name="sg_palette_invalid_hex">Введите 6 шестнадцатеричных цифр, например #1264D0.</string>
++    <string name="sg_palette_preview_only">Предпросмотр обновлён. Тема приложения не изменилась.</string>
++    <string name="sg_palette_quick_accents">Быстрые цвета акцента</string>
++    <string name="sg_palette_swatch_blue">Синий</string>
++    <string name="sg_palette_swatch_teal">Бирюза</string>
++    <string name="sg_palette_swatch_violet">Лиловый</string>
++    <string name="sg_palette_swatch_accessible">Акцент предпросмотра: %1$s, %2$s</string>
++    <string name="sg_palette_report">Проверка контраста</string>
++    <string name="sg_palette_report_detail">Проверка только для примера. Для AA тексту нужно 4,5:1, значку — 3:1. Это не оценка всех экранов приложения.</string>
++    <string name="sg_palette_report_count">Достигли минимума: %1$d из %2$d</string>
++    <string name="sg_palette_ratio">%1$.2f:1 · минимум %2$.1f:1 · %3$s</string>
++    <string name="sg_palette_below">ниже AA</string>
++    <string name="sg_palette_aa">AA</string>
++    <string name="sg_palette_aaa">AAA</string>
++    <string name="sg_palette_suggestion">Подобрать читаемый цвет</string>
++    <string name="sg_palette_suggestion_detail">%1$s: %2$s → %3$s. Контраст этой пары станет %4$.2f:1. Остальные пары могут измениться. Обновится только предпросмотр.</string>
++    <string name="sg_palette_no_suggestion">Для этой пары не удалось подобрать цвет. Попробуйте изменить цвета вручную.</string>
++    <string name="sg_palette_save">Сохранить копию предпросмотра</string>
++    <string name="sg_palette_overwrite">Заменить сохранённую копию предпросмотра? Тема приложения не изменится.</string>
++    <string name="sg_palette_cancel">Отмена</string>
++    <string name="sg_palette_replace">Заменить копию</string>
++    <string name="sg_palette_saved_notice">Копия сохранена на этом устройстве. Тема приложения не изменилась.</string>
++    <string name="sg_palette_same_notice">Этот предпросмотр уже сохранён.</string>
++    <string name="sg_palette_delete">Удалить сохранённую копию</string>
++    <string name="sg_palette_delete_detail">Удалится только сохранённая копия. Текущий предпросмотр останется на экране.</string>
++    <string name="sg_palette_deleted_notice">Сохранённая копия удалена.</string>
++    <string name="sg_palette_background">Обои чата и фон настроек</string>
++    <string name="sg_palette_surface">Фон шапки</string>
++    <string name="sg_palette_text">Основной текст</string>
++    <string name="sg_palette_secondary">Дополнительный текст</string>
++    <string name="sg_palette_accent">Акцент</string>
++    <string name="sg_palette_incoming_surface">Пузырь входящего сообщения</string>
++    <string name="sg_palette_outgoing_surface">Пузырь исходящего сообщения</string>
++    <string name="sg_palette_incoming_text">Текст входящего сообщения</string>
++    <string name="sg_palette_outgoing_text">Текст исходящего сообщения</string>
++    <string name="sg_palette_header_title">Заголовок в шапке</string>
++    <string name="sg_palette_header_secondary">Подпись в шапке</string>
++    <string name="sg_palette_settings_text">Названия настроек</string>
++    <string name="sg_palette_settings_secondary">Описания настроек</string>
++    <string name="sg_palette_incoming_message">Входящее сообщение</string>
++    <string name="sg_palette_outgoing_message">Исходящее сообщение</string>
++    <string name="sg_palette_accent_text">Акцентный текст на фоне шапки</string>
++    <string name="sg_palette_accent_icon">Акцентный значок на обоях</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_recipe_compare.xml
+@@ -0,0 +1,51 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramRecipeCompareTitle">Сравнение наборов</string>
++    <string name="SafeGramRecipeComparePurpose">Выбери два сохранённых набора. SafeGram сравнит правила, а не названия, категории или метки.</string>
++    <string name="SafeGramRecipeCompareAuthority">Сравнение не выдаёт и не отзывает разрешения, не устанавливает и не запускает наборы.</string>
++    <string name="SafeGramRecipeCompareRun">Сравнить правила</string>
++    <string name="SafeGramRecipeCompareSwap">Поменять наборы местами</string>
++    <string name="SafeGramRecipeCompareBefore">Исходный набор</string>
++    <string name="SafeGramRecipeCompareAfter">Сравниваемый набор</string>
++    <string name="SafeGramRecipeCompareNotSelected">Набор не выбран.</string>
++    <string name="SafeGramRecipeCompareChooseBefore">Выбрать исходный набор</string>
++    <string name="SafeGramRecipeCompareChooseAfter">Выбрать второй набор</string>
++    <string name="SafeGramRecipeCompareWorking">Читаем данные на этом устройстве…</string>
++    <string name="SafeGramRecipeCompareInvalid">Один из наборов не прошёл проверку. Показывать изменения небезопасно.</string>
++    <string name="SafeGramRecipeCompareStale">Один из выбранных наборов изменился или удалён. Выбери заново.</string>
++    <string name="SafeGramRecipeCompareReady">Сравнение готово.</string>
++    <string name="SafeGramRecipeCompareSummary">Итоги сравнения</string>
++    <string name="SafeGramRecipeCompareCounts">Добавлено: %1$d. Удалено: %2$d. Изменено: %3$d.</string>
++    <string name="SafeGramRecipeCompareRequests">В тексте наборов новых запросов: %1$d. Убранных запросов: %2$d.</string>
++    <string name="SafeGramRecipeCompareFamily">Форматы относятся к разным типам. Правила одного набора показаны как убранные, другого — как добавленные.</string>
++    <string name="SafeGramRecipeCompareNoChanges">Правила этих наборов совпадают.</string>
++    <string name="SafeGramRecipeCompareFilter">Показывать: %1$s</string>
++    <string name="SafeGramRecipeCompareShown">Показано %1$d из %2$d изменений.</string>
++    <string name="SafeGramRecipeCompareNoMatch">Нет совпадений.</string>
++    <string name="SafeGramRecipeCompareChangeType">%1$s · %2$s</string>
++    <string name="SafeGramRecipeCompareFrom">До: %1$s</string>
++    <string name="SafeGramRecipeCompareTo">После: %1$s</string>
++    <string name="SafeGramRecipeCompareAbsent">не указано</string>
++    <string name="SafeGramRecipeCompareTypes">Тип изменений</string>
++    <string name="SafeGramRecipeCompareCancel">Отмена</string>
++    <string name="SafeGramRecipeCompareAll">Все изменения</string>
++    <string name="SafeGramRecipeCompareAdded">Добавлено</string>
++    <string name="SafeGramRecipeCompareRemoved">Удалено</string>
++    <string name="SafeGramRecipeCompareChanged">Изменено</string>
++    <string name="SafeGramRecipeCompareOnlyRequests">Изменения запросов</string>
++    <string name="SafeGramRecipeComparePreset">Внешний вид</string>
++    <string name="SafeGramRecipeCompareControl">Настройка интерфейса</string>
++    <string name="SafeGramRecipeCompareHint">Подсказка экрана</string>
++    <string name="SafeGramRecipeCompareTrim">Обрезка черновика</string>
++    <string name="SafeGramRecipeCompareDraftEdit">Правка черновика</string>
++    <string name="SafeGramRecipeCompareDraftAnalysis">Анализ черновика</string>
++    <string name="SafeGramRecipeComparePresentOnly">Только оформление; это правило не запрашивает разрешений.</string>
++    <string name="SafeGramRecipeCompareRequestAppears">В наборе появился запрос. Разрешение не выдано.</string>
++    <string name="SafeGramRecipeCompareRequestLeaves">Из набора убрали запрос. Действующие разрешения не изменены.</string>
++    <string name="SafeGramRecipeCompareRequestSame">Изменение не добавляет и не убирает запрос.</string>
++    <string name="SafeGramRecipeCompareSearch">Поиск по полке</string>
++    <string name="SafeGramRecipeCompareRetry">Повторить</string>
++    <string name="SafeGramRecipeCompareNoRecipes">Нет другого сохранённого набора. Сначала сохрани его на полку.</string>
++    <string name="SafeGramRecipeComparePick">Выбрать этот набор</string>
++    <string name="SafeGramRecipeComparePickNamed">Выбрать набор «%1$s»</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_workshop_profiles.xml
+@@ -0,0 +1,40 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramWorkshopProfiles">Сохранённые наборы</string>
++    <string name="SafeGramWorkshopDetails">Сохранённый набор</string>
++    <string name="SafeGramWorkshopProfilesIntro">Сохраняй порядок встроенных шагов для повторного использования. На устройстве остаются только название, описание и шаги. Исходный текст и результат не сохраняются.</string>
++    <string name="SafeGramWorkshopProfilesReading">Обновляются сохранённые наборы…</string>
++    <string name="SafeGramWorkshopProfilesRetry">Проверить снова</string>
++    <string name="SafeGramWorkshopProfileSaveCurrent">Сохранить шаги мастерской</string>
++    <string name="SafeGramWorkshopProfileNoSource">Чтобы сохранить набор, добавь шаги в мастерской.</string>
++    <string name="SafeGramWorkshopProfilesEmpty">Пока нет сохранённых наборов.</string>
++    <string name="SafeGramWorkshopProfilesCount">Сохранено: %1$d</string>
++    <string name="SafeGramWorkshopSort">Сортировка: %1$s</string>
++    <string name="SafeGramWorkshopSortTitle">Сортировка наборов</string>
++    <string name="SafeGramWorkshopSortRecent">Недавно изменённые</string>
++    <string name="SafeGramWorkshopSortName">По названию</string>
++    <string name="SafeGramWorkshopSortSize">По числу шагов</string>
++    <string name="SafeGramWorkshopProfileRow">%1$s · Шагов: %2$d</string>
++    <string name="SafeGramWorkshopUseNote">Загрузка заменит только шаги в мастерской. Твой текст не изменится. Загрузку можно отменить. Шаги не запустятся без предпросмотра.</string>
++    <string name="SafeGramWorkshopUse">Загрузить шаги</string>
++    <string name="SafeGramWorkshopStepsPreview">Предпросмотр шагов</string>
++    <string name="SafeGramWorkshopProfileEdit">Изменить название и описание</string>
++    <string name="SafeGramWorkshopReplace">Заменить шагами мастерской</string>
++    <string name="SafeGramWorkshopReplaceNote">Заменить шаги в этом наборе шагами из мастерской? Название и описание останутся прежними.</string>
++    <string name="SafeGramWorkshopProfileDelete">Удалить набор</string>
++    <string name="SafeGramWorkshopDeleteNote">Удалится только сохранённый набор. Текст и текущие шаги мастерской не изменятся.</string>
++    <string name="SafeGramWorkshopNameField">Название набора</string>
++    <string name="SafeGramWorkshopDescriptionField">Краткое описание (необязательно)</string>
++    <string name="SafeGramWorkshopMetadataHint">По одной строке. Название до %1$d символов, описание до %2$d.</string>
++    <string name="SafeGramWorkshopProfileSave">Сохранить</string>
++    <string name="SafeGramWorkshopProfileSaved">Набор сохранён на устройстве.</string>
++    <string name="SafeGramWorkshopProfileRemoved">Сохранённый набор удалён.</string>
++    <string name="SafeGramWorkshopProfileInvalidName">Введи название и проверь, что каждое поле занимает одну строку.</string>
++    <string name="SafeGramWorkshopProfileInvalidSteps">В наборе есть шаг, который нельзя сохранить.</string>
++    <string name="SafeGramWorkshopProfileDuplicate">Набор с таким названием уже есть. Выбери другое название.</string>
++    <string name="SafeGramWorkshopProfileLimit">Полка заполнена. Удали ненужный набор, чтобы сохранить новый.</string>
++    <string name="SafeGramWorkshopProfileChanged">Набор изменился после открытия. Проверь его ещё раз.</string>
++    <string name="SafeGramWorkshopProfileUnreadable">Не удалось прочитать полку. Её содержимое не заменено.</string>
++    <string name="SafeGramWorkshopProfileIo">Не удалось обратиться к сохранённым наборам на устройстве.</string>
++    <string name="SafeGramWorkshopProfilesOldAndroid">Сохранение наборов доступно начиная с Android 8.</string>
++</resources>
+--- /dev/null
++++ b/Tools/safegram/PalettePlaygroundTest.java
+@@ -0,0 +1,122 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++import io.safegram.appearance.PalettePlayground;
++import io.safegram.appearance.PalettePlayground.Palette;
++import io.safegram.appearance.PalettePlayground.Pair;
++import io.safegram.appearance.PalettePlayground.Preset;
++import io.safegram.appearance.PalettePlayground.Role;
++import io.safegram.appearance.PaletteStore;
++
++import java.util.List;
++import java.util.Random;
++
++public final class PalettePlaygroundTest {
++    private static final int WHITE = 0xffffffff;
++    private static final int BLACK = 0xff000000;
++    private static int checks;
++
++    public static void main(String[] args) {
++        close(PalettePlayground.luminance(0xffff0000), 0.2126);
++        close(PalettePlayground.luminance(0xff00ff00), 0.7152);
++        close(PalettePlayground.luminance(0xff0000ff), 0.0722);
++        close(PalettePlayground.luminance(0xff0a0a0a), (10.0 / 255) / 12.92);
++        close(PalettePlayground.luminance(0xff0b0b0b), Math.pow((11.0 / 255 + 0.055) / 1.055, 2.4));
++        close(PalettePlayground.contrast(WHITE, BLACK), 21);
++        close(PalettePlayground.contrast(BLACK, WHITE), 21);
++        close(PalettePlayground.contrast(WHITE, WHITE), 1);
++        check(PalettePlayground.parseHex("#0a11Fd") == 0xff0a11fd);
++        check(PalettePlayground.parseHex("bbccef") == 0xffbbccef);
++        check(PalettePlayground.formatHex(0xff00a1f4).equals("#00A1F4"));
++        rejects(() -> PalettePlayground.parseHex(null));
++        for (String value : List.of("#FFF", "#90909090", " blue", "#01234g", "#ＦＦ００００", "#123456\n", "##ABCDEF")) {
++            rejects(() -> PalettePlayground.parseHex(value));
++        }
++        rejects(() -> PalettePlayground.luminance(0x00ffffff));
++        rejects(() -> PalettePlayground.formatHex(0x7fffffff));
++        rejects(() -> Preset.DAY.palette().with(Role.TEXT, 0x7fffffff));
++
++        for (Preset preset : Preset.values()) {
++            var measurements = PalettePlayground.evaluate(preset.palette());
++            check(measurements.size() == Pair.values().length);
++            for (var finding : measurements) {
++                check(finding.aa);
++                if (preset == Preset.HIGH_CONTRAST) check(!finding.pair.text || finding.aaa);
++            }
++        }
++        Palette day = Preset.DAY.palette();
++        Palette boundary = day.with(Role.SURFACE, WHITE).with(Role.TEXT, 0xff777777);
++        check(!finding(boundary, Pair.HEADER_TITLE).aa);
++        check(finding(boundary.with(Role.TEXT, 0xff767676), Pair.HEADER_TITLE).aa);
++        var icon = finding(day.with(Role.ACCENT, BLACK).with(Role.BACKGROUND, WHITE), Pair.ACCENT_ICON);
++        check(icon.aa && !icon.aaa);
++        var strong = PalettePlayground.suggest(boundary, Pair.HEADER_TITLE);
++        check(strong != null && strong.enhanced && strong.changedRole == Role.TEXT);
++        check(PalettePlayground.suggest(strong.palette, Pair.HEADER_TITLE) == null);
++        Palette moderate = day.with(Role.TEXT, 0xff888888).with(Role.SURFACE, 0xff888888);
++        var fallback = PalettePlayground.suggest(moderate, Pair.HEADER_TITLE);
++        check(fallback != null && !fallback.enhanced && fallback.ratio >= 4.5);
++        Palette unavoidable = day.with(Role.TEXT, WHITE).with(Role.SURFACE, WHITE).with(Role.BACKGROUND, 0xff565656);
++        check(finding(unavoidable, Pair.SETTINGS_TEXT).aa);
++        check(PalettePlayground.suggest(unavoidable, Pair.HEADER_TITLE) == null);
++
++        Random rng = new Random(1651233);
++        int found = 0;
++        for (int i = 0; i < 960; i++) {
++            Pair p = Pair.values()[i % Pair.values().length];
++            Palette source = Preset.values()[i % Preset.values().length].palette()
++                .with(p.foreground, 0xff000000 | rng.nextInt(1 << 24))
++                .with(p.background, 0xff000000 | rng.nextInt(1 << 24));
++            var proposal = PalettePlayground.suggest(source, p);
++            if (proposal == null) continue;
++            ++found;
++            check(!finding(source, p).aa && finding(proposal.palette, p).aa);
++            check(proposal.pair == p && proposal.changedRole == p.foreground);
++            for (Role role : Role.values()) {
++                check((source.get(role) != proposal.palette.get(role)) == (role == p.foreground));
++            }
++            for (Pair other : Pair.values()) {
++                check(!finding(source, other).aa || finding(proposal.palette, other).aa);
++            }
++        }
++        check(found > 100);
++
++        Backend data = new Backend();
++        PaletteStore store = new PaletteStore(data);
++        check(store.load() == null && !store.reset() && data.writes == 0);
++        Palette edited = day.with(Role.TEXT, 0xff123456);
++        check(day.get(Role.TEXT) == 0xff172b4a && data.writes == 0);
++        check(store.save(edited) && data.writes == 1);
++        check(store.load().equals(edited) && edited.hashCode() == store.load().hashCode());
++        check(!store.save(edited) && data.writes == 1);
++        String saved = data.value;
++        for (String invalid : List.of(saved.replace("-v1", "-v99"), saved.replace("|TEXT=", "|URL="),
++                saved.replace("|TEXT=", "|SURFACE="), saved.replace("#123456", "#1234"), saved + "|x",
++                saved.replace("#123456", "#80123456"), "x".repeat(385))) {
++            data.value = invalid;
++            check(store.load() == null && invalid.equals(data.value) && data.writes == 1);
++        }
++        check(store.reset() && data.writes == 2 && store.load() == null);
++        check(store.save(Preset.NIGHT.palette()) && store.load().equals(Preset.NIGHT.palette()));
++        System.out.println("PalettePlayground: " + checks + " checks passed; " + found + " suggestions verified");
++    }
++
++    private static PalettePlayground.Finding finding(Palette palette, Pair pair) {
++        return PalettePlayground.evaluate(palette).get(pair.ordinal());
++    }
++
++    private static void close(double actual, double expected) { check(Math.abs(actual - expected) < 1e-10); }
++    private static void check(boolean condition) {
++        if (!condition) throw new AssertionError("check " + checks);
++        checks++;
++    }
++    private static void rejects(Runnable operation) {
++        try { operation.run(); throw new AssertionError("invalid color accepted"); }
++        catch (IllegalArgumentException expected) { checks++; }
++    }
++
++    private static final class Backend implements PaletteStore.Backend {
++        String value;
++        int writes;
++        @Override public String read() { return value; }
++        @Override public void write(String next) { value = next; writes++; }
++    }
++}
+--- /dev/null
++++ b/Tools/safegram/SafeWorkbenchProfilesTest.java
+@@ -0,0 +1,285 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.draft;
++
++import io.safegram.plugins.SafeDraftTools;
++
++import java.io.ByteArrayOutputStream;
++import java.io.DataOutputStream;
++import java.io.IOException;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.Collections;
++import java.util.Comparator;
++import java.util.List;
++import java.util.Locale;
++import java.util.Objects;
++import java.util.concurrent.Callable;
++import java.util.concurrent.CountDownLatch;
++import java.util.concurrent.Executors;
++import java.util.concurrent.Future;
++import java.util.concurrent.TimeUnit;
++import java.util.zip.CRC32;
++
++import static io.safegram.plugins.SafeDraftTools.Action.*;
++import static io.safegram.plugins.draft.SafeWorkbenchProfiles.*;
++
++public final class SafeWorkbenchProfilesTest {
++    private static final String ID = "35acf02d-c307-4cf0-90dc-ed02f36c5615";
++    private static final List<SafeDraftTools.Action> ACTIONS = List.of(TRIM, INDENT_BLOCK, INDENT_BLOCK, UPPERCASE);
++    private static int checks;
++
++    private static void eq(Object expected, Object actual) {
++        checks++;
++        if (!Objects.equals(expected, actual)) throw new AssertionError("check " + checks + ": " + expected + " != " + actual);
++    }
++
++    private static void error(Code expected, Callable<?> action) throws Exception {
++        try {
++            action.call();
++            throw new AssertionError("expected " + expected);
++        } catch (Failure failure) {
++            eq(expected, failure.code);
++        }
++    }
++
++    private static void immutability(Runnable action) {
++        try { action.run(); throw new AssertionError("serialized profile view must be immutable"); }
++        catch (UnsupportedOperationException expected) { checks++; }
++    }
++
++    private static void workbench(Path dir) throws Exception {
++        SafeWorkbenchProfiles profiles = new SafeWorkbenchProfiles(dir.toFile());
++        eq(0L, profiles.load().revision);
++        eq(false, Files.exists(dir.resolve("workbench.profiles")));
++
++        SafeDraftWorkbench bench = new SafeDraftWorkbench();
++        bench.setInput("sensitive-draft-sentinel");
++        bench.add(LOWERCASE);
++        List<SafeDraftTools.Action> submitted = new ArrayList<>(ACTIONS);
++        Entry first = profiles.create("  Белый\u00a0  лист ", " Шаги для письма ", submitted);
++        submitted.clear();
++        eq(ACTIONS, first.actions);
++        eq("Белый лист", first.title);
++        eq("Шаги для письма", first.description);
++        eq(1L, first.revision);
++        eq(ACTIONS, new SafeWorkbenchProfiles(dir.toFile()).load().entries.get(0).actions);
++        eq(true, WorkbenchProfileCodec.validId(first.id));
++
++        eq(true, bench.replaceActions(first.actions));
++        eq("sensitive-draft-sentinel", bench.snapshot().input);
++        eq("    SENSITIVE-DRAFT-SENTINEL", SafeDraftWorkbench.preview(bench.snapshot()).output);
++        byte[] file = Files.readAllBytes(dir.resolve("workbench.profiles"));
++        String literal = new String(file, StandardCharsets.ISO_8859_1);
++        eq(false, literal.contains("sensitive-draft-sentinel"));
++        eq(false, literal.contains("SENSITIVE-DRAFT-SENTINEL"));
++        eq(true, bench.undo());
++        eq(List.of(LOWERCASE), bench.snapshot().actions);
++        eq(true, bench.redo());
++        eq(ACTIONS, bench.snapshot().actions);
++        eq("sensitive-draft-sentinel", bench.snapshot().input);
++        long unchanged = bench.snapshot().revision;
++        eq(false, bench.replaceActions(first.actions));
++        eq(false, bench.replaceActions(null));
++        eq(false, bench.replaceActions(Arrays.asList(TRIM, null)));
++        eq(false, bench.replaceActions(List.of(TRIM, LINE_COUNT)));
++        eq(false, bench.replaceActions(Collections.nCopies(SafeDraftWorkbench.MAX_STEPS + 1, TRIM)));
++        eq(unchanged, bench.snapshot().revision);
++        eq(ACTIONS, bench.snapshot().actions);
++
++        error(Code.INVALID_ACTIONS, () -> profiles.create("Вариант", "", List.of()));
++        error(Code.INVALID_ACTIONS, () -> profiles.create("Вариант", "", List.of(WORD_COUNT)));
++        error(Code.INVALID_ACTIONS, () -> profiles.create("Вариант", "", Collections.singletonList(null)));
++        error(Code.INVALID_ACTIONS, () -> profiles.create("Вариант", "", Collections.nCopies(9, TRIM)));
++        error(Code.INVALID_METADATA, () -> profiles.create("Вариант\n", "", ACTIONS));
++        error(Code.INVALID_METADATA, () -> profiles.create("Вариант", "\u202Eописание", ACTIONS));
++        error(Code.INVALID_METADATA, () -> profiles.create("Вариант", "\uD800", ACTIONS));
++        error(Code.INVALID_METADATA, () -> profiles.create("Вариант", "x".repeat(MAX_DESCRIPTION + 1), ACTIONS));
++        error(Code.INVALID_METADATA, () -> profiles.create("x".repeat(MAX_TITLE + 1), "", ACTIONS));
++        error(Code.INVALID_METADATA, () -> profiles.create("\u00a0", "", ACTIONS));
++        error(Code.DUPLICATE_NAME, () -> profiles.create("бЕЛЫЙ лист", "", ACTIONS));
++        eq(1L, profiles.load().revision);
++        Locale originalLocale = Locale.getDefault();
++        try {
++            Locale.setDefault(Locale.forLanguageTag("tr-TR"));
++            profiles.create("Ｉ 　Ｐ", null, List.of(LOWERCASE));
++            error(Code.DUPLICATE_NAME, () -> profiles.create("i p", "", ACTIONS));
++        } finally { Locale.setDefault(originalLocale); }
++        immutability(() -> first.actions.clear());
++        immutability(() -> first.actions.set(0, LOWERCASE));
++        immutability(() -> {
++            try { profiles.load().entries.clear(); }
++            catch (Failure e) { throw new AssertionError(e); }
++        });
++
++        Entry unchangedEntry = profiles.replace(first.id, first.revision, first.title, first.description, first.actions);
++        eq(first.revision, unchangedEntry.revision);
++        eq(2L, profiles.load().revision);
++        Entry edit = profiles.replace(first.id, first.revision, "Список", null, List.of(MAKE_CHECKLIST));
++        eq(3L, edit.revision);
++        eq("", edit.description);
++        eq(first.id, edit.id);
++        eq(List.of(MAKE_CHECKLIST), profiles.load().entries.get(0).actions);
++        error(Code.STALE, () -> profiles.replace(first.id, first.revision, "Готовое", "", ACTIONS));
++        error(Code.STALE, () -> { profiles.delete(first.id, first.revision); return null; });
++        profiles.delete(edit.id, edit.revision);
++        eq(4L, profiles.load().revision);
++        error(Code.NOT_FOUND, () -> { profiles.delete(first.id, edit.revision); return null; });
++        eq(1, profiles.load().entries.size());
++    }
++
++    private static void race(Path dir) throws Exception {
++        final int workers = 7;
++        SafeWorkbenchProfiles shelf = new SafeWorkbenchProfiles(dir.toFile());
++        Entry first = shelf.create("Старт", "", ACTIONS);
++        var pool = Executors.newFixedThreadPool(workers);
++        try {
++            CountDownLatch start = new CountDownLatch(1);
++            List<Future<Code>> edits = new ArrayList<>();
++            for (int i = 0; i < workers; i++) {
++                final int index = i;
++                edits.add(pool.submit(() -> {
++                    start.await();
++                    try {
++                        new SafeWorkbenchProfiles(dir.toFile()).replace(first.id, first.revision,
++                                "Редакция " + index, "", ACTIONS);
++                        return null;
++                    } catch (Failure e) { return e.code; }
++                }));
++            }
++            start.countDown();
++            int committed = 0;
++            for (Future<Code> edit : edits) {
++                Code outcome = edit.get(8, TimeUnit.SECONDS);
++                if (outcome == null) committed++; else eq(Code.STALE, outcome);
++            }
++            eq(1, committed);
++            eq(2L, shelf.load().revision);
++            List<Future<Code>> duplicates = new ArrayList<>();
++            for (int i = 0; i < workers; i++) duplicates.add(pool.submit(() -> {
++                try {
++                    new SafeWorkbenchProfiles(dir.toFile()).create("Один", "", ACTIONS);
++                    return null;
++                } catch (Failure e) { return e.code; }
++            }));
++            committed = 0;
++            for (Future<Code> create : duplicates) {
++                Code outcome = create.get(8, TimeUnit.SECONDS);
++                if (outcome == null) committed++; else eq(Code.DUPLICATE_NAME, outcome);
++            }
++            eq(1, committed);
++            eq(3L, shelf.load().revision);
++            eq(2, shelf.load().entries.size());
++        } finally { pool.shutdownNow(); }
++    }
++
++    private static void capacity(Path dir) throws Exception {
++        SafeWorkbenchProfiles shelf = new SafeWorkbenchProfiles(dir.toFile());
++        for (int i = 0; i < MAX_ITEMS; i++) {
++            shelf.create("Настройка " + i, "я".repeat(MAX_DESCRIPTION),
++                    Collections.nCopies(SafeDraftWorkbench.MAX_STEPS, JOIN_PARAGRAPH_LINES));
++        }
++        eq(MAX_ITEMS, shelf.load().entries.size());
++        error(Code.LIMIT, () -> shelf.create("не влезает", "", ACTIONS));
++        eq((long) MAX_ITEMS, shelf.load().revision);
++    }
++
++    interface Body { void write(DataOutputStream out) throws IOException; }
++
++    private static byte[] fixture(int version, long revision, int count, Body body) throws IOException {
++        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
++        try (DataOutputStream out = new DataOutputStream(bytes)) {
++            out.writeInt(WorkbenchProfileCodec.MAGIC);
++            out.writeShort(version);
++            out.writeLong(revision);
++            out.writeInt(count);
++            body.write(out);
++            CRC32 crc = new CRC32();
++            crc.update(bytes.toByteArray());
++            out.writeInt((int) crc.getValue());
++        }
++        return bytes.toByteArray();
++    }
++
++    private static void entry(DataOutputStream out, String name, String id, long revision, String... actionIds) throws IOException {
++        out.writeUTF(id);
++        out.writeLong(revision);
++        out.writeUTF(name);
++        out.writeUTF("");
++        out.writeByte(actionIds.length);
++        for (String action : actionIds) out.writeUTF(action);
++    }
++
++    private static void malformed(SafeWorkbenchProfiles shelf, Path file, byte[] bytes, Code code) throws Exception {
++        Files.write(file, bytes);
++        error(code, shelf::load);
++        error(code, () -> shelf.create("Поверх", "", ACTIONS));
++        eq(true, Arrays.equals(bytes, Files.readAllBytes(file)));
++    }
++
++    private static void recovery(Path dir) throws Exception {
++        SafeWorkbenchProfiles profiles = new SafeWorkbenchProfiles(dir.toFile());
++        profiles.create("Тест", "", ACTIONS);
++        Path file = dir.resolve("workbench.profiles");
++        byte[] good = Files.readAllBytes(file);
++        malformed(profiles, file, Arrays.copyOf(good, good.length - 1), Code.CORRUPT);
++        byte[] changed = good.clone();
++        changed[10] ^= 1;
++        malformed(profiles, file, changed, Code.CORRUPT);
++        malformed(profiles, file, new byte[WorkbenchProfileCodec.MAX_BYTES + 1], Code.CORRUPT);
++        malformed(profiles, file, fixture(999, 1, 0, d -> {}), Code.UNSUPPORTED_VERSION);
++        malformed(profiles, file, fixture(1, 0, -2, d -> {}), Code.CORRUPT);
++        malformed(profiles, file, fixture(1, 99, MAX_ITEMS + 1, d -> {}), Code.CORRUPT);
++        malformed(profiles, file, fixture(1, 0, 0, d -> d.writeByte(0)), Code.CORRUPT);
++        malformed(profiles, file, fixture(1, 1, 1, d -> d.writeShort(50000)), Code.CORRUPT);
++        malformed(profiles, file, fixture(1, 1, 1, d -> entry(d, "Тест", ID, 1)), Code.CORRUPT);
++        malformed(profiles, file, fixture(1, 1, 1, d -> entry(d, "Тест", ID, 1, "missing_key")), Code.CORRUPT);
++        malformed(profiles, file, fixture(1, 1, 1, d -> entry(d, "Тест", ID, 1, WORD_COUNT.key)), Code.CORRUPT);
++        malformed(profiles, file, fixture(1, 1, 1, d -> entry(d, "Тест", ID, 2, TRIM.key)), Code.CORRUPT);
++        malformed(profiles, file, fixture(1, 1, 1, d -> entry(d, "  ненормализовано", ID, 1, TRIM.key)), Code.CORRUPT);
++        malformed(profiles, file, fixture(1, 2, 2, d -> {
++            entry(d, "Раз", ID, 1, TRIM.key);
++            entry(d, "Два", ID, 2, TRIM.key);
++        }), Code.CORRUPT);
++        malformed(profiles, file, fixture(1, 2, 2, d -> {
++            entry(d, "Раз", ID, 1, TRIM.key);
++            entry(d, "раз", "35acf02d-c307-4cf0-90dc-ed02f36c5616", 2, TRIM.key);
++        }), Code.CORRUPT);
++
++        Files.write(file, good);
++        Path staging = dir.resolve("workbench.pending");
++        Files.write(staging, new byte[]{1, 2, 3});
++        eq(1L, profiles.load().revision);
++        eq(2L, profiles.create("Второй", "", ACTIONS).revision);
++        eq(false, Files.exists(staging));
++        byte[] committed = Files.readAllBytes(file);
++        Files.createDirectory(staging);
++        Files.createFile(staging.resolve("collision"));
++        error(Code.IO, () -> profiles.create("Третий", "", ACTIONS));
++        eq(true, Arrays.equals(committed, Files.readAllBytes(file)));
++        Path outside = dir.resolveSibling("workbench-inert-copy");
++        Files.write(outside, good);
++        Files.delete(file);
++        Files.createSymbolicLink(file, outside);
++        error(Code.CORRUPT, profiles::load);
++        error(Code.CORRUPT, () -> profiles.create("Ссылка", "", ACTIONS));
++        eq(true, Arrays.equals(good, Files.readAllBytes(outside)));
++    }
++
++    public static void main(String[] args) throws Exception {
++        Path root = Files.createTempDirectory("safegram-workbench-profiles-");
++        try {
++            workbench(root.resolve("roundtrip"));
++            race(root.resolve("race"));
++            capacity(root.resolve("capacity"));
++            recovery(root.resolve("recovery"));
++        } finally {
++            try (var tree = Files.walk(root)) {
++                for (Path path : tree.sorted(Comparator.reverseOrder()).toArray(Path[]::new)) Files.delete(path);
++            }
++        }
++        System.out.println("SafeWorkbenchProfiles: " + checks + " checks passed");
++    }
++}
+--- /dev/null
++++ b/Tools/safegram/recipe-review-test/SafeRecipeReviewDiffTest.java
+@@ -0,0 +1,169 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe;
++
++import io.safegram.plugins.SafeDraftTools;
++import io.safegram.plugins.SafeHookPolicy;
++import io.safegram.plugins.SafeRecipeCodec;
++import io.safegram.plugins.SafeRecipeCodec.Code;
++import io.safegram.plugins.SafeRecipeCodec.Format;
++import io.safegram.plugins.recipe.SafeRecipeReviewDiff.Category;
++import io.safegram.plugins.recipe.SafeRecipeReviewDiff.Change;
++import io.safegram.plugins.recipe.SafeRecipeReviewDiff.Impact;
++import io.safegram.plugins.recipe.SafeRecipeReviewDiff.Kind;
++import io.safegram.plugins.recipe.SafeRecipeReviewDiff.Problem;
++import io.safegram.plugins.recipe.SafeRecipeReviewDiff.Result;
++
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.Collections;
++import java.util.List;
++import java.util.Map;
++import java.util.Set;
++import java.util.stream.Collectors;
++
++public final class SafeRecipeReviewDiffTest {
++    private static int checks;
++    private static void check(boolean ok, String message) {
++        checks++;
++        if (!ok) throw new AssertionError(message);
++    }
++
++    private static String recipe(Format format, String... lines) {
++        return format.header + "\n" + String.join("\n", lines) + "\n";
++    }
++
++    private static Change row(Result result, String key) {
++        return result.changes.stream().filter(change -> change.key.equals(key)).findFirst()
++                .orElseThrow(() -> new AssertionError("missing row " + key));
++    }
++
++    private static List<String> order(Result result) {
++        return result.changes.stream().map(change -> change.kind + ":" + change.key).collect(Collectors.toList());
++    }
++
++    private static void invalidCases(String valid) {
++        String[] unrelated = {null, "", "script_only", "dex\n035\n", "safegram-runtime-v1\nnetwork_probe=request\n",
++                "safegram-scanner-v1\nrule=anything\n", "safegram-tools-v1\nunknown_token123=request\n",
++                recipe(Format.HOOKS_V1, "open_chats=hint", "open_chats=off"),
++                recipe(Format.HOOKS_V1, "open_chats=invalid"), recipe(Format.HOOKS_V1, "open_chats=off"),
++                recipe(Format.HOOKS_V1, "open_chats=hint\u0000"),
++                Format.HOOKS_V1.header + "\n" + "x".repeat(SafeRecipeCodec.MAX_CHARS)};
++        for (String text : unrelated) {
++            Result a = SafeRecipeReviewDiff.compare(text, valid), b = SafeRecipeReviewDiff.compare(valid, text);
++            check(!a.valid() && !b.valid() && !a.sameFamily() && !b.sameFamily(), "both invalid directions");
++            check(a.changes.isEmpty() && b.changes.isEmpty() && a.requestsAdded == 0 && b.requestsRemoved == 0,
++                    "no partial comparison");
++            check(!a.beforeProblems.isEmpty() && a.afterProblems.isEmpty()
++                    && !b.afterProblems.isEmpty() && b.beforeProblems.isEmpty(), "diagnostics separate sides");
++        }
++        Result safeError = SafeRecipeReviewDiff.compare(valid, unrelated[6]);
++        check(safeError.afterProblems.get(0).code == Code.UNKNOWN_KEY && safeError.afterProblems.get(0).line == 2,
++                "known diagnostic supplies code and location only");
++        Set<String> problemFields = Arrays.stream(Problem.class.getFields())
++                .map(java.lang.reflect.Field::getName).collect(Collectors.toSet());
++        check(problemFields.equals(Set.of("code", "line")), "no diagnostic key or arbitrary string field");
++        String repeated = Format.TOOLS_V1.header + "\n" + "bad=value\n".repeat(70);
++        Result capped = SafeRecipeReviewDiff.compare(repeated, valid);
++        check(capped.beforeProblems.size() == SafeRecipeCodec.MAX_DIAGNOSTICS
++                && capped.beforeDiagnosticsTruncated && !capped.afterDiagnosticsTruncated, "bounded diagnostics");
++        try {
++            capped.beforeProblems.clear();
++            throw new AssertionError("mutable diagnostics");
++        } catch (UnsupportedOperationException expected) { checks++; }
++    }
++
++    private static void allCatalogKeys(Format format) {
++        Map<String, List<String>> fields = SafeRecipeCodec.fields(format);
++        if (format == Format.VISUAL_V1 || format == Format.VISUAL_V2 || format == Format.VISUAL_V3) {
++            String defaultPreset = SafeRecipeCodec.template(format);
++            for (Map.Entry<String, List<String>> field : fields.entrySet()) {
++                String key = field.getKey();
++                List<String> options = field.getValue();
++                String changed = defaultPreset.replace(key + "=" + options.get(options.size() - 1) + "\n",
++                        key + "=" + options.get(0) + "\n");
++                Result diff = SafeRecipeReviewDiff.compare(defaultPreset, changed);
++                check(diff.valid() && diff.changedCount == 1 && diff.requestsAdded == 0 && diff.requestsRemoved == 0,
++                        "visual preset key " + key);
++                check(row(diff, key).impact == Impact.PRESENTATION_ONLY, "visual effect is presentation");
++            }
++            return;
++        }
++        for (Map.Entry<String, List<String>> field : fields.entrySet()) {
++            String key = field.getKey();
++            String sentinel = fields.keySet().stream().filter(candidate -> !candidate.equals(key)).findFirst().orElseThrow();
++            String keep = sentinel + "=" + fields.get(sentinel).get(0);
++            String draft = recipe(format, keep);
++            String added = recipe(format, keep, key + "=" + field.getValue().get(0));
++            Result diff = SafeRecipeReviewDiff.compare(draft, added);
++            Result reverse = SafeRecipeReviewDiff.compare(added, draft);
++            check(diff.valid() && diff.sameFamily() && diff.addedCount == 1 && diff.requestsAdded == 1,
++                    "every catalog key added independently: " + key);
++            check(reverse.valid() && reverse.removedCount == 1 && reverse.requestsRemoved == 1,
++                    "every catalog key removable: " + key);
++            Category expected;
++            if (format == Format.HOOKS_V1) expected = SafeHookPolicy.Event.DRAFT_TRIM.key.equals(key)
++                    ? Category.DRAFT_TRIM : Category.SCREEN_HINT;
++            else if (format == Format.TOOLS_V1) expected = SafeDraftTools.Action.fromKey(key).analysis
++                    ? Category.DRAFT_ANALYSIS : Category.DRAFT_EDIT;
++            else expected = Category.APPEARANCE_CONTROL;
++            check(row(diff, key).category == expected && row(reverse, key).category == expected, "category for " + key);
++        }
++    }
++
++    public static void main(String[] ignored) {
++        String baseline = recipe(Format.HOOKS_V1, "open_chats=hint", "open_chat=off");
++        String reordered = recipe(Format.HOOKS_V1, "open_chat=off", "open_chats=hint").replace("\n", "\r\n");
++        Result equal = SafeRecipeReviewDiff.compare(baseline, reordered);
++        check(equal.valid() && equal.sameFamily() && equal.changes.isEmpty(), "normalization reorders, does not change");
++        String hooks = recipe(Format.HOOKS_V1, "draft_preview=trim", "open_chat=hint");
++        Result diff = SafeRecipeReviewDiff.compare(baseline, hooks);
++        check(order(diff).equals(List.of("REMOVED:open_chats", "CHANGED:open_chat", "ADDED:draft_preview")),
++                "hook diff in catalog order");
++        check(diff.addedCount == 1 && diff.removedCount == 1 && diff.changedCount == 1, "keyed change counts");
++        check(diff.requestsAdded == 2 && diff.requestsRemoved == 1, "request implication counts");
++        Change trim = row(diff, "draft_preview");
++        check(trim.beforeValue == null && "trim".equals(trim.afterValue) && trim.category == Category.DRAFT_TRIM
++                && trim.impact == Impact.REQUEST_ADDED, "null versus actual trim token");
++        Change chat = row(diff, "open_chat");
++        check("off".equals(chat.beforeValue) && "hint".equals(chat.afterValue) && chat.category == Category.SCREEN_HINT,
++                "explicit off distinct from absent");
++        try {
++            diff.changes.clear();
++            throw new AssertionError("mutable result");
++        } catch (UnsupportedOperationException expected) { checks++; }
++        Result offAdded = SafeRecipeReviewDiff.compare(recipe(Format.HOOKS_V1, "open_chats=hint"), baseline);
++        check(offAdded.addedCount == 1 && offAdded.requestsAdded == 0 && offAdded.requestsRemoved == 0
++                && offAdded.changes.get(0).impact == Impact.NO_REQUEST_CHANGE, "explicit added off not a request");
++
++        String visuals = SafeRecipeCodec.template(Format.VISUAL_V3);
++        Result upgraded = SafeRecipeReviewDiff.compare(SafeRecipeCodec.template(Format.VISUAL_V1), visuals);
++        check(upgraded.valid() && upgraded.sameFamily() && upgraded.beforeFormat == Format.VISUAL_V1
++                && upgraded.afterFormat == Format.VISUAL_V3 && upgraded.changedCount == 0
++                && upgraded.addedCount == 7 && upgraded.requestsAdded == 0, "visual version nested schemas");
++
++        String tools = recipe(Format.TOOLS_V1, "trim=request", "word_count=request", "line_count=off");
++        Result disjoint = SafeRecipeReviewDiff.compare(hooks, tools);
++        check(disjoint.valid() && !disjoint.sameFamily() && disjoint.changedCount == 0 && disjoint.removedCount == 2
++                && disjoint.addedCount == 3 && disjoint.requestsAdded == 2 && disjoint.requestsRemoved == 2,
++                "family boundaries compare independently");
++        check(row(disjoint, "trim").category == Category.DRAFT_EDIT
++                && row(disjoint, "word_count").category == Category.DRAFT_ANALYSIS, "analysis differs from edit");
++        check(row(disjoint, "line_count").impact == Impact.NO_REQUEST_CHANGE, "explicit off no grant");
++        String custom = recipe(Format.CONTROLS_V1, "numbers_exact=request", "clock_seconds=off");
++        Result visualVsControls = SafeRecipeReviewDiff.compare(visuals, custom);
++        check(visualVsControls.valid() && !visualVsControls.sameFamily()
++                && row(visualVsControls, "numbers_exact").category == Category.APPEARANCE_CONTROL
++                && row(visualVsControls, "header").category == Category.APPEARANCE_PRESET
++                && visualVsControls.requestsAdded == 1 && visualVsControls.requestsRemoved == 0, "preset and controls differ");
++
++        List<String> originalOrder = new ArrayList<>(List.of("open_chat=hint", "draft_preview=trim", "open_chats=off"));
++        String original = recipe(Format.HOOKS_V1, originalOrder.toArray(new String[0]));
++        Collections.reverse(originalOrder);
++        String reversed = recipe(Format.HOOKS_V1, originalOrder.toArray(new String[0]));
++        check(order(SafeRecipeReviewDiff.compare(baseline, original))
++                .equals(order(SafeRecipeReviewDiff.compare(baseline, reversed))), "input-independent sort");
++        invalidCases(baseline);
++        for (Format format : Format.values()) allCatalogKeys(format);
++        System.out.println("SafeGram read-only recipe diff: " + checks + " checks passed");
++    }
++}
+--- /dev/null
++++ b/Tools/safegram/recipe-review-test/check.sh
+@@ -0,0 +1,13 @@
++#!/usr/bin/env bash
++# SPDX-License-Identifier: GPL-3.0-or-later
++set -eu
++here=$(cd "$(dirname "$0")" && pwd)
++root=$(cd "$here/../../.." && pwd)
++src="$root/TMessagesProj/src/main/java/io/safegram/plugins"
++out=$(mktemp -d)
++trap 'rm -rf -- "$out"' EXIT
++if command -v javac >/dev/null; then compiler=(javac); else compiler=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
++"${compiler[@]}" -encoding UTF-8 -d "$out" \
++    "$src/"{SafeAbilityPolicy,SafeDraftTools,SafeHookPolicy,SafeVisualCapabilities,SafeVisualPolicy,SafeRecipeCodec}.java \
++    "$src/recipe/SafeRecipeReviewDiff.java" "$here/SafeRecipeReviewDiffTest.java"
++java -cp "$out" io.safegram.plugins.recipe.SafeRecipeReviewDiffTest
+--- /dev/null
++++ b/Tools/safegram-tests/PaletteAccentSwatchTest.kt
+@@ -0,0 +1,28 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.appearance
++
++import kotlin.math.pow
++
++fun main() {
++    val roles = PalettePlayground.Role.values()
++    var scenarios = 0
++    for (preset in PalettePlayground.Preset.values()) {
++        val before = preset.palette()
++        for (swatch in PaletteAccentSwatch.entries) {
++            val next = swatch.withAccent(before)
++            for (role in roles) {
++                check(next.get(role) == if (role == PalettePlayground.Role.ACCENT) swatch.color else before.get(role))
++            }
++            check(before == preset.palette())
++            fun linear(bit: Int): Double {
++                val c = (swatch.color ushr bit and 255) / 255.0
++                return if (c <= 0.04045) c / 12.92 else ((c + 0.055) / 1.055).pow(2.4)
++            }
++            // Chips always label the swatch in white, regardless of the app theme.
++            val contrastFromWhite = 1.05 / (0.05 + 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0))
++            check(contrastFromWhite >= 4.5)
++            scenarios++
++        }
++    }
++    println("PASS: ${scenarios} palette/swatch combinations, isolated accent and readable chip labels")
++}
+--- /dev/null
++++ b/Tools/safegram-tests/SafeGramRecipeCompareFilterTest.kt
+@@ -0,0 +1,29 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe
++
++private fun tools(vararg rows: String) = "safegram-tools-v1\n" + rows.joinToString("\n") + "\n"
++
++fun main() {
++    val a = tools("trim=request", "word_count=request", "dedup_lines=off")
++    val b = tools("trim=request", "dedup_lines=request", "character_count=request")
++    val result = SafeRecipeReviewDiff.compare(a, b)
++    check(result.valid())
++    check(SafeGramRecipeCompareFilter.ALL.apply(result).map { it.key }.toSet() ==
++        setOf("word_count", "dedup_lines", "character_count"))
++    check(SafeGramRecipeCompareFilter.ADDED.apply(result).single().beforeValue == null)
++    check(SafeGramRecipeCompareFilter.REMOVED.apply(result).single().afterValue == null)
++    check(SafeGramRecipeCompareFilter.CHANGED.apply(result).single().beforeValue == "off")
++    val requests = SafeGramRecipeCompareFilter.REQUESTS.apply(result)
++    check(requests.count { it.impact == SafeRecipeReviewDiff.Impact.REQUEST_ADDED } == 2)
++    check(requests.count { it.impact == SafeRecipeReviewDiff.Impact.REQUEST_REMOVED } == 1)
++    val reverse = SafeRecipeReviewDiff.compare(b, a)
++    check(SafeGramRecipeCompareFilter.ADDED.apply(reverse).single().key == "word_count")
++    check(SafeGramRecipeCompareFilter.REQUESTS.apply(reverse)
++        .count { it.impact == SafeRecipeReviewDiff.Impact.REQUEST_REMOVED } == 2)
++    val inactive = SafeRecipeReviewDiff.compare(tools("trim=request"), tools("trim=request", "word_count=off"))
++    check(SafeGramRecipeCompareFilter.ADDED.apply(inactive).size == 1)
++    check(SafeGramRecipeCompareFilter.REQUESTS.apply(inactive).isEmpty())
++    val invalid = SafeRecipeReviewDiff.compare(a, "foreign script\n")
++    check(SafeGramRecipeCompareFilter.values().all { it.apply(invalid).isEmpty() })
++    println("recipe compare filters: typed changes, missing versus off, request impact, direction and invalid input")
++}
+--- /dev/null
++++ b/Tools/safegram-tests/check-safegram-recipe-compare-ui.sh
+@@ -0,0 +1,14 @@
++#!/usr/bin/env bash
++# SPDX-License-Identifier: GPL-3.0-or-later
++set -euo pipefail
++here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
++root="$(cd "$here/../.." && pwd)"
++code="$root/TMessagesProj/src/main/java/io/safegram/plugins"
++out="$(mktemp -d)"
++trap 'rm -rf "$out"' EXIT
++java -m jdk.compiler/com.sun.tools.javac.Main -encoding UTF-8 -d "$out" \
++    "$code"/{SafeAbilityPolicy,SafeDraftTools,SafeHookPolicy,SafeVisualCapabilities,SafeVisualPolicy,SafeRecipeCodec}.java \
++    "$code/recipe/SafeRecipeReviewDiff.java"
++kotlinc -classpath "$out" -include-runtime -d "$out/check.jar" \
++    "$code/recipe/SafeGramRecipeCompareFilter.kt" "$here/SafeGramRecipeCompareFilterTest.kt"
++java -cp "$out:$out/check.jar" io.safegram.plugins.recipe.SafeGramRecipeCompareFilterTestKt

@@ -1,0 +1,184 @@
+name: SafeGram presets and palette ARM64
+on:
+  push:
+    branches: [safegram/workbench-presets-palette]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Reconstruct pinned sources and run plugin policy tests
+        shell: bash
+        run: |
+          SAFEGRAM_SKIP_SUBMODULES=1 bash bootstrap.sh SafeGram-src
+          cd SafeGram-src
+          p=TMessagesProj/src/main/java/io/safegram/plugins
+          "$JAVA_HOME_17_X64/bin/javac" -d "$RUNNER_TEMP/safegram-check" \
+            "$p"/SafeVisualPolicy.java "$p"/SafePluginInventory.java \
+            "$p"/SafePluginProvenance.java "$p"/SafeDexEnvelope.java "$p"/SafePluginEvents.java "$p"/SafePluginReview.java "$p"/SafeHookPolicy.java "$p"/SafeDraftTrim.java \
+            "$p"/SafeAbilityPolicy.java "$p"/SafeDraftTools.java "$p"/SafeVisualCapabilities.java \
+            Tools/safegram/{VisualPolicyTest,SafeDraftToolsTest,SafeVisualCapabilitiesTest}.java
+          for suite in VisualPolicyTest SafeDraftToolsTest SafeVisualCapabilitiesTest; do
+            "$JAVA_HOME_17_X64/bin/java" -ea -cp "$RUNNER_TEMP/safegram-check" "io.safegram.plugins.$suite"
+          done
+          "$JAVA_HOME_17_X64/bin/javac" -d "$RUNNER_TEMP/safegram-check" \
+            TMessagesProj/src/main/java/io/safegram/SafeGramInteractionPolicy.java \
+            TMessagesProj/src/main/java/io/safegram/player/SleepTimerState.java \
+            Tools/safegram/{InteractionPolicyTest,SleepTimerStateTest}.java
+          "$JAVA_HOME_17_X64/bin/java" -ea -cp "$RUNNER_TEMP/safegram-check" io.safegram.InteractionPolicyTest
+          "$JAVA_HOME_17_X64/bin/java" -ea -cp "$RUNNER_TEMP/safegram-check" io.safegram.player.SleepTimerStateTest
+      - name: Test one-shot plugin access, Python, the DEX example and IPC
+        shell: bash
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          bash runtime/tests/check.sh SafeGram-src
+          bash runtime/tests/test_bridge.sh
+          cd SafeGram-src
+          bash Tools/safegram/grant-test/check.sh
+          python3 Tools/safegram-tests/check-safegram-catalog.py
+          javac -d "$RUNNER_TEMP/safegram-check" TMessagesProj/src/main/java/io/safegram/appearance/FolderStyleDraft.java Tools/safegram/FolderStyleDraftTest.java
+          java -ea -cp "$RUNNER_TEMP/safegram-check" FolderStyleDraftTest
+          bash Tools/safegram/permission-ledger-test/check.sh
+          javac -encoding UTF-8 -cp "$RUNNER_TEMP/safegram-check" -d "$RUNNER_TEMP/safegram-check" \
+            TMessagesProj/src/main/java/io/safegram/plugins/SafeRecipeCodec.java \
+            TMessagesProj/src/main/java/io/safegram/plugins/explorer/SafeGramCapabilityExplorer.java \
+            Tools/safegram/SafeRecipeCodecTest.java Tools/safegram-tests/SafeGramCapabilityExplorerTest.java \
+            TMessagesProj/src/main/java/io/safegram/appearance/{AppearanceProfile,AppearanceProfileCodec,AppearanceProfileStore}.java \
+            Tools/safegram/AppearanceProfileTest.java
+          java -ea -cp "$RUNNER_TEMP/safegram-check" io.safegram.plugins.SafeRecipeCodecTest
+          java -ea -cp "$RUNNER_TEMP/safegram-check" SafeGramCapabilityExplorerTest
+          java -ea -cp "$RUNNER_TEMP/safegram-check" AppearanceProfileTest
+          bash Tools/safegram/support-summary-test/check.sh
+          javac -encoding UTF-8 -cp "$RUNNER_TEMP/safegram-check" -d "$RUNNER_TEMP/safegram-check" \
+            TMessagesProj/src/main/java/io/safegram/plugins/recipe/{SafeRecipeShelf,RecipeShelfMetadata,RecipeShelfFile,SafeRecipeBackup}.java \
+            Tools/safegram/SafeRecipeShelfTest.java \
+            TMessagesProj/src/main/java/io/safegram/navigation/SettingsShortcuts.java Tools/safegram/SettingsShortcutsTest.java
+          java -ea -cp "$RUNNER_TEMP/safegram-check" io.safegram.plugins.recipe.SafeRecipeShelfTest
+          java -ea -cp "$RUNNER_TEMP/safegram-check" SettingsShortcutsTest
+          bash Tools/safegram/recipe-backup-test/check.sh
+          javac -encoding UTF-8 -cp "$RUNNER_TEMP/safegram-check" -d "$RUNNER_TEMP/safegram-check" \
+            TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeDraftWorkbench.java Tools/safegram/SafeDraftWorkbenchTest.java \
+            TMessagesProj/src/main/java/io/safegram/appearance/AppearancePresetSession.java Tools/safegram/AppearancePresetSessionTest.java
+          java -ea -cp "$RUNNER_TEMP/safegram-check" io.safegram.plugins.draft.SafeDraftWorkbenchTest
+          java -ea -cp "$RUNNER_TEMP/safegram-check" AppearancePresetSessionTest
+          bash Tools/safegram/recipe-review-test/check.sh
+          javac -encoding UTF-8 -cp "$RUNNER_TEMP/safegram-check" -d "$RUNNER_TEMP/safegram-check" \
+            TMessagesProj/src/main/java/io/safegram/plugins/draft/{SafeWorkbenchProfiles,WorkbenchProfileCodec}.java Tools/safegram/SafeWorkbenchProfilesTest.java \
+            TMessagesProj/src/main/java/io/safegram/appearance/{PalettePlayground,PaletteStore}.java Tools/safegram/PalettePlaygroundTest.java
+          java -ea -cp "$RUNNER_TEMP/safegram-check" io.safegram.plugins.draft.SafeWorkbenchProfilesTest
+          java -ea -cp "$RUNNER_TEMP/safegram-check" PalettePlaygroundTest
+  apk:
+    if: github.repository == 'jcufyr6d5djj-beep/SafeGram' && github.ref == 'refs/heads/safegram/workbench-presets-palette'
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      # Never cache the project directory, Gradle build outputs, or debug keystore.
+      - name: Restore Gradle downloads and native compiler cache
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: |
+            ~/.gradle/wrapper/dists
+            ~/.gradle/caches/modules-2
+            ~/.cache/ccache
+          key: safegram-deps-native-v1-${{ runner.os }}-arm64-ndk29-${{ hashFiles('upstream.lock') }}-${{ github.sha }}
+          restore-keys: |
+            safegram-deps-native-v1-${{ runner.os }}-arm64-ndk29-${{ hashFiles('upstream.lock') }}-
+      - name: Prepare native compiler cache
+        shell: bash
+        run: |
+          if ! command -v ccache >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ccache
+          fi
+          CCACHE_DIR="$HOME/.cache/ccache" ccache --max-size 500M
+      - name: Build ARM64 debug APK
+        shell: bash
+        env:
+          APP_ID: ${{ secrets.TELEGRAM_APP_ID }}
+          APP_HASH: ${{ secrets.TELEGRAM_APP_HASH }}
+          CATALOG_ID: ${{ vars.SAFEGRAM_PLUGIN_CHANNEL_ID }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$APP_ID" =~ ^[1-9][0-9]{0,9}$ || ! "$APP_HASH" =~ ^[0-9a-fA-F]{32}$ ]]; then
+            echo 'Set TELEGRAM_APP_ID and TELEGRAM_APP_HASH in repository Actions secrets.' >&2
+            exit 1
+          fi
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$RUNNER_TEMP/android-sdk}}"
+          mkdir -p "$sdk_root"
+          export ANDROID_HOME="$sdk_root" ANDROID_SDK_ROOT="$sdk_root"
+          shopt -s nullglob
+          sdk_manager=$(command -v sdkmanager || true)
+          if [[ -z "$sdk_manager" ]]; then
+            for candidate in "$sdk_root"/cmdline-tools/latest/bin/sdkmanager "$sdk_root"/cmdline-tools/*/bin/sdkmanager; do
+              if [[ -x "$candidate" ]]; then sdk_manager="$candidate"; break; fi
+            done
+          fi
+          if [[ -z "$sdk_manager" ]]; then
+            cli_zip="$RUNNER_TEMP/safegram-android-cli.zip"
+            curl --fail --silent --show-error --location --retry 3 \
+              https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip -o "$cli_zip"
+            printf '%s  %s\n' '4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583' "$cli_zip" | sha256sum -c -
+            unzip -q "$cli_zip" -d "$RUNNER_TEMP/safegram-android-cli"
+            sdk_manager="$RUNNER_TEMP/safegram-android-cli/cmdline-tools/bin/sdkmanager"
+          fi
+          JAVA_HOME="${JAVA_HOME_21_X64:-$JAVA_HOME}" "$sdk_manager" --sdk_root="$sdk_root" \
+            'platforms;android-36' 'platforms;android-37.0' 'build-tools;36.0.0' 'ndk;29.0.14206865' 'cmake;4.1.2'
+          bash bootstrap.sh SafeGram-src
+          cd SafeGram-src
+          umask 077
+          trap 'rm -f API_KEYS' EXIT
+          printf 'APP_ID=%s\nAPP_HASH=%s\n' "$APP_ID" "$APP_HASH" > API_KEYS
+          unset APP_ID APP_HASH
+          export CCACHE_DIR="$HOME/.cache/ccache"
+          export CCACHE_BASEDIR="$PWD"
+          workers=$(nproc)
+          if (( workers > 4 )); then workers=4; fi
+          bash gradlew --no-daemon --max-workers="$workers" -PsafegramUseCcache=true -PsafegramPreview=true -PsafegramPluginChannelId="${CATALOG_ID:-5694189200}" :TMessagesProj:assembleFullArm64Debug
+          ccache --show-stats
+          mapfile -t apks < <(find TMessagesProj/build/outputs/apk -name '*.apk' -type f)
+          [[ ${#apks[@]} -eq 1 ]] || { echo 'Expected exactly one APK.' >&2; exit 1; }
+          "$sdk_root/build-tools/36.0.0/apksigner" verify --verbose --print-certs "${apks[0]}"
+          python3 - "${apks[0]}" <<'PY'
+          import io
+          import sys
+          import zipfile
+
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              for lib in ("libsafegram_python.so", "libpython3.11.so", "libchaquopy_java.so"):
+                  apk.getinfo(f"lib/arm64-v8a/{lib}")
+              for module in ("encodings/__init__.py", "safegram_entry.py"):
+                  asset = apk.getinfo(f"assets/safegram_python/{module}")
+                  if asset.compress_type != zipfile.ZIP_STORED:
+                      raise SystemExit(f"CPython needs direct access to the uncompressed asset {asset.filename}")
+              with zipfile.ZipFile(io.BytesIO(apk.read("assets/chaquopy/app.imy"))) as scripts:
+                  for module in ("safegram_entry.py", "profile_check.py"):
+                      scripts.getinfo(module)
+          PY
+          "$sdk_root/build-tools/36.0.0/aapt2" dump configurations "${apks[0]}" > "$RUNNER_TEMP/safegram-resource-configs.txt"
+          grep -Eq '(^|[[:space:]])ru([[:space:]-]|$)' "$RUNNER_TEMP/safegram-resource-configs.txt" || {
+            echo 'Russian resource configuration missing in the final APK.' >&2
+            exit 1
+          }
+
+          sha256sum "${apks[0]}" | while read -r digest _; do printf 'SafeGram APK SHA-256 %s\n' "$digest"; done
+          openssl cms -encrypt -binary -aes-256-gcm -in "${apks[0]}" -outform DER \
+            -out "$RUNNER_TEMP/SafeGram-ARM64.apk.cms" "$GITHUB_WORKSPACE/.github/safegram-palette-recipient.pem"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: SafeGram-ARM64-presets-palette-sealed
+          path: ${{ runner.temp }}/SafeGram-ARM64.apk.cms
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
