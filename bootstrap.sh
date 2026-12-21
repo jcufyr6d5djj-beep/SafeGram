@@ -71,6 +71,8 @@ git -C "$dest" apply --check "$kit/patches/safegram-compat-and-owner.patch"
 git -C "$dest" apply "$kit/patches/safegram-compat-and-owner.patch"
 git -C "$dest" apply --check "$kit/patches/safegram-plugin-polish.patch"
 git -C "$dest" apply "$kit/patches/safegram-plugin-polish.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-plugin-center-next.patch"
+git -C "$dest" apply "$kit/patches/safegram-plugin-center-next.patch"
 
 # Install the workers and the bundled checks before mirroring the Full settings UI.
 # Never copy tests, examples, third-party programs, or local Gradle outputs into the APK.
