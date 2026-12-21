@@ -13,6 +13,11 @@ git -C "$dest" checkout --detach FETCH_HEAD
 [[ "$(git -C "$dest" rev-parse HEAD)" == "$commit" ]] || exit 2
 git -C "$dest" apply --check "$kit/patches/safegram-full.patch"
 git -C "$dest" apply "$kit/patches/safegram-full.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-login-and-cache.patch"
+git -C "$dest" apply "$kit/patches/safegram-login-and-cache.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-brand.patch"
+git -C "$dest" apply "$kit/patches/safegram-brand.patch"
+grep -Fq 'public static final boolean SUPPORTS_FPNV = false;' "$dest/TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java"
 rm -f -- "$dest/TMessagesProj/google-services.json"
 # Built-in Kotlin can discover the existing full Java tree even after AGP is
 # pointed elsewhere. Remove the old plugin implementation from the reconstructed

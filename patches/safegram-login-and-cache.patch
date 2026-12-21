@@ -1,0 +1,25 @@
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
+@@ -50,7 +50,9 @@
+     public static boolean SUPPORTS_PASSKEYS = Build.VERSION.SDK_INT >= 34;
+     // the second main tab: News, or Contacts as before them
+ 
+-    public static boolean SUPPORTS_FPNV = true;
++    // This fork deliberately ships without a default Firebase project.
++    // Telegram login remains available without the optional SIM verification path.
++    public static final boolean SUPPORTS_FPNV = false;
+ 
+     static {
+         BUILD_VERSION = BuildConfig.VERSION_CODE;
+--- a/TMessagesProj/build.gradle
++++ b/TMessagesProj/build.gradle
+@@ -141,6 +141,9 @@
+             cmake {
+                 version = '4.0.0+'
+                 arguments '-DANDROID_PLATFORM=android-23' //, '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON'
++                if (providers.gradleProperty('safegramUseCcache').orElse('false').get() == 'true') {
++                    arguments '-DCMAKE_C_COMPILER_LAUNCHER=ccache', '-DCMAKE_CXX_COMPILER_LAUNCHER=ccache'
++                }
+             }
+         }
+     }

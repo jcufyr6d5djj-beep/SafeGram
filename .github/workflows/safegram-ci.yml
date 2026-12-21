@@ -33,6 +33,25 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      # Never cache the project directory, Gradle build outputs, or debug keystore.
+      - name: Restore Gradle downloads and native compiler cache
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: |
+            ~/.gradle/wrapper/dists
+            ~/.gradle/caches/modules-2
+            ~/.cache/ccache
+          key: safegram-deps-native-v1-${{ runner.os }}-arm64-ndk29-${{ hashFiles('upstream.lock') }}-${{ github.sha }}
+          restore-keys: |
+            safegram-deps-native-v1-${{ runner.os }}-arm64-ndk29-${{ hashFiles('upstream.lock') }}-
+      - name: Prepare native compiler cache
+        shell: bash
+        run: |
+          if ! command -v ccache >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ccache
+          fi
+          CCACHE_DIR="$HOME/.cache/ccache" ccache --max-size 500M
       - name: Build ARM64 debug APK
         shell: bash
         env:
@@ -73,10 +92,15 @@ jobs:
           trap 'rm -f API_KEYS' EXIT
           printf 'APP_ID=%s\nAPP_HASH=%s\n' "$APP_ID" "$APP_HASH" > API_KEYS
           unset APP_ID APP_HASH
-          bash gradlew --no-daemon --max-workers=2 -PsafegramPluginChannelId="${CATALOG_ID:-5694189200}" :TMessagesProj:compileFullArm64DebugKotlin :TMessagesProj:compileFullArm64DebugJavaWithJavac
-          bash gradlew --no-daemon --max-workers=2 -PsafegramPluginChannelId="${CATALOG_ID:-5694189200}" :TMessagesProj:assembleFullArm64Debug
+          export CCACHE_DIR="$HOME/.cache/ccache"
+          export CCACHE_BASEDIR="$PWD"
+          workers=$(nproc)
+          if (( workers > 4 )); then workers=4; fi
+          bash gradlew --no-daemon --max-workers="$workers" -PsafegramUseCcache=true -PsafegramPluginChannelId="${CATALOG_ID:-5694189200}" :TMessagesProj:assembleFullArm64Debug
+          ccache --show-stats
           mapfile -t apks < <(find TMessagesProj/build/outputs/apk -name '*.apk' -type f)
           [[ ${#apks[@]} -eq 1 ]] || { echo 'Expected exactly one APK.' >&2; exit 1; }
+          "$sdk_root/build-tools/36.0.0/apksigner" verify --verbose "${apks[0]}"
           openssl cms -encrypt -binary -aes-256-gcm -in "${apks[0]}" -outform DER \
             -out "$RUNNER_TEMP/SafeGram-ARM64-test.apk.cms" "$GITHUB_WORKSPACE/.github/safegram-artifact-recipient.pem"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

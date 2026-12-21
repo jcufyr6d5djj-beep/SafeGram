@@ -38,3 +38,6 @@ cd SafeGram-src
 ### GitHub Actions
 
 [SafeGram checks and ARM64 build](https://github.com/jcufyr6d5djj-beep/SafeGram/actions/workflows/safegram-ci.yml) — проверка исходников и ручная тестовая сборка из `main`. Для ручной сборки нужны секреты репозитория `TELEGRAM_APP_ID` и `TELEGRAM_APP_HASH` и доступная среда Android SDK. APK, если сборка завершится, останется артефактом Actions, а не релизом. Тестовый DEX по умолчанию отключён.
+
+Тестовая сборка не настраивает Firebase-проект: вход по SIM через Firebase PNV отключён, а обычный экран входа Telegram остаётся. Сборки Actions переиспользуют загруженные зависимости Gradle и кеш C/C++; APK, ключи и рабочее дерево туда не попадают. Первый прогон заполняет кеш.
+
