@@ -11,7 +11,7 @@ index 8a70428c..c0dc37fc 100644
 +TMessagesProj/google-services.json
 +TMessagesProj/config/*.jks
 diff --git a/TMessagesProj/build.gradle b/TMessagesProj/build.gradle
-index adf49adb..39bcd850 100644
+index adf49adb..31e0aa0f 100644
 --- a/TMessagesProj/build.gradle
 +++ b/TMessagesProj/build.gradle
 @@ -2,11 +2,8 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
@@ -44,7 +44,7 @@ index adf49adb..39bcd850 100644
  
  android {
      compileSdkVersion 37
-@@ -95,7 +90,23 @@ android {
+@@ -95,7 +90,26 @@ android {
          localProperties.load(project.rootProject.file('API_KEYS').newDataInputStream())
      }
  
@@ -58,17 +58,20 @@ index adf49adb..39bcd850 100644
 +        throw new GradleException("SafeGram requires your own Telegram APP_ID and APP_HASH in the ignored root API_KEYS file.")
 +    }
 +
-+    def channelId = (findProperty("safegramPluginChannelId") ?: "0").toString().trim()
++    def channelId = (findProperty("safegramPluginChannelId") ?: "5694189200").toString().trim()
 +    if (!(channelId ==~ /0|[1-9][0-9]{0,17}/)) {
 +        throw new GradleException("safegramPluginChannelId must be Telegram's positive numeric channel ID without the -100 prefix.")
 +    }
 +
      defaultConfig {
 +        buildConfigField 'long', 'SAFEGRAM_PLUGIN_CHANNEL_ID', channelId + 'L'
++        def dexTrial = providers.gradleProperty('safegramDexTrial').orElse('false').get() == 'true'
++        manifestPlaceholders.safegramDexTrialEnabled = dexTrial ? 'true' : 'false'
++        buildConfigField 'boolean', 'SAFEGRAM_DEX_TRIAL', dexTrial ? 'true' : 'false'
          applicationId = APP_PACKAGE
          versionCode = Integer.parseInt(APP_VERSION_CODE)
          minSdkVersion 24
-@@ -107,12 +118,12 @@ android {
+@@ -107,12 +121,12 @@ android {
          }
  
          // Obtain your own keys at: https://core.telegram.org/api/obtaining_api_id
@@ -84,7 +87,7 @@ index adf49adb..39bcd850 100644
  
          vectorDrawables.generatedDensities = ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi']
          multiDexEnabled = true
-@@ -133,6 +144,11 @@ android {
+@@ -133,6 +147,11 @@ android {
      externalNativeBuild.cmake.path 'jni/CMakeLists.txt'
  
      sourceSets {
@@ -96,7 +99,7 @@ index adf49adb..39bcd850 100644
          main {
              jniLibs.srcDirs = ['jni', 'jniLibs']
              res.srcDirs = ['src/main/res', 'src/main/res-appicons', 'src/main/res-solar', 'src/main/res-remix', 'src/main/res-tabs']
-@@ -158,7 +174,7 @@ android {
+@@ -158,7 +177,7 @@ android {
  
      signingConfigs {
          release {
@@ -105,7 +108,7 @@ index adf49adb..39bcd850 100644
              storePassword localProperties.getProperty("SIGNING_KEY_STORE_PASSWORD")
              keyAlias localProperties.getProperty("SIGNING_KEY_ALIAS")
              keyPassword localProperties.getProperty("SIGNING_KEY_PASSWORD")
-@@ -179,7 +195,7 @@ android {
+@@ -179,7 +198,7 @@ android {
          debug {
              debuggable false
              jniDebuggable false
@@ -114,7 +117,7 @@ index adf49adb..39bcd850 100644
              minifyEnabled false
              shrinkResources false
              multiDexEnabled true
-@@ -220,12 +236,11 @@ android {
+@@ -220,12 +239,11 @@ android {
  
          full {
              dimension "appType"
@@ -130,7 +133,7 @@ index adf49adb..39bcd850 100644
                  }
              }
          }
-@@ -271,7 +286,7 @@ android {
+@@ -271,7 +289,7 @@ android {
  androidComponents {
      beforeVariants(selector().all()) { variant ->
          def names = variant.productFlavors.collect { it.second }
@@ -139,7 +142,7 @@ index adf49adb..39bcd850 100644
              variant.enable = false
              return
          }
-@@ -284,6 +299,9 @@ androidComponents {
+@@ -284,6 +302,9 @@ androidComponents {
      }
  
      onVariants(selector().all()) { variant ->
@@ -149,7 +152,7 @@ index adf49adb..39bcd850 100644
          def appTypeFlavorName = variant.productFlavors.find { it.first == "appType" }?.second
          def apiFlavorName = variant.productFlavors.find { it.first == "minApi" }?.second
          if (appTypeFlavorName == null || apiFlavorName == null) {
-@@ -297,13 +315,13 @@ androidComponents {
+@@ -297,13 +318,13 @@ androidComponents {
          def baseVersionCode = android.defaultConfig.versionCode
  
          variant.outputs.each { output ->
@@ -165,7 +168,7 @@ index adf49adb..39bcd850 100644
  
  repositories {
      maven {
-@@ -377,10 +395,6 @@ dependencies {
+@@ -377,10 +398,6 @@ dependencies {
      implementation 'com.stripe:stripe-android:2.0.2'
      implementation 'com.android.billingclient:billing:8.0.0'
      implementation 'com.alphacephei:vosk-android:0.3.75'
@@ -176,7 +179,7 @@ index adf49adb..39bcd850 100644
  
      implementation ('com.google.guava:guava:33.8.0-android') {
          exclude group: 'com.google.code.findbugs', module: 'jsr305'
-@@ -412,8 +426,6 @@ dependencies {
+@@ -412,8 +429,6 @@ dependencies {
      api project(":TMessagesProj_Modules:media3:media-lib-session")
      api project(':jlatexmath')
  
@@ -216,10 +219,10 @@ index e3e9a40b..ac89d0c8 100644
          android:theme="@style/Theme.TMessages.Start"
          android:name=".ApplicationLoader"
 diff --git a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
-index 55255b77..951ef62b 100644
+index 55255b77..36f205d7 100644
 --- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
 +++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
-@@ -14,11 +14,151 @@
+@@ -14,11 +14,188 @@
  
  package com.exteragram.messenger.plugins.ui
  
@@ -261,6 +264,9 @@ index 55255b77..951ef62b 100644
 +    override fun getTitle(): String = getString(R.string.SafeGramPluginProtection)
 +
 +    override fun fillItems(items: ArrayList<UItem>, adapter: UniversalAdapter) {
++        presetHint(parentActivity, io.safegram.plugins.SafePluginEvents.Event.PLUGINS_VIEW)?.let {
++            items.add(UItem.asShadow(it))
++        }
 +        items.add(UItem.asHeader(getString(R.string.SafeGramPresentationOnly)))
 +        items.add(UItem.asShadow(getString(R.string.SafeGramPluginBoundary)))
 +        items.add(UItem.asShadow(getString(
@@ -310,7 +316,7 @@ index 55255b77..951ef62b 100644
 +            }
 +            val report = listOf(
 +                org.telegram.messenger.LocaleController.formatString(R.string.SafeGramAuditSummary,
-+                    result.executable, result.otherUntrusted),
++                    result.executable, result.otherUntrusted, result.validatedPresets, result.blockedBinary),
 +                visual,
 +                getString(if (result.incomplete) R.string.SafeGramAuditPartial else R.string.SafeGramAuditScope),
 +            ).joinToString("\n\n")
@@ -325,6 +331,40 @@ index 55255b77..951ef62b 100644
 +    }
 +
 +    companion object {
++        fun presetHint(context: android.content.Context?, event: io.safegram.plugins.SafePluginEvents.Event): String? {
++            val app = context?.applicationContext ?: return null
++            val style = runCatching {
++                app.getSharedPreferences("safegram_visual", 0).getInt("style", -1)
++            }.getOrDefault(-1)
++            return when (io.safegram.plugins.SafePluginEvents.hint(event, style)) {
++                io.safegram.plugins.SafePluginEvents.Hint.PRESET_ACTIVE -> getString(R.string.SafeGramPresetActive)
++                io.safegram.plugins.SafePluginEvents.Hint.VISUAL_ONLY -> getString(R.string.SafeGramPresetVisualOnly)
++                else -> null
++            }
++        }
++
++        @JvmStatic fun reviewDexTrial(fragment: BaseFragment, file: File) {
++            val activity = fragment.parentActivity ?: return
++            if (Build.VERSION.SDK_INT < 29) return
++            fragment.showDialog(AlertDialog.Builder(activity)
++                .setTitle(getString(R.string.SafeGramDexTrialTitle))
++                .setMessage(getString(R.string.SafeGramDexTrialWarning))
++                .setNegativeButton(getString(R.string.Cancel), null)
++                .setPositiveButton(getString(R.string.SafeGramDexTrialRun)) { _, _ ->
++                    if (fragment.parentActivity === activity && !activity.isFinishing) {
++                        io.safegram.plugins.SafeDexTrialClient.run(activity, file) { result ->
++                            if (fragment.parentActivity === activity && !activity.isFinishing) {
++                                fragment.showDialog(AlertDialog.Builder(activity)
++                                    .setTitle(getString(R.string.SafeGramDexTrialTitle))
++                                    .setMessage(getString(if (SafeVisualPolicy.isApprovedStyle(result))
++                                        R.string.SafeGramDexTrialSuccess else R.string.SafeGramDexTrialRejected))
++                                    .setPositiveButton(getString(R.string.OK), null).create())
++                            }
++                        }
++                    }
++                }.create())
++        }
++
 +        @JvmStatic fun reviewVisualFile(fragment: BaseFragment, file: File, fromPinnedChannel: Boolean) {
 +            val activity = fragment.parentActivity ?: return
 +            SafeVisualPluginClient.validate(activity, file) { review ->
@@ -518,7 +558,7 @@ index 7dd2acaa..3dcacd49 100644
  <!--            </intent-filter>-->
  <!--        </activity>-->
 diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraFileHandler.kt b/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraFileHandler.kt
-index bc63e158..4bf9faa7 100644
+index bc63e158..1cd722b6 100644
 --- a/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraFileHandler.kt
 +++ b/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraFileHandler.kt
 @@ -20,7 +20,11 @@ import com.exteragram.messenger.icons.IconManager
@@ -541,7 +581,7 @@ index bc63e158..4bf9faa7 100644
              file != null && PluginsController.isPlugin(file, fileMessage) -> MediaActionDrawable.ICON_PLUGIN
              else -> PluginsController.getFileIconId(fileName)
                  .takeIf { it != PluginsController.PLUGIN_FILE_ICON_NONE } ?: MediaActionDrawable.ICON_FILE
-@@ -56,16 +61,39 @@ object ExteraFileHandler {
+@@ -56,16 +61,42 @@ object ExteraFileHandler {
          return open(fragment, file, fileName, null, source)
      }
  
@@ -573,13 +613,16 @@ index bc63e158..4bf9faa7 100644
 -                PluginsController.getInstance().showInstallDialog(fragment, source, path)
 -            } else {
 -                PluginsController.getInstance().showInstallDialog(fragment, path)
++            BuildConfig.SAFEGRAM_DEX_TRIAL && BuildConfig.BUILD_TYPE == "debug" && name.endsWith(".dex") -> {
++                com.exteragram.messenger.plugins.ui.PluginsActivity.reviewDexTrial(fragment, file)
+             }
 +            io.safegram.plugins.SafeVisualPolicy.isLegacyName(name) ||
 +                io.safegram.plugins.SafeVisualPolicy.isLegacyName(file.name) ||
 +                io.safegram.plugins.SafeVisualPolicy.isLegacyName(source?.documentName) -> {
 +                org.telegram.ui.Components.BulletinFactory.of(fragment)
 +                    .createSimpleBulletin(R.raw.error, org.telegram.messenger.LocaleController.getString(R.string.SafeGramLegacyBlocked))
 +                    .show()
-             }
++            }
 +            io.safegram.plugins.SafeVisualPolicy.isVisualName(name) -> {
 +                com.exteragram.messenger.plugins.ui.PluginsActivity.reviewVisualFile(fragment, file, isPinnedChannelPost(source, file))
 +            }
@@ -671,10 +714,20 @@ index b418c2d3..37c9b6ac 100644
          }
      }
 diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AppearancePreferencesActivity.kt b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AppearancePreferencesActivity.kt
-index d9c6f4df..23445ac8 100644
+index d9c6f4df..63bb6831 100644
 --- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AppearancePreferencesActivity.kt
 +++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AppearancePreferencesActivity.kt
-@@ -199,7 +199,6 @@ class AppearancePreferencesActivity : BasePreferencesActivity() {
+@@ -175,6 +175,9 @@ class AppearancePreferencesActivity : BasePreferencesActivity() {
+     override fun getTitle(): String = getString(R.string.Appearance)
+ 
+     override fun fillItems(items: ArrayList<UItem>, adapter: UniversalAdapter) {
++        com.exteragram.messenger.plugins.ui.PluginsActivity.presetHint(
++            parentActivity, io.safegram.plugins.SafePluginEvents.Event.APPEARANCE_VIEW,
++        )?.let { items.add(UItem.asShadow(it)) }
+         items.add(UItem.asCustom(AppearanceItem.AVATAR_CORNERS_PREVIEW.id, avatarCornersPreviewCell).setLinkAlias("avatarCorners", this))
+         items.add(uCheck(AppearanceItem.SINGLE_CORNER_RADIUS, getString(R.string.SingleCornerRadius), singleCornerRadius, linkAlias = "singleCornerRadius"))
+         items.add(UItem.asShadow(getString(R.string.SingleCornerRadiusInfo)))
+@@ -199,7 +202,6 @@ class AppearancePreferencesActivity : BasePreferencesActivity() {
          items.add(UItem.asShadow(getString(R.string.FoldersInfo)))
  
          items.add(uButton(AppearanceItem.APP_NAVIGATION_SETTINGS, getString(R.string.AppNavigation), R.drawable.msg_newphone, subtext = getString(R.string.AppNavigationInfo), linkAlias = "appNavigationSettings"))
@@ -682,7 +735,7 @@ index d9c6f4df..23445ac8 100644
              .onBind { view ->
                  if (view !is TextCell) return@onBind
                  view.apply {
-@@ -292,7 +291,7 @@ class AppearancePreferencesActivity : BasePreferencesActivity() {
+@@ -292,7 +294,7 @@ class AppearancePreferencesActivity : BasePreferencesActivity() {
                  handleHideAllChatsClick()
              }
              AppearanceItem.APP_NAVIGATION_SETTINGS -> presentFragment(AppNavigationPreferencesActivity())
@@ -735,23 +788,295 @@ index 8103cf1d..d7fea707 100644
              return;
          }
          if (XiaomiUtilities.isMIUI()) {
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeDexEnvelope.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeDexEnvelope.java
+new file mode 100644
+index 00000000..de0ca31b
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeDexEnvelope.java
+@@ -0,0 +1,24 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++/** Small single raw DEX envelope. The Android VM, not this filter, verifies bytecode. */
++public final class SafeDexEnvelope {
++    public static final int MAX_BYTES = 128 * 1024;
++    private SafeDexEnvelope() {}
++
++    public static boolean accepts(byte[] b) {
++        if (b == null || b.length < 112 || b.length > MAX_BYTES) return false;
++        return b[0] == 'd' && b[1] == 'e' && b[2] == 'x' && b[3] == 10
++                && b[4] == '0' && b[5] == '3' && (b[6] == '5' || b[6] == '7' || b[6] == '8' || b[6] == '9')
++                && b[7] == 0 && le(b, 32) == b.length && le(b, 36) == 112
++                && le(b, 40) == 0x12345678 && le(b, 44) == 0 && le(b, 48) == 0
++                && le(b, 52) >= 112 && le(b, 52) <= b.length - 4
++                && le(b, 104) >= 112 && le(b, 104) <= b.length
++                && le(b, 100) == b.length - le(b, 104);
++    }
++
++    private static int le(byte[] b, int start) {
++        return (b[start] & 255) | ((b[start + 1] & 255) << 8)
++                | ((b[start + 2] & 255) << 16) | ((b[start + 3] & 255) << 24);
++    }
++}
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeDexTrialClient.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeDexTrialClient.java
+new file mode 100644
+index 00000000..ee78a68f
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeDexTrialClient.java
+@@ -0,0 +1,129 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import android.content.ComponentName;
++import android.content.Context;
++import android.content.Intent;
++import android.content.ServiceConnection;
++import android.os.Build;
++import android.os.Bundle;
++import android.os.Handler;
++import android.os.IBinder;
++import android.os.Looper;
++import android.os.Message;
++import android.os.Messenger;
++import android.os.Process;
++import java.io.File;
++import java.io.InputStream;
++import java.nio.file.Files;
++import java.util.UUID;
++import java.util.concurrent.Executor;
++import java.util.concurrent.Executors;
++import java.util.concurrent.atomic.AtomicBoolean;
++import java.util.function.IntConsumer;
++
++/** Only reachable from an explicit debug-trial confirmation. No side effects from the result. */
++public final class SafeDexTrialClient {
++    private static final Handler UI = new Handler(Looper.getMainLooper());
++    private static final Executor IO = Executors.newSingleThreadExecutor();
++    private static final AtomicBoolean ACTIVE = new AtomicBoolean();
++    private SafeDexTrialClient() {}
++
++    public static void run(Context context, File file, IntConsumer completion) {
++        if (Build.VERSION.SDK_INT < 29 || !ACTIVE.compareAndSet(false, true)) {
++            completion.accept(SafeVisualPolicy.INVALID);
++            return;
++        }
++        Context app = context.getApplicationContext();
++        IO.execute(() -> {
++            byte[] bytes = read(file);
++            UI.post(() -> {
++                if (bytes == null) {
++                    ACTIVE.set(false);
++                    completion.accept(SafeVisualPolicy.INVALID);
++                } else {
++                    new Trial(app, bytes, completion).start();
++                }
++            });
++        });
++    }
++
++    private static byte[] read(File file) {
++        if (!Files.isRegularFile(file.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) return null;
++        try (InputStream in = Files.newInputStream(file.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
++            byte[] raw = new byte[SafeDexEnvelope.MAX_BYTES + 1];
++            int length = 0;
++            while (length < raw.length) {
++                int read = in.read(raw, length, raw.length - length);
++                if (read < 0) break;
++                if (read == 0) return null;
++                length += read;
++            }
++            byte[] bytes = java.util.Arrays.copyOf(raw, length);
++            return SafeDexEnvelope.accepts(bytes) ? bytes : null;
++        } catch (Exception e) { return null; }
++    }
++
++    private static final class Trial implements ServiceConnection {
++        private final Context app;
++        private final byte[] bytes;
++        private final IntConsumer completion;
++        private boolean bound;
++        private boolean finished;
++        private boolean sent;
++        private final Runnable timeout = () -> finish(SafeVisualPolicy.INVALID);
++
++        Trial(Context app, byte[] bytes, IntConsumer completion) {
++            this.app = app;
++            this.bytes = bytes;
++            this.completion = completion;
++        }
++
++        void start() {
++            try {
++                if (Build.VERSION.SDK_INT >= 29) {
++                    bound = app.bindIsolatedService(new Intent(app, SafeDexTrialService.class),
++                            Context.BIND_AUTO_CREATE, "dex-" + UUID.randomUUID().toString().replace("-", ""),
++                            app.getMainExecutor(), this);
++                }
++                if (bound) UI.postDelayed(timeout, 4500L);
++                else finish(SafeVisualPolicy.INVALID);
++            } catch (RuntimeException e) { finish(SafeVisualPolicy.INVALID); }
++        }
++
++        @Override public void onServiceConnected(ComponentName name, IBinder binder) {
++            if (finished || sent) return;
++            sent = true;
++            Messenger callback = new Messenger(new Handler(Looper.getMainLooper(), response -> {
++                boolean ok = response.what == SafeDexTrialService.RESULT
++                        && response.sendingUid > 0 && response.sendingUid != Process.myUid()
++                        && (Build.VERSION.SDK_INT < 34 || Process.isIsolatedUid(response.sendingUid))
++                        && response.peekData() == null && SafeVisualPolicy.isApprovedStyle(response.arg1);
++                finish(ok ? response.arg1 : SafeVisualPolicy.INVALID);
++                return true;
++            }));
++            Message request = Message.obtain(null, SafeDexTrialService.RUN);
++            request.replyTo = callback;
++            Bundle data = new Bundle();
++            data.putByteArray(SafeDexTrialService.PROGRAM, bytes);
++            request.setData(data);
++            try { new Messenger(binder).send(request); }
++            catch (Exception e) { finish(SafeVisualPolicy.INVALID); }
++        }
++
++        @Override public void onServiceDisconnected(ComponentName name) { finish(SafeVisualPolicy.INVALID); }
++        @Override public void onBindingDied(ComponentName name) { finish(SafeVisualPolicy.INVALID); }
++        @Override public void onNullBinding(ComponentName name) { finish(SafeVisualPolicy.INVALID); }
++
++        private void finish(int proposal) {
++            if (finished) return;
++            finished = true;
++            UI.removeCallbacks(timeout);
++            if (bound) {
++                try { app.unbindService(this); } catch (IllegalArgumentException ignored) {}
++            }
++            ACTIVE.set(false);
++            completion.accept(proposal);
++        }
++    }
++}
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeDexTrialService.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeDexTrialService.java
+new file mode 100644
+index 00000000..bb561b0d
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeDexTrialService.java
+@@ -0,0 +1,77 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import android.app.Service;
++import android.content.Intent;
++import android.os.Build;
++import android.os.Bundle;
++import android.os.Handler;
++import android.os.IBinder;
++import android.os.Looper;
++import android.os.Message;
++import android.os.Messenger;
++import android.os.Process;
++import android.os.RemoteException;
++import dalvik.system.InMemoryDexClassLoader;
++import java.nio.ByteBuffer;
++import java.util.concurrent.atomic.AtomicBoolean;
++
++/** Disabled unless explicitly built for an isolation test; one plugin per isolated service instance. */
++public final class SafeDexTrialService extends Service {
++    public static final int RUN = 5110;
++    public static final int RESULT = 5111;
++    public static final String PROGRAM = "program";
++    private final AtomicBoolean started = new AtomicBoolean();
++
++    @Override public IBinder onBind(Intent binding) {
++        if (Build.VERSION.SDK_INT < 29 || !Process.isIsolated()) return null;
++        return new Messenger(new Handler(Looper.getMainLooper(), message -> {
++            if (message.what != RUN || message.replyTo == null
++                    || message.sendingUid != getApplicationInfo().uid
++                    || !started.compareAndSet(false, true)) return true;
++            final Messenger response = message.replyTo;
++            final byte[] bytes;
++            try {
++                Bundle data = message.peekData();
++                bytes = data != null && data.size() == 1 ? data.getByteArray(PROGRAM) : null;
++            } catch (RuntimeException e) {
++                finishTrial(response, SafeVisualPolicy.INVALID);
++                return true;
++            }
++            if (!SafeDexEnvelope.accepts(bytes)) {
++                finishTrial(response, SafeVisualPolicy.INVALID);
++                return true;
++            }
++            // This kill runs in the isolated Android UID; the host also unbinds on its own deadline.
++            new Handler(Looper.getMainLooper()).postDelayed(() -> Process.killProcess(Process.myPid()), 2400L);
++            new Thread(() -> {
++                int proposal = SafeVisualPolicy.INVALID;
++                try {
++                    ClassLoader parent = ClassLoader.getSystemClassLoader().getParent();
++                    InMemoryDexClassLoader loader = new InMemoryDexClassLoader(
++                            ByteBuffer.wrap(bytes).asReadOnlyBuffer(), parent);
++                    Class<?> entry = Class.forName("safegram.plugin.Entry", false, loader);
++                    if (entry.getClassLoader() == loader) {
++                        var fn = entry.getMethod("proposeStyle");
++                        if (fn.getReturnType() == int.class && java.lang.reflect.Modifier.isStatic(fn.getModifiers())) {
++                            Object output = fn.invoke(null);
++                            if (output instanceof Integer && SafeVisualPolicy.isApprovedStyle((int) output)) {
++                                proposal = (int) output;
++                            }
++                        }
++                    }
++                } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
++                    // No plugin-provided text or exception crosses to the client.
++                }
++                finishTrial(response, proposal);
++            }, "safegram-dex-trial").start();
++            return true;
++        })).getBinder();
++    }
++
++    private static void finishTrial(Messenger response, int proposal) {
++        Message result = Message.obtain(null, RESULT);
++        result.arg1 = proposal;
++        try { response.send(result); } catch (RemoteException ignored) {}
++    }
++}
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginEvents.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginEvents.java
+new file mode 100644
+index 00000000..52c33bcc
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginEvents.java
+@@ -0,0 +1,14 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++/** Host-side UI only. No event subscribers, arbitrary callbacks, or user data. */
++public final class SafePluginEvents {
++    public enum Event { PLUGINS_VIEW, APPEARANCE_VIEW }
++    public enum Hint { NONE, PRESET_ACTIVE, VISUAL_ONLY }
++    private SafePluginEvents() {}
++
++    public static Hint hint(Event event, int style) {
++        if (event == null || !SafeVisualPolicy.isApprovedStyle(style)) return Hint.NONE;
++        return event == Event.PLUGINS_VIEW ? Hint.PRESET_ACTIVE : Hint.VISUAL_ONLY;
++    }
++}
 diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginInventory.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginInventory.java
 new file mode 100644
-index 00000000..72d5efc1
+index 00000000..f251f57a
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginInventory.java
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,111 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +package io.safegram.plugins;
 +
 +import java.io.IOException;
++import java.nio.ByteBuffer;
++import java.nio.channels.SeekableByteChannel;
 +import java.nio.file.DirectoryStream;
++import java.nio.file.StandardOpenOption;
++import java.util.Arrays;
 +import java.nio.file.Files;
 +import java.nio.file.LinkOption;
 +import java.nio.file.Path;
 +import java.util.Locale;
 +
-+/** Bounded inventory, never reads, extracts, follows links, or executes a legacy file. */
++/** Bounded format inventory; does not unpack archives or execute any file. */
 +public final class SafePluginInventory {
 +    private static final int ENTRY_LIMIT = 1000;
 +    private static final int DEPTH_LIMIT = 6;
@@ -759,6 +1084,8 @@ index 00000000..72d5efc1
 +    public static final class Result {
 +        public int executable;
 +        public int otherUntrusted;
++        public int validatedPresets;
++        public int blockedBinary;
 +        public int entries;
 +        public boolean incomplete;
 +    }
@@ -792,17 +1119,58 @@ index 00000000..72d5efc1
 +                    visit(child, depth + 1, result);
 +                } else {
 +                    String name = child.getFileName().toString().trim().toLowerCase(Locale.ROOT);
-+                    if (SafeVisualPolicy.isLegacyName(name) || name.endsWith(".jar")
-+                            || name.endsWith(".plugin") || name.endsWith(".apk") || name.endsWith(".so") || name.endsWith(".pyo")) {
-+                        result.executable++;
-+                    } else {
++                    if (!Files.isRegularFile(child, LinkOption.NOFOLLOW_LINKS)) {
 +                        result.otherUntrusted++;
++                        result.incomplete = true;
++                        continue;
++                    }
++                    switch (classify(child, name)) {
++                        case PRESET: result.validatedPresets++; break;
++                        case BINARY: result.blockedBinary++; result.executable++; break;
++                        case CODE: result.executable++; break;
++                        case IO_ERROR: result.incomplete = true; // fall through
++                        default: result.otherUntrusted++; break;
 +                    }
 +                }
 +            }
 +        } catch (IOException | RuntimeException e) {
 +            result.incomplete = true;
 +        }
++    }
++
++    private enum Format { PRESET, CODE, BINARY, OTHER, IO_ERROR }
++
++    private static Format classify(Path path, String name) {
++        // Never parse nested archives or pass inspected paths to a plugin runtime.
++        ByteBuffer prefix = ByteBuffer.allocate(SafeVisualPolicy.MAX_BYTES + 1);
++        try (SeekableByteChannel channel = Files.newByteChannel(path,
++                StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
++            int n;
++            do {
++                n = channel.read(prefix);
++            } while (n > 0 && prefix.hasRemaining());
++            if (n == 0 && prefix.hasRemaining()) return Format.IO_ERROR;
++        } catch (IOException | RuntimeException e) {
++            return Format.IO_ERROR;
++        }
++        byte[] data = Arrays.copyOf(prefix.array(), prefix.position());
++        if (matches(data, 'd', 'e', 'x', '\n') || matches(data, 'c', 'd', 'e', 'x')
++                || matches(data, 'P', 'K', 3, 4) || matches(data, 'P', 'K', 5, 6)
++                || matches(data, 'P', 'K', 7, 8) || matches(data, 0x7f, 'E', 'L', 'F')
++                || matches(data, 0xca, 0xfe, 0xba, 0xbe)) return Format.BINARY;
++        if (SafeVisualPolicy.isLegacyName(name) || name.endsWith(".jar")
++                || name.endsWith(".apk") || name.endsWith(".so") || name.endsWith(".pyo")
++                || name.endsWith(".class")) return Format.CODE;
++        if (SafeVisualPolicy.isVisualName(name)) {
++            if (SafeVisualPolicy.isApprovedStyle(SafeVisualPolicy.parse(data))) return Format.PRESET;
++            return name.endsWith(".plugin") ? Format.CODE : Format.OTHER;
++        }
++        return Format.OTHER;
++    }
++
++    private static boolean matches(byte[] bytes, int a, int b, int c, int d) {
++        return bytes.length >= 4 && (bytes[0] & 255) == a && (bytes[1] & 255) == b
++                && (bytes[2] & 255) == c && (bytes[3] & 255) == d;
 +    }
 +}
 diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginProvenance.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginProvenance.java
@@ -1264,10 +1632,10 @@ index 9107df3f..6328d515 100644
      <!-- Главное меню -->
 diff --git a/TMessagesProj/src/main/res/values-ru/safegram.xml b/TMessagesProj/src/main/res/values-ru/safegram.xml
 new file mode 100644
-index 00000000..0d20d9d0
+index 00000000..5d59fba3
 --- /dev/null
 +++ b/TMessagesProj/src/main/res/values-ru/safegram.xml
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,42 @@
 +<resources>
 +    <string name="SafeGramBasedOn">На основе exteraGram</string>
 +    <string name="SafeGramPluginProtection">Плагины и защита</string>
@@ -1289,7 +1657,7 @@ index 00000000..0d20d9d0
 +    <string name="SafeGramMenuGlass">Меню сообщения: стекло</string>
 +    <string name="SafeGramMenuFlat">Меню сообщения: сплошное</string>
 +    <string name="SafeGramCheckPlugins">Проверить все мои плагины</string>
-+    <string name="SafeGramAuditSummary">Заблокированных исполняемых файлов: %1$d. Других недоверенных записей: %2$d.</string>
++    <string name="SafeGramAuditSummary">Заблокированных файлов с признаками кода: %1$d (из них бинарных или архивов: %4$d). Пресетов допустимого формата: %3$d. Прочих непроверенных записей: %2$d.</string>
 +    <string name="SafeGramAuditVisualValid">Сохранённые настройки оформления соответствуют разрешённому формату.</string>
 +    <string name="SafeGramAuditVisualNone">Сохранённых плагинов оформления нет.</string>
 +    <string name="SafeGramAuditVisualInvalid">В сохранённых настройках оформления некорректная запись.</string>
@@ -1302,6 +1670,13 @@ index 00000000..0d20d9d0
 +    <string name="SafeGramSectionsRound">Группы настроек: крупные скругления</string>
 +    <string name="SafeGramSectionsCompact">Группы настроек: компактные скругления</string>
 +    <string name="SafeGramChannelBadge">Проверенный файл · из канала @SafeGramPlugin</string>
++    <string name="SafeGramDexTrialTitle">Испытание DEX</string>
++    <string name="SafeGramDexTrialWarning">Запускать только известный тестовый файл на устройстве без рабочей сессии. Проверка заголовка не исключает скрытый код. Ничего не устанавливается или применяется.</string>
++    <string name="SafeGramDexTrialRun">Запустить в испытании</string>
++    <string name="SafeGramDexTrialSuccess">Изолированный процесс вернул допустимое предложение. Настройки не изменены.</string>
++    <string name="SafeGramDexTrialRejected">Файл отклонён, не соответствует пробному интерфейсу или не ответил вовремя.</string>
++    <string name="SafeGramPresetActive">Применён пресет SafeGram. Он меняет только оформление.</string>
++    <string name="SafeGramPresetVisualOnly">Часть настроек оформления была изменена пресетом SafeGram.</string>
 +</resources>
 diff --git a/TMessagesProj/src/main/res/values-v31/styles.xml b/TMessagesProj/src/main/res/values-v31/styles.xml
 index 3bb570d4..ecdac3e3 100644
@@ -1331,10 +1706,10 @@ index 3c57d0cd..950a9ee2 100644
      <!-- Main Menu -->
 diff --git a/TMessagesProj/src/main/res/values/safegram.xml b/TMessagesProj/src/main/res/values/safegram.xml
 new file mode 100644
-index 00000000..36955aac
+index 00000000..aeee7104
 --- /dev/null
 +++ b/TMessagesProj/src/main/res/values/safegram.xml
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,42 @@
 +<resources>
 +    <string name="SafeGramBasedOn">Based on exteraGram</string>
 +    <string name="SafeGramPluginProtection">Plugins and protection</string>
@@ -1356,7 +1731,7 @@ index 00000000..36955aac
 +    <string name="SafeGramMenuGlass">Message menu: glass</string>
 +    <string name="SafeGramMenuFlat">Message menu: solid</string>
 +    <string name="SafeGramCheckPlugins">Check all my plugins</string>
-+    <string name="SafeGramAuditSummary">Blocked executable files: %1$d. Other untrusted entries: %2$d.</string>
++    <string name="SafeGramAuditSummary">Files with code indicators blocked: %1$d (binary or archive: %4$d). Valid-format presets: %3$d. Other unverified entries: %2$d.</string>
 +    <string name="SafeGramAuditVisualValid">The saved visual settings match the allowed format.</string>
 +    <string name="SafeGramAuditVisualNone">No saved visual plugin.</string>
 +    <string name="SafeGramAuditVisualInvalid">The saved visual settings contain an invalid record.</string>
@@ -1369,6 +1744,13 @@ index 00000000..36955aac
 +    <string name="SafeGramSectionsRound">Settings groups: rounded</string>
 +    <string name="SafeGramSectionsCompact">Settings groups: compact</string>
 +    <string name="SafeGramChannelBadge">Verified file · from @SafeGramPlugin</string>
++    <string name="SafeGramDexTrialTitle">DEX trial</string>
++    <string name="SafeGramDexTrialWarning">Run only a known test file on a device without a real account. Header verification does not rule out hidden code. Nothing is installed or applied.</string>
++    <string name="SafeGramDexTrialRun">Run trial</string>
++    <string name="SafeGramDexTrialSuccess">The isolated process returned an allowed proposal. No settings were changed.</string>
++    <string name="SafeGramDexTrialRejected">The file was rejected, did not match the trial interface, or timed out.</string>
++    <string name="SafeGramPresetActive">A SafeGram preset is active. It only changes appearance.</string>
++    <string name="SafeGramPresetVisualOnly">Some appearance options were set by a SafeGram preset.</string>
 +</resources>
 diff --git a/TMessagesProj/src/main/res/xml/provider_paths.xml b/TMessagesProj/src/main/res/xml/provider_paths.xml
 index 2fdcd2cc..f0b1c1f7 100644
@@ -1427,24 +1809,27 @@ index 00000000..9ddbf214
 +</data-extraction-rules>
 diff --git a/TMessagesProj/src/safeFull/AndroidManifest.xml b/TMessagesProj/src/safeFull/AndroidManifest.xml
 new file mode 100644
-index 00000000..00d7a7af
+index 00000000..cf068655
 --- /dev/null
 +++ b/TMessagesProj/src/safeFull/AndroidManifest.xml
-@@ -0,0 +1,8 @@
+@@ -0,0 +1,11 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<manifest xmlns:android="http://schemas.android.com/apk/res/android">
 +    <application>
 +        <service android:name="io.safegram.plugins.SafeVisualPluginService"
 +            android:exported="false" android:isolatedProcess="true"
 +            android:process=":safegram_visual_parser" />
++        <service android:name="io.safegram.plugins.SafeDexTrialService"
++            android:enabled="${safegramDexTrialEnabled}" android:exported="false"
++            android:isolatedProcess="true" android:process=":safegram_dex_trial" />
 +    </application>
 +</manifest>
 diff --git a/Tools/safegram/VisualPolicyTest.java b/Tools/safegram/VisualPolicyTest.java
 new file mode 100644
-index 00000000..e1e82964
+index 00000000..b7248803
 --- /dev/null
 +++ b/Tools/safegram/VisualPolicyTest.java
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,80 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +package io.safegram.plugins;
 +import io.safegram.plugins.SafePluginInventory;
@@ -1493,6 +1878,14 @@ index 00000000..e1e82964
 +        check(!SafePluginProvenance.isChannelDocument(12, 12, "SafeGramPlugin", false, true, true), "forward");
 +        check(!SafePluginProvenance.isChannelDocument(12, 12, "SafeGramPlugin", true, false, true), "group");
 +        check(!SafePluginProvenance.isChannelDocument(12, 12, "SafeGramPlugin", true, true, false), "different file");
++        check(!SafeDexEnvelope.accepts(new byte[112]), "empty DEX envelope rejected");
++        check(!SafeDexEnvelope.accepts(new byte[SafeDexEnvelope.MAX_BYTES + 1]), "large DEX rejected");
++        check(SafePluginEvents.hint(SafePluginEvents.Event.PLUGINS_VIEW, 63) ==
++                SafePluginEvents.Hint.PRESET_ACTIVE, "plugin view event");
++        check(SafePluginEvents.hint(SafePluginEvents.Event.APPEARANCE_VIEW, 63) ==
++                SafePluginEvents.Hint.VISUAL_ONLY, "appearance view event");
++        check(SafePluginEvents.hint(SafePluginEvents.Event.PLUGINS_VIEW, 64) ==
++                SafePluginEvents.Hint.NONE, "stored reply flags cannot enable hints");
 +        Path tmp = Files.createTempDirectory("safegram-test-");
 +        try {
 +            Path plugins = Files.createDirectory(tmp.resolve("plugins"));
@@ -1500,10 +1893,14 @@ index 00000000..e1e82964
 +            Files.writeString(outside.resolve("not-in-scan.py"), "inert test marker");
 +            Files.writeString(plugins.resolve("old.plugin"), "inert test marker");
 +            Files.writeString(plugins.resolve("example.sgplugin"), valid);
++            Files.write(plugins.resolve("renamed.txt"), new byte[]{'d', 'e', 'x', 10, 0});
++            Files.write(plugins.resolve("archive.plugin"), new byte[]{'P', 'K', 3, 4, 0});
 +            Files.createSymbolicLink(plugins.resolve("linked"), outside);
 +            SafePluginInventory.Result result = SafePluginInventory.inspect(plugins);
-+            check(result.entries == 3 && result.executable == 1 && result.otherUntrusted == 2 && result.incomplete,
++            check(result.entries == 5 && result.executable == 3 && result.otherUntrusted == 1 && result.incomplete,
 +                    "bounded inventory, no traversal of link");
++            check(result.validatedPresets == 1, "parsed permitted preset from disk");
++            check(result.blockedBinary == 2, "renamed binary and archive never treated as plugins");
 +            check(Files.readString(plugins.resolve("old.plugin")).equals("inert test marker"), "read-only scan");
 +        } finally {
 +            try (var paths = Files.walk(tmp)) {

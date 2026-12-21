@@ -21,7 +21,8 @@ jobs:
           p=TMessagesProj/src/main/java/io/safegram/plugins
           "$JAVA_HOME_17_X64/bin/javac" -d "$RUNNER_TEMP/safegram-check" \
             "$p"/SafeVisualPolicy.java "$p"/SafePluginInventory.java \
-            "$p"/SafePluginProvenance.java Tools/safegram/VisualPolicyTest.java
+            "$p"/SafePluginProvenance.java "$p"/SafeDexEnvelope.java "$p"/SafePluginEvents.java \
+            Tools/safegram/VisualPolicyTest.java
           "$JAVA_HOME_17_X64/bin/java" -cp "$RUNNER_TEMP/safegram-check" io.safegram.plugins.VisualPolicyTest
   apk:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
@@ -53,7 +54,7 @@ jobs:
           trap 'rm -f API_KEYS' EXIT
           printf 'APP_ID=%s\nAPP_HASH=%s\n' "$APP_ID" "$APP_HASH" > API_KEYS
           unset APP_ID APP_HASH
-          bash gradlew --no-daemon --max-workers=2 -PsafegramPluginChannelId="${CATALOG_ID:-0}" :TMessagesProj:assembleFullArm64Debug
+          bash gradlew --no-daemon --max-workers=2 -PsafegramPluginChannelId="${CATALOG_ID:-5694189200}" :TMessagesProj:assembleFullArm64Debug
           find TMessagesProj/build/outputs/apk -name '*.apk' -type f -print
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
