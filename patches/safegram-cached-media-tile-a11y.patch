@@ -1,0 +1,126 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/CachedMediaLayout.java b/TMessagesProj/src/main/java/org/telegram/ui/CachedMediaLayout.java
+index 323f150..2dce081 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/CachedMediaLayout.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/CachedMediaLayout.java
+@@ -20,6 +20,8 @@ import android.view.MotionEvent;
+ import android.view.View;
+ import android.view.ViewGroup;
+ import android.view.ViewTreeObserver;
++import android.view.accessibility.AccessibilityNodeInfo;
++import android.widget.Button;
+ import android.widget.FrameLayout;
+ import android.widget.ImageView;
+ import android.widget.LinearLayout;
+@@ -807,15 +809,83 @@ public class CachedMediaLayout extends FrameLayout implements Theme.Colorable, N
+             if (sharedResources == null) {
+                 sharedResources = new SharedPhotoVideoCell2.SharedResources(parent.getContext(), null);
+             }
+-            SharedPhotoVideoCell2 view = new SharedPhotoVideoCell2(parent.getContext(), sharedResources, parentFragment.getCurrentAccount()) {
+-                @Override
+-                public void onCheckBoxPressed() {
+-                    CacheModel.FileInfo file = (CacheModel.FileInfo) getTag();
+-                    delegate.onItemSelected(null, file, true);
++            return new RecyclerListView.Holder(new CachedPhotoTile(parent.getContext()));
++        }
++
++        private final class CachedPhotoTile extends SharedPhotoVideoCell2 {
++            private CachedPhotoTile(Context context) {
++                super(context, MediaAdapter.this.sharedResources, parentFragment.getCurrentAccount());
++                setStyle(SharedPhotoVideoCell2.STYLE_CACHE);
++                setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
++            }
++
++            @Override
++            public void onCheckBoxPressed() {
++                CacheModel.FileInfo file = (CacheModel.FileInfo) getTag();
++                delegate.onItemSelected(null, file, true);
++            }
++
++            private int accessiblePosition() {
++                final RecyclerListView list = getListView();
++                if (!isShown() || cacheModel == null || list == null || getParent() != list
++                        || list.getAdapter() != MediaAdapter.this) {
++                    return RecyclerView.NO_POSITION;
+                 }
+-            };
+-            view.setStyle(SharedPhotoVideoCell2.STYLE_CACHE);
+-            return new RecyclerListView.Holder(view);
++                final int position = list.getChildAdapterPosition(this);
++                // A position may already refer to another file while a holder is being recycled.
++                if (position < 0 || position >= itemInners.size() || getTag() == null
++                        || itemInners.get(position).file != getTag()) {
++                    return RecyclerView.NO_POSITION;
++                }
++                return position;
++            }
++
++            @Override
++            public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
++                super.onInitializeAccessibilityNodeInfo(info);
++                final int position = accessiblePosition();
++                if (position == RecyclerView.NO_POSITION) {
++                    info.setVisibleToUser(false);
++                    return;
++                }
++
++                // This grid has no MessageObject. Describe only data already shown on the tile.
++                final CacheModel.FileInfo file = itemInners.get(position).file;
++                final String kind = LocaleController.getString(isStories ? R.string.Story
++                        : file.type == TYPE_VIDEOS ? R.string.AttachVideo : R.string.AttachPhoto);
++                info.setContentDescription(file.size >= 0 ? LocaleController.formatString(
++                        R.string.sg_cached_media_tile_description, kind, AndroidUtilities.formatFileSize(file.size)) : kind);
++                info.setClassName(Button.class.getName());
++                info.setEnabled(true);
++                info.setClickable(true);
++                info.setSelected(cacheModel.isSelected(file));
++                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK,
++                        LocaleController.getString(R.string.CacheOpenFile)));
++                if (delegate != null) {
++                    info.addAction(new AccessibilityNodeInfo.AccessibilityAction(R.id.sg_cached_media_tile_select,
++                            LocaleController.getString(info.isSelected() ? R.string.Deselect : R.string.Select)));
++                }
++            }
++
++            @Override
++            public boolean performAccessibilityAction(int action, Bundle arguments) {
++                if (action != AccessibilityNodeInfo.ACTION_CLICK && action != R.id.sg_cached_media_tile_select) {
++                    return super.performAccessibilityAction(action, arguments);
++                }
++                final int position = accessiblePosition();
++                if (position == RecyclerView.NO_POSITION) {
++                    return false;
++                }
++                if (action == R.id.sg_cached_media_tile_select) {
++                    if (delegate == null) {
++                        return false;
++                    }
++                    onCheckBoxPressed();
++                } else {
++                    getListView().clickItem(this, position);
++                }
++                return true;
++            }
+         }
+ 
+         CombinedDrawable thumb;
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_cached_media_accessibility.xml b/TMessagesProj/src/main/res/values-ru/safegram_cached_media_accessibility.xml
+new file mode 100644
+index 0000000..c90f5e0
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_cached_media_accessibility.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="sg_cached_media_tile_description">%1$s, %2$s</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values/safegram_cached_media_accessibility.xml b/TMessagesProj/src/main/res/values/safegram_cached_media_accessibility.xml
+new file mode 100644
+index 0000000..33f2775
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_cached_media_accessibility.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="sg_cached_media_tile_description">%1$s, %2$s</string>
++    <item type="id" name="sg_cached_media_tile_select" />
++</resources>

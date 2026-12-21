@@ -1,0 +1,167 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorActivity.kt
+index 1ab4088..a9d62be 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorActivity.kt
+@@ -161,7 +161,7 @@ class SafeGramRecipeEditorActivity(private var savedRecipe: SafeRecipeShelf.Entr
+             it.visibility = View.GONE
+             output.addView(it)
+         }
+-        jump = button(context, R.string.SafeGramRecipeEditorJump) { jumpToError() }.also {
++        jump = button(context, R.string.SafeGramRecipeEditorJump) { chooseErrorLine(entry) }.also {
+             it.visibility = View.GONE
+             output.addView(it)
+         }
+@@ -331,7 +331,11 @@ class SafeGramRecipeEditorActivity(private var savedRecipe: SafeRecipeShelf.Entr
+                 rows.joinToString("\n")
+             }
+         }
+-        jump?.visibility = if (result.firstErrorOffset != null) View.VISIBLE else View.GONE
++        jump?.apply {
++            visibility = if (result.errorLocations.isEmpty()) View.GONE else View.VISIBLE
++            text = text(if (result.errorLocations.size > 1) R.string.SafeGramRecipeEditorChooseError
++                else R.string.SafeGramRecipeEditorJump)
++        }
+         preview?.text = result.canonical?.trimEnd() ?: text(R.string.SafeGramRecipeEditorNoPreview)
+         compare?.isEnabled = result.valid && editor?.let { !template.contentEquals(it.text) } == true
+         copy?.isEnabled = result.valid
+@@ -356,9 +360,31 @@ class SafeGramRecipeEditorActivity(private var savedRecipe: SafeRecipeShelf.Entr
+         else -> R.string.SafeGramRecipeEditorUnsupported
+     })
+ 
+-    private fun jumpToError() {
+-        val entry = editor ?: return
+-        val position = currentCheck()?.firstErrorOffset ?: return
++    private fun chooseErrorLine(entry: EditText) {
++        if (!activeEditor(entry) || visibleDialog?.isShowing == true || jump?.visibility != View.VISIBLE) return
++        val locations = currentCheck()?.errorLocations ?: return
++        if (locations.isEmpty()) return
++        if (locations.size == 1) {
++            jumpToError(entry, locations.single().offset)
++            return
++        }
++        val activity = parentActivity ?: return
++        val revision = editRevision
++        // Only positions from visible diagnostics are shown. The picker doesn't display source text.
++        val choices = locations.map { format(R.string.SafeGramRecipeEditorErrorLineChoice, it.line) }
++        showDialog(AlertDialog.Builder(activity, resourceProvider)
++            .setTitle(text(R.string.SafeGramRecipeEditorChooseError))
++            .setItems(choices.toTypedArray()) { dialog, index ->
++                if (!currentEditorDialog(entry, dialog) || editRevision != revision) return@setItems
++                val location = locations.getOrNull(index) ?: return@setItems
++                dialog.dismiss()
++                jumpToError(entry, location.offset)
++            }
++            .setNegativeButton(text(R.string.SafeGramRecipeEditorCancel), null)
++            .create())
++    }
++
++    private fun jumpToError(entry: EditText, position: Int) {
+         entry.requestFocus()
+         entry.setSelection(position)
+         scroll?.smoothScrollTo(0, entryTop(entry))
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorState.kt b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorState.kt
+index 9fe4c94..64918bd 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorState.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorState.kt
+@@ -15,11 +15,12 @@ internal object SafeGramRecipeEditorState {
+         val errors: List<SafeRecipeCodec.Diagnostic>,
+         val overflow: Int,
+         val truncated: Boolean,
+-        val firstErrorOffset: Int?,
++        val errorLocations: List<ErrorLocation>,
+         val overAbsoluteLimit: Boolean,
+         private val format: SafeRecipeCodec.Format?,
+     ) {
+         val valid: Boolean get() = canonical != null
++        val firstErrorOffset: Int? get() = errorLocations.firstOrNull()?.offset
+ 
+         fun fieldHint(issue: SafeRecipeCodec.Diagnostic): FieldHint? {
+             if (issue.code != SafeRecipeCodec.Code.INVALID_VALUE &&
+@@ -32,21 +33,28 @@ internal object SafeGramRecipeEditorState {
+     }
+ 
+     data class FieldHint(val key: String, val options: List<String>)
++    data class ErrorLocation(val line: Int, val offset: Int)
+ 
+     fun evaluate(source: CharSequence): Review {
+         if (source.length > SafeRecipeCodec.MAX_CHARS) {
+-            return Review(source.length, SafeRecipeCodec.MAX_CHARS, null, emptyList(), 0, false, null, true, null)
++            return Review(source.length, SafeRecipeCodec.MAX_CHARS, null, emptyList(), 0, false, emptyList(), true, null)
+         }
+         val result = SafeRecipeCodec.preflight(source.toString())
+-        val first = result.diagnostics.firstOrNull { it.line > 0 }?.line
++        val visibleErrors = result.diagnostics.take(MAX_VISIBLE_ERRORS)
++        val locations = visibleErrors.asSequence()
++            .map { it.line }
++            .filter { it > 0 }
++            .distinct()
++            .mapNotNull { line -> offsetForLine(source, line)?.let { ErrorLocation(line, it) } }
++            .toList()
+         return Review(
+             source.length,
+             result.format?.maxChars ?: SafeRecipeCodec.MAX_CHARS,
+             result.canonicalText,
+-            result.diagnostics.take(MAX_VISIBLE_ERRORS),
++            visibleErrors,
+             (result.diagnostics.size - MAX_VISIBLE_ERRORS).coerceAtLeast(0),
+             result.diagnosticsTruncated,
+-            first?.let { offsetForLine(source, it) },
++            locations,
+             false,
+             result.format,
+         )
+diff --git a/TMessagesProj/src/main/res/values/safegram_recipe_editor.xml b/TMessagesProj/src/main/res/values/safegram_recipe_editor.xml
+index ab9e012..967fe1c 100644
+--- a/TMessagesProj/src/main/res/values/safegram_recipe_editor.xml
++++ b/TMessagesProj/src/main/res/values/safegram_recipe_editor.xml
+@@ -12,7 +12,9 @@
+   <string name="SafeGramRecipeEditorPreviewTitle">File preview</string>
+   <string name="SafeGramRecipeEditorPreviewHint">The preview shows the text that will be copied. It changes nothing in the app.</string>
+   <string name="SafeGramRecipeEditorPending">Checking format…</string>
+-  <string name="SafeGramRecipeEditorJump">Go to the first error</string>
++  <string name="SafeGramRecipeEditorJump">Go to the error line</string>
++  <string name="SafeGramRecipeEditorChooseError">Choose an error line</string>
++  <string name="SafeGramRecipeEditorErrorLineChoice">Line %1$d</string>
+   <string name="SafeGramRecipeEditorCompareDraft">Compare with original</string>
+   <string name="SafeGramRecipeEditorCopy">Copy recipe text</string>
+   <string name="SafeGramRecipeEditorCancel">Cancel</string>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_recipe_editor.xml b/TMessagesProj/src/main/res/values-ru/safegram_recipe_editor.xml
+index acf098c..c35905e 100644
+--- a/TMessagesProj/src/main/res/values-ru/safegram_recipe_editor.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_recipe_editor.xml
+@@ -12,7 +12,9 @@
+   <string name="SafeGramRecipeEditorPreviewTitle">Предпросмотр файла</string>
+   <string name="SafeGramRecipeEditorPreviewHint">Предпросмотр показывает текст, который будет скопирован. Он ничего не меняет в приложении.</string>
+   <string name="SafeGramRecipeEditorPending">Проверяем формат…</string>
+-  <string name="SafeGramRecipeEditorJump">К первой строке с ошибкой</string>
++  <string name="SafeGramRecipeEditorJump">К строке с ошибкой</string>
++  <string name="SafeGramRecipeEditorChooseError">Выбрать строку с ошибкой</string>
++  <string name="SafeGramRecipeEditorErrorLineChoice">Строка %1$d</string>
+   <string name="SafeGramRecipeEditorCompareDraft">Сравнить с исходным</string>
+   <string name="SafeGramRecipeEditorCopy">Скопировать текст набора</string>
+   <string name="SafeGramRecipeEditorCancel">Отмена</string>
+diff --git a/Tools/safegram-tests/SafeGramRecipeEditorStateTest.kt b/Tools/safegram-tests/SafeGramRecipeEditorStateTest.kt
+index dd89dd9..c5172be 100644
+--- a/Tools/safegram-tests/SafeGramRecipeEditorStateTest.kt
++++ b/Tools/safegram-tests/SafeGramRecipeEditorStateTest.kt
+@@ -24,6 +24,20 @@ fun main() {
+     val bad = Editor.evaluate("$header\n" + List(45) { "unknown_$it=hint\n" }.joinToString(""))
+     check(!bad.valid && bad.errors.size == Editor.MAX_VISIBLE_ERRORS && bad.overflow > 0 && bad.truncated)
+     check(bad.firstErrorOffset == header.length + 1)
++    check(bad.errorLocations.map { it.line } == (2..7).toList())
++    val rows = listOf(header, "open_chats=hint", "open_chat=maybe", "invalid", "open_chats=off", "")
++    for (separator in listOf("\n", "\r\n")) {
++        val positions = Editor.evaluate(rows.joinToString(separator)).errorLocations
++        check(positions == (3..5).map { line ->
++            Editor.ErrorLocation(line, rows.take(line - 1).sumOf { it.length + separator.length })
++        })
++    }
++    val late = "$header\n" + SafeRecipeCodec.fields(Format.HOOKS_V1).entries.take(12)
++        .joinToString("") { (key, values) -> "$key=${values.first()}\n" }
++    check(Editor.evaluate(late + "unrecognized=off").errorLocations ==
++        listOf(Editor.ErrorLocation(14, late.length)))
++    val globalOnly = Editor.evaluate(Format.HOOKS_V1.header + "\nopen_chats=off")
++    check(globalOnly.errorLocations.isEmpty() && globalOnly.errors.single().code == Code.NO_ACTIVE_OPTION)
+     val global = Editor.evaluate("x".repeat(Editor.MAX_INPUT_CHARS))
+     check(global.overAbsoluteLimit && global.canonical == null && global.firstErrorOffset == null)
+     check(global.max == SafeRecipeCodec.MAX_CHARS)

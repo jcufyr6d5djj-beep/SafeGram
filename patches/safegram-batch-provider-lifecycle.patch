@@ -1,0 +1,577 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeGramBatchRead.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeGramBatchRead.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..bcd5f9fb04c8794f15735058887f6d94f5e62506
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeGramBatchRead.java
+@@ -0,0 +1,117 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import android.os.CancellationSignal;
++import android.os.Handler;
++import android.os.Looper;
++import android.os.SystemClock;
++import java.util.concurrent.Executor;
++import java.util.function.Consumer;
++
++/** Process-wide lease for a user-selected batch. Drops the UI observer at cancellation or expiry. */
++public final class SafeGramBatchRead<T> {
++    private static final int BUDGET_MS = 12_000;
++    private static final Handler UI = new Handler(Looper.getMainLooper());
++    private static final Executor READ = SafePluginReviewLifecycle.worker("safegram-batch-read", false);
++    private static final Executor CANCEL = SafePluginReviewLifecycle.worker("safegram-batch-cancel", false);
++
++    public enum Status { COMPLETE, BUSY, TIMED_OUT, FAILED }
++
++    public static final class Outcome<T> {
++        public final Status status;
++        public final T value;
++        private Outcome(Status status, T value) { this.status = status; this.value = value; }
++    }
++
++    @FunctionalInterface
++    public interface Work<T> { T read(Control control); }
++
++    public static final class Control {
++        public final CancellationSignal signal = new CancellationSignal();
++        private final SafePluginReviewLifecycle budget =
++                new SafePluginReviewLifecycle(SystemClock.elapsedRealtime(), BUDGET_MS);
++        private volatile boolean stopped;
++
++        private long remaining() { return budget.remaining(SystemClock.elapsedRealtime()); }
++
++        public boolean cancelled() {
++            return stopped || remaining() == 0 || Thread.currentThread().isInterrupted();
++        }
++    }
++
++    private final Control control = new Control();
++    private final Runnable onDeadline = this::deadline;
++    private Consumer<Outcome<T>> observer;
++    private boolean admitted;
++
++    private SafeGramBatchRead(Consumer<Outcome<T>> observer) { this.observer = observer; }
++
++    /** Main thread only. All outcomes, including a busy reader, are asynchronous. */
++    public static <T> SafeGramBatchRead<T> start(Work<T> work, Consumer<Outcome<T>> observer) {
++        SafeGramBatchRead<T> lease = new SafeGramBatchRead<>(observer);
++        if (SafePluginReviewLifecycle.submit(READ, () -> lease.read(work))) {
++            lease.admitted = true;
++            UI.postDelayed(lease.onDeadline, lease.control.remaining());
++        } else {
++            UI.post(() -> lease.publish(new Outcome<>(Status.BUSY, null)));
++        }
++        return lease;
++    }
++
++    private void read(Work<T> work) {
++        Outcome<T> checked = new Outcome<>(Status.FAILED, null);
++        try {
++            if (!control.cancelled()) {
++                T result = work.read(control);
++                if (result != null) checked = new Outcome<>(Status.COMPLETE, result);
++            }
++        } catch (RuntimeException ignored) {
++            // Do not retain or display provider messages, URIs, file names, or stack traces.
++        }
++        if (control.stopped) return;
++        Outcome<T> outcome = checked;
++        UI.post(() -> {
++            if (observer == null) return;
++            if (control.remaining() == 0) timeout();
++            else publish(outcome);
++        });
++    }
++
++    private void deadline() {
++        if (observer == null) return;
++        long remaining = control.remaining();
++        if (remaining == 0) timeout();
++        else UI.postDelayed(onDeadline, remaining);
++    }
++
++    private void timeout() {
++        stopReading();
++        publish(new Outcome<>(Status.TIMED_OUT, null));
++    }
++
++    private void stopReading() {
++        control.stopped = true;
++        if (!admitted) return;
++        SafePluginReviewLifecycle.submit(CANCEL, () -> {
++            try { control.signal.cancel(); } catch (RuntimeException ignored) {}
++        });
++        // No interruption can guarantee a remote provider returns. Only actual return frees READ.
++    }
++
++    private Consumer<Outcome<T>> takeObserver() {
++        Consumer<Outcome<T>> sink = observer;
++        observer = null;
++        UI.removeCallbacks(onDeadline);
++        return sink;
++    }
++
++    private void publish(Outcome<T> outcome) {
++        Consumer<Outcome<T>> sink = takeObserver();
++        if (sink != null) sink.accept(outcome);
++    }
++
++    /** Main thread only. Drop UI ownership now; a late provider result is never shown. */
++    public void cancel() {
++        if (takeObserver() != null) stopReading();
++    }
++}
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBatchPreflightActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBatchPreflightActivity.kt
+index 936584ac166ccce7c48685deac01f73ec3e094c6..a37f612e13f96e8ce7c572ef49ee4d76449369c5 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBatchPreflightActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBatchPreflightActivity.kt
+@@ -19,6 +19,7 @@ import android.widget.TextView
+ import com.exteragram.messenger.preferences.BasePreferencesActivity
+ import io.safegram.SafeGramStrings.format
+ import io.safegram.SafeGramStrings.text
++import io.safegram.plugins.SafeGramBatchRead
+ import io.safegram.plugins.SafeRecipeCodec
+ import io.safegram.plugins.SafeRecipeCodec.Diagnostic
+ import io.safegram.plugins.recipe.SafeRecipeBatchPreflight.Input
+@@ -31,9 +32,6 @@ import java.io.InputStream
+ import java.io.InterruptedIOException
+ import java.util.ArrayList
+ import java.util.LinkedHashSet
+-import java.util.concurrent.Executors
+-import java.util.concurrent.atomic.AtomicBoolean
+-import org.telegram.messenger.AndroidUtilities
+ import org.telegram.messenger.AndroidUtilities.dp
+ import org.telegram.messenger.R
+ import org.telegram.ui.ActionBar.AlertDialog
+@@ -48,22 +46,9 @@ class SafeGramRecipeBatchPreflightActivity : BasePreferencesActivity() {
+     private data class Batch(val offered: Int, val skipped: Int, val result: Result)
+     private data class Selection(val offered: Int, val skipped: Int, val items: List<Uri>)
+     private data class Metadata(val name: String, val size: Long)
+-    private class Job {
+-        val cancel = CancellationSignal()
+-        private val stopRequested = AtomicBoolean()
+-        val stopping: Boolean get() = stopRequested.get()
+-        fun cancelled(): Boolean = stopping || Thread.currentThread().isInterrupted
+-
+-        fun stop() {
+-            if (!stopRequested.compareAndSet(false, true)) return
+-            // Android can call back into the provider through Binder; don't do that on the UI thread.
+-            Thread({
+-                try { cancel.cancel() } catch (_: RuntimeException) { /* Never show provider details. */ }
+-            }, "SafeGramPreflightCancel").start()
+-        }
+-    }
++    private data class ActiveBatch(val owner: Any, val lease: SafeGramBatchRead<Batch>)
+ 
+-    private var job: Job? = null
++    private var job: ActiveBatch? = null
+     private var pendingPickerCode: Int? = null
+     private val awaitingPicker get() = pendingPickerCode != null
+     private var batch: Batch? = null
+@@ -80,9 +65,8 @@ class SafeGramRecipeBatchPreflightActivity : BasePreferencesActivity() {
+             searchable = false).setEnabled(job == null && !awaitingPicker))
+         val current = job
+         if (current != null) {
+-            items.add(UItem.asShadow(text(if (current.stopping)
+-                R.string.SafeGramBatchStopping else R.string.SafeGramBatchChecking)))
+-            if (!current.stopping) items.add(uButton(STOP, text(R.string.SafeGramBatchStop), searchable = false))
++            items.add(UItem.asShadow(text(R.string.SafeGramBatchChecking)))
++            items.add(uButton(STOP, text(R.string.SafeGramBatchStop), searchable = false))
+             return
+         }
+         if (notice != 0) items.add(UItem.asShadow(text(notice)))
+@@ -151,8 +135,9 @@ class SafeGramRecipeBatchPreflightActivity : BasePreferencesActivity() {
+             }
+             STOP -> {
+                 val running = job ?: return
+-                if (running.stopping) return
+-                running.stop()
++                job = null
++                running.lease.cancel()
++                notice = R.string.SafeGramBatchCancelledNote
+                 adapter.update(false)
+                 return
+             }
+@@ -197,42 +182,27 @@ class SafeGramRecipeBatchPreflightActivity : BasePreferencesActivity() {
+             listView.adapter?.update(false)
+             return
+         }
+-        val application = activity.applicationContext
+-        val resolver = application.contentResolver
+-        val running = Job()
+-        job = running
++        val resolver = activity.applicationContext.contentResolver
++        val owner = Any()
+         batch = null
+         notice = 0
+-        listView.adapter?.update(false)
+-
+-        // Don't occupy the app-wide serial queue while a document provider performs I/O.
+-        val worker = Executors.newSingleThreadExecutor { block -> Thread(block, "SafeGramRecipePreflight") }
+-        worker.execute {
+-            try {
+-                val inputs = selection.items.map { uri ->
+-                    val meta = if (running.cancelled()) Metadata("", -1) else metadata(resolver, uri, running.cancel)
+-                    Input(meta.name, meta.size) { openDocument(resolver, uri, running) }
+-                }
+-                val report = SafeRecipeBatchPreflight.review(inputs) { running.cancelled() }
+-                AndroidUtilities.runOnUIThread {
+-                    if (!isFinished && job === running) {
+-                        job = null
+-                        batch = Batch(selection.offered, selection.skipped, report)
+-                        listView.adapter?.update(false)
++        job = ActiveBatch(owner, SafeGramBatchRead.start(
++            { control -> readBatch(resolver, selection, control) },
++            { outcome ->
++                if (job?.owner === owner) {
++                    job = null
++                    if (parentActivity !== activity || !liveHost(activity)) return@start
++                    when (outcome.status) {
++                        SafeGramBatchRead.Status.COMPLETE -> batch = outcome.value
++                        SafeGramBatchRead.Status.BUSY -> notice = R.string.SafeGramBatchReadBusy
++                        SafeGramBatchRead.Status.TIMED_OUT -> notice = R.string.SafeGramBatchReadTimedOut
++                        SafeGramBatchRead.Status.FAILED -> notice = R.string.SafeGramBatchCouldNotCheck
+                     }
++                    listView.adapter?.update(false)
+                 }
+-            } catch (_: RuntimeException) {
+-                AndroidUtilities.runOnUIThread {
+-                    if (!isFinished && job === running) {
+-                        job = null
+-                        notice = R.string.SafeGramBatchCouldNotCheck
+-                        listView.adapter?.update(false)
+-                    }
+-                }
+-            } finally {
+-                worker.shutdown()
+             }
+-        }
++        ))
++        listView.adapter?.update(false)
+     }
+ 
+     private fun selectedDocuments(data: Intent): Selection {
+@@ -256,45 +226,6 @@ class SafeGramRecipeBatchPreflightActivity : BasePreferencesActivity() {
+     private fun isLocalDocument(uri: Uri?): Boolean =
+         uri?.scheme == ContentResolver.SCHEME_CONTENT && uri.authority in LOCAL_DOCUMENT_AUTHORITIES
+ 
+-    private fun metadata(resolver: ContentResolver, uri: Uri, signal: CancellationSignal): Metadata {
+-        return try {
+-            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null, signal)
+-                ?.use { cursor ->
+-                    if (!cursor.moveToFirst()) return@use null
+-                    val displayIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+-                    val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+-                    val raw = if (displayIndex >= 0 && !cursor.isNull(displayIndex)) cursor.getString(displayIndex).orEmpty() else ""
+-                    // Retain the actual suffix for the model's extension check, never derive a name from a URI.
+-                    val bounded = if (raw.length <= MAX_METADATA_NAME) raw
+-                        else raw.take(MAX_METADATA_NAME - 12) + "…" + raw.takeLast(11)
+-                    val size = if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) cursor.getLong(sizeIndex) else -1L
+-                    Metadata(bounded, if (size < 0L) -1L else size)
+-                } ?: Metadata("", -1)
+-        } catch (_: RuntimeException) {
+-            Metadata("", -1)
+-        }
+-    }
+-
+-    @Throws(IOException::class)
+-    private fun openDocument(resolver: ContentResolver, uri: Uri, running: Job): InputStream {
+-        if (running.cancelled()) throw InterruptedIOException()
+-        try {
+-            val asset = resolver.openAssetFileDescriptor(uri, "r", running.cancel) ?: throw FileNotFoundException()
+-            return try { asset.createInputStream() }
+-            catch (failure: IOException) {
+-                asset.close()
+-                throw failure
+-            } catch (failure: RuntimeException) {
+-                asset.close()
+-                throw failure
+-            }
+-        } catch (_: OperationCanceledException) {
+-            throw InterruptedIOException()
+-        } catch (_: SecurityException) {
+-            throw FileNotFoundException()
+-        }
+-    }
+-
+     private fun detail(row: Row): String = buildString {
+         append(statusName(row.status)).append("\n")
+         row.format?.let { append(format(R.string.SafeGramBatchFormat, it.header)).append("\n") }
+@@ -367,11 +298,61 @@ class SafeGramRecipeBatchPreflightActivity : BasePreferencesActivity() {
+         val running = job
+         job = null
+         batch = null
+-        running?.stop()
++        running?.lease?.cancel()
+         super.onFragmentDestroy()
+     }
+ 
+     private companion object {
++        // Worker lambdas receive the application resolver and selections only, not this fragment.
++        private fun readBatch(resolver: ContentResolver, selection: Selection, control: SafeGramBatchRead.Control): Batch {
++            val inputs = selection.items.map { uri ->
++                val meta = if (control.cancelled()) Metadata("", -1) else metadata(resolver, uri, control.signal)
++                Input(meta.name, meta.size) { openDocument(resolver, uri, control) }
++            }
++            return Batch(selection.offered, selection.skipped, SafeRecipeBatchPreflight.review(inputs) { control.cancelled() })
++        }
++
++        private fun metadata(resolver: ContentResolver, uri: Uri, signal: CancellationSignal): Metadata {
++            return try {
++                resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null, signal)
++                    ?.use { cursor ->
++                        if (!cursor.moveToFirst()) return@use null
++                        val displayIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
++                        val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
++                        val raw = if (displayIndex >= 0 && !cursor.isNull(displayIndex)) cursor.getString(displayIndex).orEmpty() else ""
++                        // Retain the actual suffix for the model's extension check, never derive a name from a URI.
++                        val bounded = if (raw.length <= MAX_METADATA_NAME) raw
++                            else raw.take(MAX_METADATA_NAME - 12) + "…" + raw.takeLast(11)
++                        val size = if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) cursor.getLong(sizeIndex) else -1L
++                        Metadata(bounded, if (size < 0L) -1L else size)
++                    } ?: Metadata("", -1)
++            } catch (_: RuntimeException) {
++                Metadata("", -1)
++            }
++        }
++
++        @Throws(IOException::class)
++        private fun openDocument(resolver: ContentResolver, uri: Uri, control: SafeGramBatchRead.Control): InputStream {
++            if (control.cancelled()) throw InterruptedIOException()
++            try {
++                val asset = resolver.openAssetFileDescriptor(uri, "r", control.signal) ?: throw FileNotFoundException()
++                return try {
++                    if (control.cancelled()) throw InterruptedIOException()
++                    asset.createInputStream()
++                } catch (failure: IOException) {
++                    asset.close()
++                    throw failure
++                } catch (failure: RuntimeException) {
++                    asset.close()
++                    throw failure
++                }
++            } catch (_: OperationCanceledException) {
++                throw InterruptedIOException()
++            } catch (_: SecurityException) {
++                throw FileNotFoundException()
++            }
++        }
++
+         // Same bounded non-recycling pattern as the recipe backup export, in a separate range.
+         // LaunchActivity can deliver one result to several top panes.
+         private const val FIRST_PICKER = 0x6800
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_batch_read_lifecycle.xml b/TMessagesProj/src/main/res/values-ru/safegram_batch_read_lifecycle.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..97235d331e929da61495e8701d5c7635d761ae66
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_batch_read_lifecycle.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramBatchReadBusy">Предыдущее чтение файла ещё не закончилось. Попробуй позже.</string>
++    <string name="SafeGramBatchReadTimedOut">Источник файлов не ответил вовремя. Результаты этой проверки не будут показаны.</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values/safegram_batch_read_lifecycle.xml b/TMessagesProj/src/main/res/values/safegram_batch_read_lifecycle.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..f9773cbff2209c3ae8f2cc2eeb64aaec8ef21298
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_batch_read_lifecycle.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramBatchReadBusy">The previous file read has not finished. Try again later.</string>
++    <string name="SafeGramBatchReadTimedOut">The document provider did not finish in time. No results from this check will be shown.</string>
++</resources>
+diff --git a/Tools/safegram/batch-provider-lifecycle-test/SafeGramBatchReadTest.java b/Tools/safegram/batch-provider-lifecycle-test/SafeGramBatchReadTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..67e6729c5ee2af805979a8d2c1c827c6e876cce2
+--- /dev/null
++++ b/Tools/safegram/batch-provider-lifecycle-test/SafeGramBatchReadTest.java
+@@ -0,0 +1,137 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import android.os.Handler;
++import android.os.SystemClock;
++import io.safegram.plugins.SafeGramBatchRead.Control;
++import io.safegram.plugins.SafeGramBatchRead.Outcome;
++import io.safegram.plugins.SafeGramBatchRead.Status;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.concurrent.CountDownLatch;
++import java.util.concurrent.TimeUnit;
++import java.util.concurrent.atomic.AtomicInteger;
++
++public final class SafeGramBatchReadTest {
++    private static int checks;
++
++    private static void check(boolean value, String message) {
++        checks++;
++        if (!value) throw new AssertionError(message);
++    }
++
++    private static void await(CountDownLatch gate) {
++        try {
++            if (!gate.await(3, TimeUnit.SECONDS)) throw new AssertionError("mock timed out");
++        } catch (InterruptedException error) {
++            throw new AssertionError(error);
++        }
++    }
++
++    private static void ui() throws Exception {
++        Runnable action=Handler.posted.poll(3, TimeUnit.SECONDS);
++        if (action==null) throw new AssertionError("missing synthetic UI event");
++        action.run();
++    }
++
++    private static void idleRead() throws Exception {
++        long until=java.lang.System.nanoTime()+TimeUnit.SECONDS.toNanos(3);
++        while (java.lang.System.nanoTime() < until) {
++            if (Thread.getAllStackTraces().entrySet().stream().anyMatch(e ->
++                    e.getKey().getName().equals("safegram-batch-read")
++                        && java.util.Arrays.stream(e.getValue()).anyMatch(x ->
++                            x.getClassName().contains("SynchronousQueue") && x.getMethodName().equals("poll")))) return;
++            Thread.sleep(5);
++        }
++        throw new AssertionError("batch worker failed to drain");
++    }
++
++    private static final class Blocked {
++        final CountDownLatch entered=new CountDownLatch(1), releaseRead=new CountDownLatch(1);
++        final CountDownLatch cancelling=new CountDownLatch(1), releaseCancel=new CountDownLatch(1);
++        Control control;
++        int read(Control control) {
++            this.control=control;
++            control.signal.onCancel=() -> { cancelling.countDown(); await(releaseCancel); };
++            entered.countDown();
++            await(releaseRead);
++            return 7; // Synthetic result only.
++        }
++    }
++
++    public static void main(String[] args) throws Exception {
++        Blocked initial=new Blocked();
++        List<Outcome<Integer>> abandoned=new ArrayList<>(), rejected=new ArrayList<>();
++        SafeGramBatchRead<Integer> stopped=SafeGramBatchRead.start(initial::read,abandoned::add);
++        await(initial.entered);
++        check(Handler.timers.size()==1 && Handler.delay==12_000, "one fresh 12s lease");
++        AtomicInteger unwanted=new AtomicInteger();
++        for (int i=0;i<3;i++) {
++            SafeGramBatchRead.start(c -> unwanted.incrementAndGet(), rejected::add);
++        }
++        check(rejected.isEmpty(), "rejections delivered asynchronously");
++        ui(); ui(); ui();
++        check(rejected.size()==3 && rejected.stream().allMatch(x->x.status==Status.BUSY)
++                && unwanted.get()==0, "other opens cannot bypass one occupied zero-queue slot");
++
++        stopped.cancel();
++        await(initial.cancelling);
++        check(Handler.timers.isEmpty() && abandoned.isEmpty() && initial.control.cancelled(),
++                "stop detaches UI and flips cancellation even while provider cancellation blocks");
++        SafeGramBatchRead.start(c->unwanted.incrementAndGet(), rejected::add);
++        ui();
++        check(rejected.get(3).status==Status.BUSY && unwanted.get()==0,
++                "closing cannot release reader prematurely");
++        initial.releaseRead.countDown();
++        idleRead();
++        check(Handler.posted.isEmpty() && abandoned.isEmpty(), "stopped read's late result never reaches UI");
++
++        List<Outcome<Integer>> healthy=new ArrayList<>();
++        SafeGramBatchRead.start(c->42,healthy::add);
++        ui();
++        check(healthy.size()==1&&healthy.get(0).status==Status.COMPLETE&&healthy.get(0).value==42,
++                "blocked cancellation worker does not prevent a later allowed read");
++        check(Handler.timers.isEmpty(), "successful result removes deadline");
++        idleRead();
++
++        Blocked expired=new Blocked();
++        List<Outcome<Integer>> timing=new ArrayList<>();
++        SafeGramBatchRead.start(expired::read,timing::add);
++        await(expired.entered);
++        SystemClock.now=11_999;
++        Handler.timers.remove().run();
++        check(timing.isEmpty() && Handler.delay==1 && Handler.timers.size()==1, "early timer only reschedules remaining budget");
++        SystemClock.now=12_000;
++        Handler.timers.remove().run();
++        check(timing.size()==1&&timing.get(0).status==Status.TIMED_OUT&&timing.get(0).value==null
++                && expired.control.cancelled(), "elapsed deadline releases UI despite hung reader and cancel");
++        check(expired.cancelling.getCount()==1 && Handler.timers.isEmpty(),
++                "blocked cancellation has no second worker or queued sibling");
++        SafeGramBatchRead.start(c->unwanted.incrementAndGet(),rejected::add);
++        ui();
++        check(rejected.get(4).status==Status.BUSY && unwanted.get()==0,
++                "expired UI never admits another read until actual return");
++        expired.releaseRead.countDown();
++        idleRead();
++        check(Handler.posted.isEmpty() && timing.size()==1, "late expired payload-free result discarded");
++        initial.releaseCancel.countDown();
++
++        List<Outcome<Integer>> delayed=new ArrayList<>();
++        SafeGramBatchRead.start(c->42,delayed::add);
++        Runnable pending=Handler.posted.poll(3,TimeUnit.SECONDS);
++        check(pending!=null, "early worker completion scheduled on synthetic UI");
++        SystemClock.now=24_000;
++        pending.run();
++        check(delayed.size()==1&&delayed.get(0).status==Status.TIMED_OUT,
++                "queued success cannot publish after elapsed deadline");
++        idleRead();
++
++        List<Outcome<Integer>> failures=new ArrayList<>();
++        SafeGramBatchRead.<Integer>start(c->{throw new IllegalStateException("fixture only");},failures::add);
++        ui();
++        check(failures.size()==1&&failures.get(0).status==Status.FAILED&&failures.get(0).value==null,
++                "reader failure surfaces only a fixed result type");
++        check(unwanted.get()==0 && Handler.timers.isEmpty(), "never replay blocked work or retain expired callbacks");
++        System.out.println("SafeGram batch provider lifecycle: "+checks+" checks passed");
++    }
++}
+diff --git a/Tools/safegram/batch-provider-lifecycle-test/check.py b/Tools/safegram/batch-provider-lifecycle-test/check.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..f977c510f41c199b6a070dc54b631b9ef187173e
+--- /dev/null
++++ b/Tools/safegram/batch-provider-lifecycle-test/check.py
+@@ -0,0 +1,44 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-3.0-or-later
++"""Use a mock clock, main queue and reader; no real provider, network or file input."""
++from pathlib import Path
++import shutil
++import subprocess
++import tempfile
++
++FAKES = {
++    "Looper": "public class Looper { public static Looper getMainLooper() { return new Looper(); } }",
++    "SystemClock": "public class SystemClock { public static volatile long now; public static long elapsedRealtime(){return now;} }",
++    "CancellationSignal": """
++public class CancellationSignal {
++    public Runnable onCancel;
++    public void cancel() { if(onCancel!=null) onCancel.run(); }
++}""",
++    "Handler": """
++import java.util.concurrent.*;
++public class Handler {
++    public static final BlockingQueue<Runnable> posted=new LinkedBlockingQueue<>();
++    public static final ConcurrentLinkedQueue<Runnable> timers=new ConcurrentLinkedQueue<>();
++    public static long delay;
++    public Handler(Looper loop) {}
++    public boolean post(Runnable task) { return posted.add(task); }
++    public boolean postDelayed(Runnable task,long wait) { delay=wait; return timers.add(task); }
++    public void removeCallbacks(Runnable task) { timers.remove(task); }
++}""",
++}
++here = Path(__file__).resolve().parent
++plugins = here.parents[2] / "TMessagesProj/src/main/java/io/safegram/plugins"
++with tempfile.TemporaryDirectory(prefix="safegram-batch-read-") as directory:
++    tmp = Path(directory)
++    android = tmp / "android/os"
++    android.mkdir(parents=True)
++    sources = []
++    for name, code in FAKES.items():
++        file = android / (name + ".java")
++        file.write_text("package android.os;\n" + code)
++        sources.append(file)
++    sources += [plugins / (name + ".java") for name in ("SafeGramBatchRead", "SafePluginReviewLifecycle")]
++    sources += [here / "SafeGramBatchReadTest.java"]
++    compiler = [shutil.which("javac")] if shutil.which("javac") else ["java", "-m", "jdk.compiler/com.sun.tools.javac.Main"]
++    subprocess.run(compiler + ["-encoding", "UTF-8", "-d", tmp] + sources, check=True)
++    subprocess.run(["java", "-cp", tmp, "io.safegram.plugins.SafeGramBatchReadTest"], check=True)
