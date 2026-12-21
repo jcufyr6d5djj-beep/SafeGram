@@ -1,0 +1,377 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/TextSettingsCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/TextSettingsCell.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/TextSettingsCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/TextSettingsCell.java
+@@ -16,6 +16,7 @@
+ import android.graphics.Paint;
+ import android.graphics.PorterDuff;
+ import android.graphics.PorterDuffColorFilter;
++import android.text.Layout;
+ import android.text.TextUtils;
+ import android.util.TypedValue;
+ import android.view.Gravity;
+@@ -44,6 +45,10 @@
+     private Theme.ResourcesProvider resourcesProvider;
+     private TextView textView;
+     private AnimatedTextView valueTextView;
++    private TextView ruleValueView;
++    private PrivacyRuleLayout.Columns ruleColumns;
++    private int ruleLabelInset, ruleLabelWidth, ruleValueHeight;
++    private int ruleValueX, ruleValueY;
+     private ImageView imageView;
+     private boolean imageViewIsColorful;
+     private BackupImageView valueBackupImageView;
+@@ -120,8 +125,73 @@
+         this.betterLayout = betterLayout;
+     }
+ 
++    /** Measures the full rule label and its status before deciding whether to stack them. */
++    public void enableAdaptiveRuleLabels() {
++        if (ruleValueView != null) return;
++        textView.setSingleLine(false);
++        textView.setMinLines(0);
++        textView.setMaxLines(Integer.MAX_VALUE);
++        textView.setEllipsize(null);
++        textView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
++        textView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
++        ruleValueView = new TextView(getContext());
++        ruleValueView.setTypeface(AndroidUtilities.regular());
++        ruleValueView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
++        ruleValueView.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
++        ruleValueView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
++        ThemeBind.textColor(ruleValueView, Theme.key_windowBackgroundWhiteValueText, resourcesProvider);
++        addView(ruleValueView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
++        ruleValueView.setVisibility(GONE);
++        valueTextView.setVisibility(GONE);
++    }
++
++    private void setRuleValue(CharSequence value) {
++        if (ruleValueView == null) return;
++        ruleValueView.setText(value);
++        ruleValueView.setVisibility(TextUtils.isEmpty(value) ? GONE : VISIBLE);
++    }
++
++    private void measureRuleLabels(int width) {
++        final int margin = AndroidUtilities.dp(padding);
++        ruleLabelInset = getPaddingLeft() + margin;
++        ruleLabelWidth = Math.max(0, width - ruleLabelInset - getPaddingRight() - margin);
++        if (ruleLabelWidth == 0) {
++            ruleColumns = PrivacyRuleLayout.allocate(0, 0, 0, 0);
++            final int empty = MeasureSpec.makeMeasureSpec(0, MeasureSpec.EXACTLY);
++            textView.measure(empty, empty);
++            ruleValueView.measure(empty, empty);
++            ruleValueHeight = 0;
++            setMeasuredDimension(width, AndroidUtilities.dp(50) + (needDivider ? 1 : 0));
++            return;
++        }
++        final int titleDesired = (int) Math.ceil(Layout.getDesiredWidth(textView.getText(), textView.getPaint()));
++        final boolean showValue = ruleValueView.getVisibility() == VISIBLE;
++        final int valueDesired = showValue
++                ? (int) Math.ceil(Layout.getDesiredWidth(ruleValueView.getText(), ruleValueView.getPaint()))
++                : (drawLoading ? AndroidUtilities.dp(loadingSize) : 0);
++        ruleColumns = PrivacyRuleLayout.allocate(ruleLabelWidth, titleDesired, valueDesired, AndroidUtilities.dp(10));
++        final boolean rtl = LocaleController.isRTL;
++        ruleValueView.setGravity((ruleColumns.stacked ? (rtl ? Gravity.RIGHT : Gravity.LEFT)
++                : (rtl ? Gravity.LEFT : Gravity.RIGHT)) | Gravity.CENTER_VERTICAL);
++        final int naturalHeight = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
++        textView.measure(MeasureSpec.makeMeasureSpec(ruleColumns.titleWidth, MeasureSpec.EXACTLY), naturalHeight);
++        if (showValue) {
++            ruleValueView.measure(MeasureSpec.makeMeasureSpec(ruleColumns.valueWidth, MeasureSpec.EXACTLY), naturalHeight);
++        }
++        ruleValueHeight = showValue ? ruleValueView.getMeasuredHeight()
++                : (drawLoading ? (int) Math.ceil(ruleValueView.getTextSize()) : 0);
++        final int textHeight = PrivacyRuleLayout.contentHeight(ruleColumns.stacked, textView.getMeasuredHeight(),
++                ruleValueHeight, AndroidUtilities.dp(4));
++        setMeasuredDimension(width, Math.max(AndroidUtilities.dp(50),
++                getPaddingTop() + textHeight + AndroidUtilities.dp(20) + getPaddingBottom()) + (needDivider ? 1 : 0));
++    }
++
+     @Override
+     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
++        if (ruleValueView != null) {
++            measureRuleLabels(MeasureSpec.getSize(widthMeasureSpec));
++            return;
++        }
+         setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), AndroidUtilities.dp(50) + (needDivider ? 1 : 0));
+ 
+         int availableWidth = getMeasuredWidth() - getPaddingLeft() - getPaddingRight() - AndroidUtilities.dp(34);
+@@ -167,7 +237,25 @@
+ 
+     @Override
+     protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+-        super.onLayout(changed, left, top, right, bottom);
++        if (ruleValueView == null) {
++            super.onLayout(changed, left, top, right, bottom);
++        } else {
++            final boolean rtl = LocaleController.isRTL;
++            final int height = bottom - top - (needDivider ? 1 : 0);
++            final int titleHeight = textView.getMeasuredHeight();
++            final int verticalGap = AndroidUtilities.dp(4);
++            final int boxHeight = height - getPaddingTop() - getPaddingBottom();
++            final int textHeight = PrivacyRuleLayout.contentHeight(ruleColumns.stacked, titleHeight, ruleValueHeight, verticalGap);
++            final int titleX = rtl ? ruleLabelInset + ruleLabelWidth - ruleColumns.titleWidth : ruleLabelInset;
++            final int titleY = getPaddingTop() + Math.max(0, (boxHeight - (ruleColumns.stacked ? textHeight : titleHeight)) / 2);
++            textView.layout(titleX, titleY, titleX + ruleColumns.titleWidth, titleY + titleHeight);
++            ruleValueX = ruleColumns.stacked || rtl ? ruleLabelInset : ruleLabelInset + ruleLabelWidth - ruleColumns.valueWidth;
++            ruleValueY = ruleColumns.stacked ? titleY + titleHeight + verticalGap
++                    : getPaddingTop() + Math.max(0, (boxHeight - ruleValueHeight) / 2);
++            if (ruleValueView.getVisibility() == VISIBLE) {
++                ruleValueView.layout(ruleValueX, ruleValueY, ruleValueX + ruleColumns.valueWidth, ruleValueY + ruleValueHeight);
++            }
++        }
+         if (measureDelay && getParent() != null) {
+             changeProgressStartDelay = (int) ((getTop() / (float) ((View) getParent()).getMeasuredHeight()) * 150f);
+         }
+@@ -193,11 +281,16 @@
+     public void setTextValueColor(int color) {
+         ThemeBind.clear(valueTextView); // custom color from the caller: no longer follows the theme key
+         valueTextView.setTextColor(color);
++        if (ruleValueView != null) {
++            ThemeBind.clear(ruleValueView);
++            ruleValueView.setTextColor(color);
++        }
+     }
+ 
+     public void setText(CharSequence text, boolean divider) {
+         textView.setText(text);
+-        valueTextView.setVisibility(INVISIBLE);
++        setRuleValue(null);
++        valueTextView.setVisibility(ruleValueView == null ? INVISIBLE : GONE);
+         valueImageView.setVisibility(INVISIBLE);
+         needDivider = divider;
+         setWillNotDraw(!divider);
+@@ -210,7 +303,9 @@
+     public void setTextAndValue(CharSequence text, CharSequence value, boolean animated, boolean divider) {
+         textView.setText(text);
+         valueImageView.setVisibility(INVISIBLE);
+-        if (value != null) {
++        if (ruleValueView != null) {
++            setRuleValue(value);
++        } else if (value != null) {
+             valueTextView.setText(value, animated);
+             valueTextView.setVisibility(VISIBLE);
+         } else {
+@@ -223,7 +318,8 @@
+ 
+     public void setTextAndIcon(CharSequence text, int resId, boolean divider) {
+         textView.setText(text);
+-        valueTextView.setVisibility(INVISIBLE);
++        setRuleValue(null);
++        valueTextView.setVisibility(ruleValueView == null ? INVISIBLE : GONE);
+         if (resId != 0) {
+             valueImageView.setVisibility(VISIBLE);
+             valueImageView.setImageResource(resId);
+@@ -235,7 +331,11 @@
+     }
+ 
+     public void setValue(CharSequence value, boolean animated) {
+-        valueTextView.setText(value, animated);
++        if (ruleValueView != null) {
++            setRuleValue(value);
++        } else {
++            valueTextView.setText(value, animated);
++        }
+     }
+ 
+     public void setIcon(int resId) {
+@@ -356,15 +456,24 @@
+             float alpha = (0.6f + 0.4f * loadingProgress) * drawLoadingProgress;
+             paint.setAlpha((int) (255 * alpha));
+             int cy = getMeasuredHeight() >> 1;
+-            AndroidUtilities.rectTmp.set(getMeasuredWidth() - AndroidUtilities.dp(padding) - AndroidUtilities.dp(loadingSize), cy - AndroidUtilities.dp(3), getMeasuredWidth() - AndroidUtilities.dp(padding), cy + AndroidUtilities.dp(3));
+-            if (LocaleController.isRTL) {
+-                AndroidUtilities.rectTmp.left = getMeasuredWidth() - AndroidUtilities.rectTmp.left;
+-                AndroidUtilities.rectTmp.right = getMeasuredWidth() - AndroidUtilities.rectTmp.right;
++            if (ruleValueView != null && ruleColumns != null) {
++                final int length = Math.min(ruleColumns.valueWidth, AndroidUtilities.dp(loadingSize));
++                final int x = PrivacyRuleLayout.placeholderLeft(ruleValueX, ruleColumns.valueWidth, length,
++                        ruleColumns.stacked, LocaleController.isRTL);
++                cy = ruleValueY + ruleValueHeight / 2;
++                AndroidUtilities.rectTmp.set(x, cy - AndroidUtilities.dp(3), x + length, cy + AndroidUtilities.dp(3));
++            } else {
++                AndroidUtilities.rectTmp.set(getMeasuredWidth() - AndroidUtilities.dp(padding) - AndroidUtilities.dp(loadingSize), cy - AndroidUtilities.dp(3), getMeasuredWidth() - AndroidUtilities.dp(padding), cy + AndroidUtilities.dp(3));
++                if (LocaleController.isRTL) {
++                    AndroidUtilities.rectTmp.left = getMeasuredWidth() - AndroidUtilities.rectTmp.left;
++                    AndroidUtilities.rectTmp.right = getMeasuredWidth() - AndroidUtilities.rectTmp.right;
++                }
+             }
+             canvas.drawRoundRect(AndroidUtilities.rectTmp, AndroidUtilities.dp(3), AndroidUtilities.dp(3), paint);
+             invalidate();
+         }
+-        valueTextView.setAlpha((1f - drawLoadingProgress) * (isEnabled() || !canDisable ? 1f : 0.5f));
++        final float valueAlpha = (1f - drawLoadingProgress) * (isEnabled() || !canDisable ? 1f : 0.5f);
++        (ruleValueView != null ? ruleValueView : valueTextView).setAlpha(valueAlpha);
+         super.dispatchDraw(canvas);
+ 
+         if (needDivider) {
+@@ -377,13 +486,20 @@
+     @Override
+     public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
+         super.onInitializeAccessibilityNodeInfo(info);
+-        info.setText(textView.getText() + (valueTextView != null && valueTextView.getVisibility() == View.VISIBLE ? "\n" + valueTextView.getText() : ""));
++        if (ruleValueView != null) {
++            info.setText(ruleValueView.getVisibility() == View.VISIBLE
++                    ? TextUtils.concat(textView.getText(), "\n", ruleValueView.getText()) : textView.getText());
++        } else {
++            info.setText(textView.getText() + (valueTextView != null && valueTextView.getVisibility() == View.VISIBLE ? "\n" + valueTextView.getText() : ""));
++        }
+         info.setEnabled(isEnabled());
+     }
+ 
+     public void setDrawLoading(boolean drawLoading, int size, boolean animated) {
++        final boolean resize = ruleValueView != null && (this.drawLoading != drawLoading || loadingSize != size);
+         this.drawLoading = drawLoading;
+         this.loadingSize = size;
++        if (resize) requestLayout();
+ 
+         if (!animated) {
+             drawLoadingProgress = drawLoading ? 1f : 0f;
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/PrivacySettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/PrivacySettingsActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/PrivacySettingsActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PrivacySettingsActivity.java
+@@ -1083,9 +1083,12 @@
+         public RecyclerView.ViewHolder onCreateViewHolder(ViewGroup parent, int viewType) {
+             View view;
+             switch (viewType) {
+-                case 0:
+-                    view = new TextSettingsCell(mContext);
++                case 0: {
++                    TextSettingsCell cell = new TextSettingsCell(mContext);
++                    cell.enableAdaptiveRuleLabels();
++                    view = cell;
+                     break;
++                }
+                 case 1:
+                     view = new TextInfoPrivacyCell(mContext);
+                     break;
+@@ -1116,7 +1119,6 @@
+                     boolean animated = holder.itemView.getTag() != null && ((Integer) holder.itemView.getTag()) == position;
+                     holder.itemView.setTag(position);
+                     TextSettingsCell textCell = (TextSettingsCell) holder.itemView;
+-                    textCell.setBetterLayout(true);
+                     if (position == webSessionsRow) {
+                         textCell.setText(getString("WebSessionsTitle", R.string.WebSessionsTitle), false);
+                     } else if (position == phoneNumberRow) {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/PrivacyRuleLayout.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/PrivacyRuleLayout.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/PrivacyRuleLayout.java
+@@ -0,0 +1,38 @@
++package org.telegram.ui.Cells;
++
++/** Measured widths for read-only privacy rule labels. */
++final class PrivacyRuleLayout {
++    static final class Columns {
++        final int titleWidth, valueWidth;
++        final boolean stacked;
++
++        Columns(int titleWidth, int valueWidth, boolean stacked) {
++            this.titleWidth = titleWidth;
++            this.valueWidth = valueWidth;
++            this.stacked = stacked;
++        }
++    }
++
++    private PrivacyRuleLayout() {}
++
++    static Columns allocate(int available, int titleDesired, int valueDesired, int gap) {
++        final int width = Math.max(0, available);
++        if (valueDesired <= 0) {
++            return new Columns(width, 0, false);
++        }
++        final int remainder = width - valueDesired - gap;
++        if (remainder < Math.max(0, titleDesired)) {
++            return new Columns(width, width, true);
++        }
++        return new Columns(remainder, valueDesired, false);
++    }
++
++    static int contentHeight(boolean stacked, int titleHeight, int valueHeight, int gap) {
++        return stacked && valueHeight > 0 ? titleHeight + gap + valueHeight : Math.max(titleHeight, valueHeight);
++    }
++
++    static int placeholderLeft(int slotLeft, int slotWidth, int length, boolean stacked, boolean rtl) {
++        // Values align toward the outer edge in two-column mode, with the titles in stacked mode.
++        return (stacked == rtl) ? slotLeft + Math.max(0, slotWidth - length) : slotLeft;
++    }
++}
+diff --git a/Tools/safegram-tests/PrivacyRuleLayoutTest.java b/Tools/safegram-tests/PrivacyRuleLayoutTest.java
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram-tests/PrivacyRuleLayoutTest.java
+@@ -0,0 +1,76 @@
++package org.telegram.ui.Cells;
++
++public final class PrivacyRuleLayoutTest {
++    private static int assertions;
++
++    public static void main(String[] args) {
++        int oldWidth = 320 - 34;
++        eq(-8, oldWidth - oldWidth - 8);
++        row(278, 278, true, PrivacyRuleLayout.allocate(278, 168, 147, 10));
++        row(190, 78, false, PrivacyRuleLayout.allocate(278, 142, 78, 10));
++        row(278, 0, false, PrivacyRuleLayout.allocate(278, 168, 0, 10));
++        row(0, 0, true, PrivacyRuleLayout.allocate(-1, 20, 20, 10));
++        // Reproduce the prior RTL reverse-endpoints bug and verify the corrected slot placement.
++        int legacyLeft = 320 - (320 - 21 - 30), legacyRight = 320 - (320 - 21);
++        check(legacyLeft > legacyRight);
++        eq(21, PrivacyRuleLayout.placeholderLeft(21, 50, 30, false, true));
++        eq(41, PrivacyRuleLayout.placeholderLeft(21, 50, 30, true, true));
++        eq(41, PrivacyRuleLayout.placeholderLeft(21, 50, 30, false, false));
++        eq(21, PrivacyRuleLayout.placeholderLeft(21, 50, 30, true, false));
++        for (int viewport : new int[]{240, 320, 360, 390, 550, 720}) {
++            for (float density : new float[]{1, 1.25f, 1.5f, 2, 2.625f, 3, 4}) {
++                for (float fontScale : new float[]{.85f, 1, 1.15f, 1.3f, 1.5f, 2, 2.5f}) {
++                    int available = px(viewport - 42, density);
++                    for (int title : new int[]{67, 130, 159, 200, 275}) {
++                        for (int value : new int[]{0, 20, 56, 116, 164, 220, 430}) {
++                            int naturalTitle = px(title, density * fontScale), naturalValue = px(value, density * fontScale);
++                            int gap = px(10, density);
++                            final var columns = PrivacyRuleLayout.allocate(available, naturalTitle, naturalValue, gap);
++                            check(columns.titleWidth >= 0 && columns.valueWidth >= 0);
++                            if (value == 0) {
++                                row(available, 0, false, columns);
++                            } else if (columns.stacked) {
++                                row(available, available, true, columns);
++                                check(naturalTitle + naturalValue + gap > available);
++                            } else {
++                                check(columns.titleWidth >= naturalTitle);
++                                check(columns.valueWidth == naturalValue);
++                                eq(available, columns.titleWidth + columns.valueWidth + gap);
++                            }
++                            int titleHeight = px(22 * (columns.stacked ? 2 : 1), density * fontScale);
++                            int valueHeight = value == 0 ? 0 : px(20, density * fontScale);
++                            int verticalGap = px(4, density);
++                            eq(columns.stacked ? titleHeight + valueHeight + verticalGap : Math.max(titleHeight, valueHeight),
++                                    PrivacyRuleLayout.contentHeight(columns.stacked, titleHeight, valueHeight, verticalGap));
++                            int placeholderWidth = Math.min(px(30, density), columns.valueWidth);
++                            for (boolean rtl : new boolean[]{true, false}) {
++                                int start = 100;
++                                int x = PrivacyRuleLayout.placeholderLeft(start, columns.valueWidth, placeholderWidth, columns.stacked, rtl);
++                                check(x >= start && x + placeholderWidth <= start + columns.valueWidth);
++                            }
++                        }
++                    }
++                }
++            }
++        }
++        System.out.println(assertions + " privacy row fit, wrapping and RTL loading checks passed");
++    }
++
++    private static int px(int value, float scale) { return (int) Math.ceil(value * scale); }
++
++    private static void row(int title, int value, boolean stack, PrivacyRuleLayout.Columns columns) {
++        eq(title, columns.titleWidth);
++        eq(value, columns.valueWidth);
++        check(stack == columns.stacked);
++    }
++
++    private static void eq(int expected, int actual) {
++        if (expected != actual) throw new AssertionError("Expected " + expected + ", got " + actual);
++        assertions++;
++    }
++
++    private static void check(boolean value) {
++        if (!value) throw new AssertionError("Privacy row geometry regression");
++        assertions++;
++    }
++}

@@ -1,0 +1,257 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/history/SafeGramPermissionHistoryActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/history/SafeGramPermissionHistoryActivity.kt
+index 07e8c2e..22ef77c 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/history/SafeGramPermissionHistoryActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/history/SafeGramPermissionHistoryActivity.kt
+@@ -1,35 +1,63 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ package io.safegram.plugins.history
+ 
++import android.app.Activity
++import android.content.Context
++import android.content.res.ColorStateList
++import android.graphics.Typeface
++import android.util.TypedValue
++import android.view.Gravity
+ import android.view.View
++import android.widget.Button
++import android.widget.LinearLayout
++import android.widget.Switch
++import android.widget.TextView
++import androidx.core.view.ViewCompat
+ import com.exteragram.messenger.preferences.BasePreferencesActivity
+ import io.safegram.SafeGramStrings
+ import io.safegram.SafeGramStrings.text
+ import io.safegram.plugins.PermissionLedger
+ import io.safegram.plugins.SafePermissionHistory
++import org.telegram.messenger.AndroidUtilities.dp
+ import org.telegram.messenger.LocaleController.getString
+ import org.telegram.messenger.R
+ import org.telegram.ui.ActionBar.AlertDialog
++import org.telegram.ui.ActionBar.Theme
++import org.telegram.ui.ActionBar.ThemeBind
+ import org.telegram.ui.Components.UItem
+ import org.telegram.ui.Components.UniversalAdapter
+ import java.util.ArrayList
+ 
+ /** Local, voluntary history of changes to built-in packs; no plugin source is displayed. */
+ class SafeGramPermissionHistoryActivity : BasePreferencesActivity() {
++    private var recordingControl: Switch? = null
++
+     override fun getTitle(): String = text(R.string.SafeGramPermissionHistoryTitle)
+ 
+     override fun fillItems(items: ArrayList<UItem>, adapter: UniversalAdapter) {
++        val activity = parentActivity ?: return
+         val enabled = SafePermissionHistory.isEnabled()
+-        items.add(uCheck(ENABLE, text(R.string.SafeGramPermissionHistoryEnable), enabled, searchable = false))
+-        items.add(UItem.asShadow(text(R.string.SafeGramPermissionHistoryPrivacy)))
++        items.add(infoItem(activity, R.string.SafeGramPermissionHistoryPrivacy))
++        items.add(UItem.asCustom(recordingSwitch(activity, enabled), LinearLayout.LayoutParams.WRAP_CONTENT)
++            .setTransparent(true))
+         val entries = if (enabled) SafePermissionHistory.entries() else emptyList()
+         if (entries.isEmpty()) {
+-            items.add(UItem.asShadow(text(if (enabled) R.string.SafeGramPermissionHistoryEmpty
+-                else R.string.SafeGramPermissionHistoryOff)))
++            items.add(infoItem(activity, if (enabled) R.string.SafeGramPermissionHistoryEmpty
++                else R.string.SafeGramPermissionHistoryOff))
+             return
+         }
+ 
+-        items.add(uButton(CLEAR, text(R.string.SafeGramPermissionHistoryClear), R.drawable.msg_delete, searchable = false))
++        val actions = LinearLayout(activity).apply {
++            orientation = LinearLayout.VERTICAL
++            setPaddingRelative(dp(16f), dp(6f), dp(16f), dp(6f))
++            addView(button(activity, text(R.string.SafeGramPermissionHistoryClear),
++                Theme.key_windowBackgroundWhiteBlackText).apply {
++                setOnClickListener {
++                    if (isAttachedToWindow && active(activity)) confirmClear(activity)
++                }
++            }, matchWrap())
++        }
++        items.add(UItem.asCustom(actions, LinearLayout.LayoutParams.WRAP_CONTENT))
+         items.add(UItem.asHeader(text(R.string.SafeGramPermissionHistoryRecent)))
+         for (entry in entries) {
+             val group = text(when (entry.group) {
+@@ -55,28 +83,128 @@ class SafeGramPermissionHistoryActivity : BasePreferencesActivity() {
+         if (fragmentView != null) listView.adapter?.update(false)
+     }
+ 
+-    override fun onClick(item: UItem, view: View, position: Int, x: Float, y: Float) {
+-        val activity = parentActivity ?: return
+-        when (item.id) {
+-            ENABLE -> {
+-                SafePermissionHistory.setEnabled(!SafePermissionHistory.isEnabled())
+-                listView.adapter?.update(false)
++    override fun clearViews() {
++        recordingControl = null
++        super.clearViews()
++    }
++
++    private fun recordingSwitch(activity: Activity, enabled: Boolean): Switch {
++        // Keep this control attached across adapter updates to preserve keyboard and TalkBack focus.
++        val view = recordingControl?.takeIf { it.context === activity } ?: Switch(activity).apply {
++            setShowText(false)
++            setAllCaps(false)
++            setSwitchPadding(dp(14f))
++            text = text(R.string.SafeGramPermissionHistoryEnable)
++            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
++            allowWrap(this)
++            gravity = Gravity.CENTER_VERTICAL or Gravity.START
++            isFocusable = true
++            minHeight = dp(52f)
++            minimumHeight = dp(52f)
++            val baseKey = Theme.key_windowBackgroundWhite
++            val inkKey = Theme.key_windowBackgroundWhiteBlackText
++            val tint = Theme.getColor(inkKey, resourceProvider)
++            ThemeBind.textColor(this, inkKey, resourceProvider)
++            ThemeBind.selectorBackground(this, Theme.createSimpleSelectorRoundRectDrawable(12,
++                Theme.getColor(baseKey, resourceProvider), Theme.multAlpha(tint, .12f)),
++                ThemeBind.of(baseKey), ThemeBind.multAlpha(inkKey, .12f), resourceProvider)
++            setPaddingRelative(dp(18f), dp(10f), dp(18f), dp(10f))
++            setOnClickListener {
++                if (isAttachedToWindow && active(activity)) {
++                    SafePermissionHistory.setEnabled(!SafePermissionHistory.isEnabled())
++                    listView.adapter?.update(false)
++                }
+             }
+-            CLEAR -> showDialog(AlertDialog.Builder(activity, resourceProvider)
+-                .setTitle(text(R.string.SafeGramPermissionHistoryClear))
+-                .setMessage(text(R.string.SafeGramPermissionHistoryClearHint))
+-                .setNegativeButton(getString(R.string.Cancel), null)
+-                .setPositiveButton(text(R.string.SafeGramPermissionHistoryClear)) { _, _ ->
+-                    if (parentActivity === activity && !activity.isFinishing) {
+-                        SafePermissionHistory.clear()
+-                        listView.adapter?.update(false)
+-                    }
+-                }.create())
++        }.also { recordingControl = it }
++        val ink = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourceProvider)
++        val base = Theme.getColor(Theme.key_windowBackgroundWhite, resourceProvider)
++        val accent = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, resourceProvider)
++        val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
++        view.trackTintList = ColorStateList(states, intArrayOf(accent, Theme.multAlpha(ink, .45f)))
++        view.thumbTintList = ColorStateList(states, intArrayOf(base, ink))
++        view.isChecked = enabled
++        return view
++    }
++
++    private fun infoItem(activity: Activity, id: Int): UItem {
++        val label = paragraph(activity, text(id), Theme.key_windowBackgroundWhiteBlackText).apply {
++            setPaddingRelative(dp(18f), dp(12f), dp(18f), dp(10f))
++        }
++        return UItem.asCustom(label, LinearLayout.LayoutParams.WRAP_CONTENT)
++    }
++
++    private fun confirmClear(activity: Activity) {
++        val provider = resourceProvider
++        val ink = Theme.key_dialogTextBlack
++        val title = text(R.string.SafeGramPermissionHistoryClear)
++        val layout = LinearLayout(activity).apply {
++            orientation = LinearLayout.VERTICAL
++            setPaddingRelative(dp(18f), 0, dp(18f), dp(12f))
++        }
++        ViewCompat.setAccessibilityPaneTitle(layout, title)
++        layout.addView(paragraph(activity, title, ink).apply {
++            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
++            setTypeface(typeface, Typeface.BOLD)
++            ViewCompat.setAccessibilityHeading(this, true)
++        }, matchWrap())
++        layout.addView(paragraph(activity, text(R.string.SafeGramPermissionHistoryClearHint), ink),
++            matchWrap().apply { topMargin = dp(10f) })
++        val cancel = button(activity, getString(R.string.Cancel), ink)
++        val confirm = button(activity, title, ink)
++        layout.addView(cancel, matchWrap().apply { topMargin = dp(14f) })
++        layout.addView(confirm, matchWrap().apply { topMargin = dp(6f) })
++        val dialog = AlertDialog.Builder(activity, provider).setView(layout).create()
++        cancel.setOnClickListener { dialog.cancel() }
++        confirm.setOnClickListener {
++            if (!dialog.isShowing || !active(activity)) return@setOnClickListener
++            confirm.isEnabled = false
++            SafePermissionHistory.clear()
++            listView.adapter?.update(false)
++            dialog.dismiss()
+         }
++        showDialog(dialog)
+     }
+ 
+-    private companion object {
+-        const val ENABLE = 1
+-        const val CLEAR = 2
++    private fun active(activity: Activity): Boolean =
++        parentActivity === activity && !isPaused() && !isFinished && !activity.isFinishing && !activity.isDestroyed
++
++    private fun paragraph(context: Context, label: String, color: Int) = TextView(context).apply {
++        text = label
++        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
++        setLineSpacing(dp(2f).toFloat(), 1f)
++        allowWrap(this)
++        gravity = Gravity.START
++        ThemeBind.textColor(this, color, resourceProvider)
+     }
++
++    private fun button(context: Context, label: String, color: Int) = Button(context).apply {
++        val ink = Theme.getColor(color, resourceProvider)
++        text = label
++        setAllCaps(false)
++        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
++        allowWrap(this)
++        gravity = Gravity.CENTER
++        isFocusable = true
++        minHeight = dp(48f)
++        minimumHeight = dp(48f)
++        stateListAnimator = null
++        backgroundTintList = null
++        ThemeBind.textColor(this, color, resourceProvider)
++        ThemeBind.selectorBackground(this, Theme.createSimpleSelectorRoundRectDrawable(12,
++            Theme.multAlpha(ink, .08f), Theme.multAlpha(ink, .12f)),
++            ThemeBind.multAlpha(color, .08f), ThemeBind.multAlpha(color, .12f), resourceProvider)
++        setPaddingRelative(dp(12f), dp(10f), dp(12f), dp(10f))
++    }
++
++    private fun allowWrap(view: TextView) {
++        view.setSingleLine(false)
++        view.setHorizontallyScrolling(false)
++        view.maxLines = Int.MAX_VALUE
++        view.ellipsize = null
++        view.includeFontPadding = true
++    }
++
++    private fun matchWrap() = LinearLayout.LayoutParams(
++        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
++    )
+ }
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_permission_history.xml b/TMessagesProj/src/main/res/values-ru/safegram_permission_history.xml
+index c3cfa0b..64b5aba 100644
+--- a/TMessagesProj/src/main/res/values-ru/safegram_permission_history.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_permission_history.xml
+@@ -1,9 +1,9 @@
+ <resources>
+     <string name="SafeGramPermissionHistoryTitle">История разрешений</string>
+-    <string name="SafeGramPermissionHistoryEnable">Записывать изменения в этой сессии</string>
+-    <string name="SafeGramPermissionHistoryPrivacy">Хранятся только тип изменения и числа разрешений. До 64 записей на 30 минут; отключение или закрытие процесса очищает историю. Имена, переписка и данные аккаунта не записываются.</string>
+-    <string name="SafeGramPermissionHistoryEmpty">В этой сессии пока нет изменений разрешений.</string>
+-    <string name="SafeGramPermissionHistoryOff">История выключена. Старые события не подгружаются.</string>
++    <string name="SafeGramPermissionHistoryEnable">Записывать изменения разрешений</string>
++    <string name="SafeGramPermissionHistoryPrivacy">По умолчанию запись выключена. Если включить её, в памяти остаётся до 64 событий: только категория набора, тип изменения и числа разрешений. Записи старше 30 минут не показываются. Выключение записи или завершение процесса приложения очищает журнал. Имена, переписка и данные аккаунта не записываются.</string>
++    <string name="SafeGramPermissionHistoryEmpty">Нет записей. Новые изменения разрешений будут появляться здесь.</string>
++    <string name="SafeGramPermissionHistoryOff">Запись выключена. Новые записи не создаются, старых нет.</string>
+     <string name="SafeGramPermissionHistoryClear">Очистить историю</string>
+     <string name="SafeGramPermissionHistoryClearHint">Это удалит только журнал. Разрешения останутся прежними.</string>
+     <string name="SafeGramPermissionHistoryRecent">Последние изменения</string>
+diff --git a/TMessagesProj/src/main/res/values/safegram_permission_history.xml b/TMessagesProj/src/main/res/values/safegram_permission_history.xml
+index 0c3eb47..ba8f021 100644
+--- a/TMessagesProj/src/main/res/values/safegram_permission_history.xml
++++ b/TMessagesProj/src/main/res/values/safegram_permission_history.xml
+@@ -1,9 +1,9 @@
+ <resources>
+     <string name="SafeGramPermissionHistoryTitle">Permission history</string>
+-    <string name="SafeGramPermissionHistoryEnable">Record changes for this session</string>
+-    <string name="SafeGramPermissionHistoryPrivacy">Only the change type and permission counts are kept. Up to 64 events for 30 minutes; turning it off or closing the process clears history. No names, messages, or account data are recorded.</string>
+-    <string name="SafeGramPermissionHistoryEmpty">No permission changes in this session yet.</string>
+-    <string name="SafeGramPermissionHistoryOff">History is off. Earlier events are not recovered.</string>
++    <string name="SafeGramPermissionHistoryEnable">Record permission changes</string>
++    <string name="SafeGramPermissionHistoryPrivacy">Off by default. When enabled, up to 64 entries with a pack category, change type, and permission counts are kept in memory. Entries older than 30 minutes are not shown. Turning recording off or closing the app process clears the log. No names, messages, or account data are recorded.</string>
++    <string name="SafeGramPermissionHistoryEmpty">No entries to show. New tracked permission changes will appear here.</string>
++    <string name="SafeGramPermissionHistoryOff">Recording is off. Nothing is recorded, and no earlier entries remain.</string>
+     <string name="SafeGramPermissionHistoryClear">Clear history</string>
+     <string name="SafeGramPermissionHistoryClearHint">This clears the history only. Permissions remain unchanged.</string>
+     <string name="SafeGramPermissionHistoryRecent">Recent changes</string>

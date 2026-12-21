@@ -1,0 +1,184 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBuilderActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBuilderActivity.kt
+index 33fe406..82055c5 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBuilderActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBuilderActivity.kt
+@@ -32,15 +32,17 @@ class SafeGramRecipeBuilderActivity : SafeGramRecipeShelfScreen() {
+     private var previewButton: Button? = null
+     private var clearButton: Button? = null
+     private var rows: LinearLayout? = null
++    private var pageRoot: LinearLayout? = null
+ 
+     override fun createView(context: Context): View = page(context, R.string.SafeGramRecipeBuilderTitle) { root ->
++        pageRoot = root
+         val intro = card(context)
+         intro.addView(label(context, text(R.string.SafeGramRecipeBuilderStart), true))
+         intro.addView(label(context, text(R.string.SafeGramRecipeBuilderBoundary)))
+         type = label(context, "").also { intro.addView(it) }
+-        intro.addView(button(context, text(R.string.SafeGramRecipeBuilderSelectType)) { chooseFormat() })
++        intro.addView(button(context, text(R.string.SafeGramRecipeBuilderSelectType)) { chooseFormat(root) })
+         feedback = notice(context, "").also { intro.addView(it) }
+-        previewButton = button(context, text(R.string.SafeGramRecipeBuilderPreview)) { openPreview() }.also { intro.addView(it) }
++        previewButton = button(context, text(R.string.SafeGramRecipeBuilderPreview)) { openPreview(root) }.also { intro.addView(it) }
+         root.addView(intro)
+ 
+         val filters = card(context)
+@@ -49,23 +51,27 @@ class SafeGramRecipeBuilderActivity : SafeGramRecipeShelfScreen() {
+             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+             override fun afterTextChanged(s: Editable?) = Unit
+             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
++                if (pageRoot !== root) return
+                 query = s?.toString().orEmpty()
+                 render()
+             }
+         })
+         filterButton = button(context, "") {
++            if (!currentView(root)) return@button
+             onlySelected = !onlySelected
+             render()
+         }.also { filters.addView(it) }
+         count = label(context, "").also { filters.addView(it) }
+-        filters.addView(button(context, text(R.string.SafeGramRecipeBuilderExample)) { confirmReset(false) })
+-        clearButton = button(context, text(R.string.SafeGramRecipeBuilderClear)) { confirmReset(true) }.also { filters.addView(it) }
++        filters.addView(button(context, text(R.string.SafeGramRecipeBuilderExample)) { confirmReset(root, false) })
++        clearButton = button(context, text(R.string.SafeGramRecipeBuilderClear)) { confirmReset(root, true) }.also { filters.addView(it) }
+         root.addView(filters)
+         rows = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }.also { root.addView(it) }
+         render()
+     }
+ 
+     override fun clearViews() {
++        pageRoot = null
++        dismissCurrentDialog()
+         type = null
+         feedback = null
+         count = null
+@@ -77,6 +83,7 @@ class SafeGramRecipeBuilderActivity : SafeGramRecipeShelfScreen() {
+     }
+ 
+     private fun render() {
++        val root = pageRoot ?: return
+         val target = rows ?: return
+         val context = target.context
+         val state = builder.snapshot()
+@@ -107,24 +114,38 @@ class SafeGramRecipeBuilderActivity : SafeGramRecipeShelfScreen() {
+             row.addView(label(context, option.key))
+             row.addView(label(context, format(R.string.SafeGramRecipeBuilderValue, valueFor(option.value))))
+             if (option.required) row.addView(label(context, text(R.string.SafeGramRecipeBuilderRequired)))
+-            row.addView(button(context, text(R.string.SafeGramRecipeBuilderChange)) { chooseValue(state.format, option, title) }
++            row.addView(button(context, text(R.string.SafeGramRecipeBuilderChange)) {
++                chooseValue(root, state.revision, option, title)
++            }
+                 .apply { contentDescription = format(R.string.SafeGramRecipeBuilderChangeNamed, title) })
+             target.addView(row)
+         }
+     }
+ 
+-    private fun chooseFormat() {
++    private fun currentView(root: LinearLayout): Boolean {
++        val activity = parentActivity ?: return false
++        return pageRoot === root && isLastFragment() && !isFinished && !isPaused() &&
++            !isFinishing() && !isRemovingFromStack && !activity.isFinishing && !activity.isDestroyed
++    }
++
++    private fun currentDialog(root: LinearLayout, dialog: Any, revision: Long): Boolean =
++        currentView(root) && visibleDialog === dialog && visibleDialog?.isShowing == true &&
++            builder.snapshot().revision == revision
++
++    private fun chooseFormat(root: LinearLayout) {
+         val activity = parentActivity ?: return
++        if (!currentView(root) || visibleDialog?.isShowing == true) return
+         val options = SafeRecipeBuilder.formats()
+-        val active = builder.snapshot().format
++        val state = builder.snapshot()
+         val labels = Array<CharSequence>(options.size) { index ->
+             val choice = options[index]
+             val title = titleFor(choice)
+-            if (choice == active) format(R.string.SafeGramRecipeBuilderSelected, title) else title
++            if (choice == state.format) format(R.string.SafeGramRecipeBuilderSelected, title) else title
+         }
+         showDialog(AlertDialog.Builder(activity, resourceProvider)
+             .setTitle(text(R.string.SafeGramRecipeBuilderSelectType))
+-            .setItems(labels) { _, index ->
++            .setItems(labels) { dialog, index ->
++                if (!currentDialog(root, dialog, state.revision)) return@setItems
+                 val choice = options.getOrNull(index) ?: return@setItems
+                 if (builder.setFormat(choice)) render()
+             }
+@@ -132,8 +153,9 @@ class SafeGramRecipeBuilderActivity : SafeGramRecipeShelfScreen() {
+             .create())
+     }
+ 
+-    private fun chooseValue(kind: Format, option: SafeRecipeBuilder.Field, title: String) {
++    private fun chooseValue(root: LinearLayout, revision: Long, option: SafeRecipeBuilder.Field, title: String) {
+         val activity = parentActivity ?: return
++        if (!currentView(root) || visibleDialog?.isShowing == true || builder.snapshot().revision != revision) return
+         val choices: List<String?> = if (option.required) option.allowedValues else listOf(null) + option.allowedValues
+         val labels = Array<CharSequence>(choices.size) { index ->
+             val value = choices[index]
+@@ -142,26 +164,25 @@ class SafeGramRecipeBuilderActivity : SafeGramRecipeShelfScreen() {
+         }
+         showDialog(AlertDialog.Builder(activity, resourceProvider)
+             .setTitle(title)
+-            .setItems(labels) { _, index ->
+-                if (index in choices.indices && builder.snapshot().format == kind) {
+-                    builder.setValue(option.key, choices[index])
+-                    render()
+-                }
++            .setItems(labels) { dialog, index ->
++                if (index in choices.indices && currentDialog(root, dialog, revision) &&
++                    builder.setValue(option.key, choices[index])) render()
+             }
+             .setNegativeButton(text(R.string.SafeGramRecipeBuilderCancel), null)
+             .create())
+     }
+ 
+-    private fun confirmReset(clear: Boolean) {
++    private fun confirmReset(root: LinearLayout, clear: Boolean) {
+         val activity = parentActivity ?: return
++        if (!currentView(root) || visibleDialog?.isShowing == true) return
+         val snapshot = builder.snapshot()
+         val action = if (clear) R.string.SafeGramRecipeBuilderClear else R.string.SafeGramRecipeBuilderExample
+         showDialog(AlertDialog.Builder(activity, resourceProvider)
+             .setTitle(text(action))
+             .setMessage(text(if (clear) R.string.SafeGramRecipeBuilderConfirmClear else R.string.SafeGramRecipeBuilderConfirmExample))
+             .setNegativeButton(text(R.string.SafeGramRecipeBuilderCancel), null)
+-            .setPositiveButton(text(action)) { _, _ ->
+-                if (builder.snapshot().revision == snapshot.revision) {
++            .setPositiveButton(text(action)) { dialog, _ ->
++                if (currentDialog(root, dialog, snapshot.revision)) {
+                     if (clear) builder.bulkDeselect() else builder.reset()
+                     render()
+                 }
+@@ -169,7 +190,8 @@ class SafeGramRecipeBuilderActivity : SafeGramRecipeShelfScreen() {
+             .create())
+     }
+ 
+-    private fun openPreview() {
++    private fun openPreview(root: LinearLayout) {
++        if (!currentView(root) || visibleDialog?.isShowing == true) return
+         val state = builder.snapshot()
+         val canonical = state.canonicalText ?: return
+         if (state.ready()) presentFragment(SafeGramRecipeBuilderPreview(titleFor(state.format), canonical))
+@@ -243,11 +265,22 @@ class SafeGramRecipeBuilderActivity : SafeGramRecipeShelfScreen() {
+ 
+ private class SafeGramRecipeBuilderPreview(private val formatName: String, private val canonical: String) :
+     SafeGramRecipeShelfScreen() {
++    private var pageRoot: LinearLayout? = null
++
++    override fun clearViews() {
++        pageRoot = null
++        super.clearViews()
++    }
++
+     override fun createView(context: Context): View = page(context, R.string.SafeGramRecipeBuilderPreview) { root ->
++        pageRoot = root
+         val review = card(context)
+         review.addView(label(context, formatName, true))
+         review.addView(label(context, text(R.string.SafeGramRecipeBuilderPreviewHelp)))
+         review.addView(button(context, text(R.string.SafeGramRecipeBuilderCopy)) {
++            val activity = parentActivity ?: return@button
++            if (pageRoot !== root || !isLastFragment() || isFinished || isPaused() ||
++                isFinishing() || isRemovingFromStack || activity.isFinishing || activity.isDestroyed) return@button
+             val bulletin = BulletinFactory.of(this)
+             if (AndroidUtilities.addToClipboard(canonical)) {
+                 bulletin.createCopyBulletin(text(R.string.SafeGramRecipeBuilderCopied)).show()

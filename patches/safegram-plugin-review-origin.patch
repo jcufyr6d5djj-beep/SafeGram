@@ -1,0 +1,173 @@
+diff --git a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+index 71bb034..2811681 100644
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -40,6 +40,7 @@ import com.exteragram.messenger.replyBackground
+ import io.safegram.plugins.SafeClassicVisualConfirmation
+ import io.safegram.plugins.SafeClassicVisualState
+ import io.safegram.plugins.SafePluginInventory
++import io.safegram.plugins.SafePluginReviewOrigin
+ import io.safegram.plugins.SafePluginReview
+ import io.safegram.plugins.review.SafeGramImportReviewDialog
+ import io.safegram.plugins.PluginLauncher
+@@ -61,7 +62,6 @@ import java.io.File
+ import java.util.ArrayList
+ import org.telegram.messenger.AndroidUtilities
+ import org.telegram.messenger.LocaleController.getString
+-import org.telegram.messenger.UserConfig
+ import org.telegram.messenger.Utilities
+ import org.telegram.messenger.R
+ import org.telegram.ui.ActionBar.AlertDialog
+@@ -649,35 +649,37 @@ class PluginsActivity : BasePreferencesActivity() {
+         @JvmStatic fun reviewVisualFile(
+             fragment: BaseFragment, file: File, name: String, fromPinnedChannel: Boolean, inChat: Boolean, save: Runnable?,
+         ) {
+-            val activity = fragment.parentActivity ?: return
+-            SafeVisualPluginClient.inspectVisualOrExteraWithReceipt(activity, file, name, fromPinnedChannel) { review, program, receipt ->
+-                if (!activity.isFinishing && fragment.parentActivity === activity) {
++            val origin = SafePluginReviewOrigin.capture(fragment) ?: return
++            val copy = origin.guardCopy(save)
++            SafeVisualPluginClient.inspectVisualOrExteraWithReceipt(origin.activity, file, name, fromPinnedChannel) { review, program, receipt ->
++                if (origin.isCurrent()) {
+                     if (program != null && PluginLauncher.canLaunch(program, review))
+-                        PluginLauncher.confirm(fragment, program, review, save, fromPinnedChannel)
+-                    else showVisualReview(fragment, activity, review, fromPinnedChannel, inChat, save, receipt)
++                        PluginLauncher.confirm(fragment, program, review, copy, fromPinnedChannel)
++                    else showVisualReview(origin, review, fromPinnedChannel, inChat, copy, receipt)
+                 }
+             }
+         }
+ 
+         @JvmStatic fun reviewLegacyFile(fragment: BaseFragment, file: File, name: String, inChat: Boolean, save: Runnable?) {
+-            val activity = fragment.parentActivity ?: return
+-            SafeVisualPluginClient.inspectLegacy(activity, file, name) { review, program ->
+-                if (!activity.isFinishing && fragment.parentActivity === activity) {
+-                    if (program != null && PluginLauncher.canLaunch(program, review)) PluginLauncher.confirm(fragment, program, review, save)
+-                    else showRejectedReview(fragment, activity, review.toInt(), inChat, save)
++            val origin = SafePluginReviewOrigin.capture(fragment) ?: return
++            val copy = origin.guardCopy(save)
++            SafeVisualPluginClient.inspectLegacy(origin.activity, file, name) { review, program ->
++                if (origin.isCurrent()) {
++                    if (program != null && PluginLauncher.canLaunch(program, review)) PluginLauncher.confirm(fragment, program, review, copy)
++                    else showRejectedReview(fragment, origin.activity, review.toInt(), inChat, copy)
+                 }
+             }
+         }
+ 
+         private fun reviewDocument(fragment: BaseFragment, uri: Uri) {
+-            val activity = fragment.parentActivity ?: return
+-            SafeVisualPluginClient.reviewDocumentWithReceipt(activity, uri) { review, program, receipt, documentName ->
+-                if (!activity.isFinishing && fragment.parentActivity === activity) {
++            val origin = SafePluginReviewOrigin.capture(fragment) ?: return
++            SafeVisualPluginClient.reviewDocumentWithReceipt(origin.activity, uri) { review, program, receipt, documentName ->
++                if (origin.isCurrent()) {
+                     if (documentName == SafeVisualPluginClient.DocumentNameStatus.AVAILABLE &&
+                         program != null && PluginLauncher.canLaunch(program, review)) {
+                         PluginLauncher.confirm(fragment, program, review, null)
+                     } else {
+-                        showVisualReview(fragment, activity, review, false, false, null, receipt,
++                        showVisualReview(origin, review, false, false, null, receipt,
+                             documentName == SafeVisualPluginClient.DocumentNameStatus.UNAVAILABLE)
+                     }
+                 }
+@@ -766,9 +768,11 @@ class PluginsActivity : BasePreferencesActivity() {
+         }
+ 
+         private fun showVisualReview(
+-            fragment: BaseFragment, activity: Activity, review: Long, fromPinnedChannel: Boolean, inChat: Boolean, save: Runnable?,
++            origin: SafePluginReviewOrigin, review: Long, fromPinnedChannel: Boolean, inChat: Boolean, save: Runnable?,
+             receipt: SafePluginReceipt.Entry?, documentNameUnavailable: Boolean = false,
+         ) {
++            val fragment = origin.fragment
++            val activity = origin.activity
+             val group = SafeAbilityPolicy.group(review)
+             if (group != null) {
+                 val chosen = group.fromReview(review)
+@@ -783,7 +787,7 @@ class PluginsActivity : BasePreferencesActivity() {
+                     }) + importContext(activity, group, fromPinnedChannel) + "\n\n" + names)
+                     .setNegativeButton(getString(R.string.Cancel), null)
+                     .setPositiveButton(safeString(R.string.SafeGramHooksImportOff)) { _, _ ->
+-                        if (fragment.parentActivity === activity && !activity.isFinishing) {
++                        if (origin.isCurrent()) {
+                             if (previous != null && !previous.replace(activity, review)) return@setPositiveButton
+                             if (previous != null && receipt != null) SafePluginReceipts.remember(activity, receipt)
+                             if (group == Group.RUNTIME) SafeAbilityGrants.install(activity, review)
+@@ -810,7 +814,7 @@ class PluginsActivity : BasePreferencesActivity() {
+                         importContext(activity, null, fromPinnedChannel, previous) + "\n\n" + names)
+                     .setNegativeButton(getString(R.string.Cancel), null)
+                     .setPositiveButton(safeString(R.string.SafeGramHooksImportOff)) { _, _ ->
+-                        if (canConfirmLocalImport(fragment, activity)) {
++                        if (origin.isCurrent()) {
+                             if (!previous.replace(activity, review)) {
+                                 hooksChanged(fragment)
+                                 return@setPositiveButton
+@@ -826,9 +830,7 @@ class PluginsActivity : BasePreferencesActivity() {
+                 showRejectedReview(fragment, activity, review.toInt(), inChat, save, documentNameUnavailable)
+                 return
+             }
+-            if (!canConfirmLocalImport(fragment, activity)) return
+-            val account = fragment.currentAccount
+-            if (UserConfig.selectedAccount != account) return
++            if (!origin.isCurrent()) return
+             val baseline = classicVisualState(activity, style) ?: run {
+                 classicVisualChanged(fragment)
+                 return
+@@ -866,8 +868,7 @@ class PluginsActivity : BasePreferencesActivity() {
+                 .setMessage(lines.joinToString("\n"))
+                 .setNegativeButton(getString(R.string.Cancel), null)
+                 .setPositiveButton(safeString(R.string.SafeGramApply)) { _, _ ->
+-                    val visible = canConfirmLocalImport(fragment, activity) &&
+-                        fragment.currentAccount == account && UserConfig.selectedAccount == account
++                    val visible = origin.isCurrent()
+                     val current = if (visible) classicVisualState(activity, style) else null
+                     val applied = confirmation.applyIfCurrent(current) {
+                         glassMenuAndHeader(style)
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReviewOrigin.kt b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReviewOrigin.kt
+new file mode 100644
+index 0000000..ba224d1
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReviewOrigin.kt
+@@ -0,0 +1,43 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins
++
++import android.app.Activity
++import android.view.View
++import org.telegram.messenger.UserConfig
++import org.telegram.ui.ActionBar.BaseFragment
++import org.telegram.ui.ActionBar.INavigationLayout
++
++/**
++ * UI-thread handoff for a user-selected file. The checker never needs this state. Do not
++ * deliver a result or apply an old dialog to a different screen, view or local account slot.
++ */
++internal class SafePluginReviewOrigin private constructor(
++    val fragment: BaseFragment,
++    val activity: Activity,
++    private val layout: INavigationLayout,
++    private val view: View?,
++    private val account: Int,
++) {
++    fun isCurrent(): Boolean =
++        fragment.parentActivity === activity && fragment.parentLayout === layout &&
++            fragment.fragmentView === view && !fragment.isFinished && !fragment.isFinishing &&
++            !fragment.isPaused() && fragment.isLastFragment() && !activity.isFinishing &&
++            !activity.isDestroyed && fragment.currentAccount == account && UserConfig.selectedAccount == account
++
++    fun guardCopy(copy: Runnable?): Runnable? = copy?.let { action ->
++        Runnable { if (isCurrent()) action.run() }
++    }
++
++    companion object {
++        fun capture(fragment: BaseFragment): SafePluginReviewOrigin? {
++            val activity = fragment.parentActivity ?: return null
++            val layout = fragment.parentLayout ?: return null
++            val account = fragment.currentAccount
++            if (activity.isFinishing || activity.isDestroyed || fragment.isFinished || fragment.isFinishing ||
++                account < 0 || account != UserConfig.selectedAccount) return null
++            // The document picker may deliver its result before this fragment resumes.
++            // Visibility is required only when delivering the checked result or accepting an action.
++            return SafePluginReviewOrigin(fragment, activity, layout, fragment.fragmentView, account)
++        }
++    }
++}
