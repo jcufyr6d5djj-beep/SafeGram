@@ -1,0 +1,479 @@
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/SafeGramStrings.java
+@@ -0,0 +1,18 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram;
++
++import androidx.annotation.StringRes;
++import org.telegram.messenger.ApplicationLoader;
++
++/** Fork-owned strings are packaged resources, not Telegram language-pack entries. */
++public final class SafeGramStrings {
++    private SafeGramStrings() {}
++
++    public static String text(@StringRes int id) {
++        return ApplicationLoader.applicationContext.getString(id);
++    }
++
++    public static String format(@StringRes int id, Object... args) {
++        return ApplicationLoader.applicationContext.getString(id, args);
++    }
++}
+--- a/TMessagesProj/src/main/java/org/telegram/ui/IntroActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/IntroActivity.java
+@@ -56,7 +56,7 @@
+ import androidx.viewpager.widget.PagerAdapter;
+ import androidx.viewpager.widget.ViewPager;
+ 
+-import com.exteragram.messenger.profilecolor.debug.ProfileColorDebugActivity;
++import io.safegram.SafeGramStrings;
+ 
+ import org.telegram.messenger.AndroidUtilities;
+ import org.telegram.messenger.ApplicationLoader;
+@@ -146,7 +146,7 @@
+                 LocaleController.getString(R.string.Page6Title)
+         };
+         messages = new String[]{
+-                LocaleController.getString(R.string.SafeGramWelcomeMessage),
++                SafeGramStrings.text(R.string.SafeGramWelcomeMessage),
+                 LocaleController.getString(R.string.Page2Message),
+                 LocaleController.getString(R.string.Page3Message),
+                 LocaleController.getString(R.string.Page5Message),
+@@ -421,9 +421,6 @@
+         });
+ 
+         frameContainerView.addView(themeFrameLayout, LayoutHelper.createFrame(64, 64, Gravity.TOP | Gravity.RIGHT, 0, themeMargin, themeMargin, 0));
+-        if (BuildVars.DEBUG_VERSION) {
+-            ProfileColorDebugActivity.addEntry(this, frameContainerView, themeFrameLayout);
+-        }
+ 
+         fragmentView = scrollView;
+ 
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/MainPreferencesActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/MainPreferencesActivity.kt
+@@ -14,6 +14,7 @@
+ 
+ package com.exteragram.messenger.preferences
+ 
++import io.safegram.SafeGramStrings.text as safeString
+ import android.content.Context
+ import android.view.HapticFeedbackConstants
+ import android.view.View
+@@ -89,14 +90,14 @@
+         items.add(uButton(PreferenceItem.GENERAL_CATEGORY, getString(R.string.General), R.drawable.msg_media, linkAlias = "general"))
+         items.add(uButton(PreferenceItem.APPEARANCE_CATEGORY, getString(R.string.Appearance), R.drawable.msg_theme, linkAlias = "appearance"))
+         items.add(uButton(PreferenceItem.CHATS_CATEGORY, getString(R.string.SearchAllChatsShort), R.drawable.msg_discussion, linkAlias = "chats"))
+-        items.add(uButton(PreferenceItem.PLUGINS_CATEGORY, getString(R.string.SafeGramPluginProtection),
+-            R.drawable.outline_shield_check, getString(R.string.SafeGramPresentationOnly), linkAlias = "plugins"))
++        items.add(uButton(PreferenceItem.PLUGINS_CATEGORY, safeString(R.string.SafeGramPluginProtection),
++            R.drawable.outline_shield_check, safeString(R.string.SafeGramPresentationOnly), linkAlias = "plugins"))
+         items.add(uButton(PreferenceItem.OTHER_CATEGORY, getString(R.string.LocalOther), R.drawable.msg_fave, linkAlias = "other"))
+         items.add(UItem.asShadow())
+ 
+         items.add(UItem.asHeader(getString(R.string.Links)))
+-        items.add(uButton(PreferenceItem.SAFEGRAM_SOURCE, getString(R.string.SourceCode), R.drawable.msg_delete, "SafeGram", linkAlias = "safegramSource"))
+-        items.add(uButton(PreferenceItem.SOURCE_CODE, getString(R.string.SafeGramBasedOn), R.drawable.msg_delete, "GitHub", showDivider = false, linkAlias = "sourceCode"))
++        items.add(uButton(PreferenceItem.SAFEGRAM_SOURCE, getString(R.string.SourceCode), R.drawable.msg_link, "SafeGram", linkAlias = "safegramSource"))
++        items.add(uButton(PreferenceItem.SOURCE_CODE, safeString(R.string.SafeGramBasedOn), R.drawable.msg_link, "GitHub", showDivider = false, linkAlias = "sourceCode"))
+         items.add(UItem.asShadow())
+     }
+ 
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraFileHandler.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraFileHandler.kt
+@@ -91,7 +91,7 @@
+                 io.safegram.plugins.SafeVisualPolicy.isLegacyName(file.name) ||
+                 io.safegram.plugins.SafeVisualPolicy.isLegacyName(source?.documentName) -> {
+                 org.telegram.ui.Components.BulletinFactory.of(fragment)
+-                    .createSimpleBulletin(R.raw.error, org.telegram.messenger.LocaleController.getString(R.string.SafeGramLegacyBlocked))
++                    .createSimpleBulletin(R.raw.error, io.safegram.SafeGramStrings.text(R.string.SafeGramLegacyBlocked))
+                     .show()
+             }
+             io.safegram.plugins.SafeVisualPolicy.isVisualName(name) -> {
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java
+@@ -5,6 +5,7 @@
+ import android.content.Context;
+ import android.content.Intent;
+ import android.content.ServiceConnection;
++import android.net.Uri;
+ import android.os.Build;
+ import android.os.Bundle;
+ import android.os.Handler;
+@@ -18,6 +19,8 @@
+ import java.io.File;
+ import java.io.FileInputStream;
+ import java.io.IOException;
++import java.io.InputStream;
++import java.util.function.Supplier;
+ import java.util.Arrays;
+ import java.util.concurrent.Executors;
+ import java.util.concurrent.Executor;
+@@ -33,13 +36,30 @@
+     private SafeVisualPluginClient() {}
+ 
+     public static void validate(Context context, File file, IntConsumer done) {
++        validateInput(context, () -> readFile(file), done);
++    }
++
++    public static void validateDocument(Context context, Uri uri, IntConsumer done) {
++        final Context app = context.getApplicationContext();
++        validateInput(app, () -> {
++            if (uri == null || !"content".equals(uri.getScheme())) return null;
++            // No persisted URI permission, local copy, or URI sent to the isolated worker.
++            try (InputStream in = app.getContentResolver().openInputStream(uri)) {
++                return in == null ? null : readBounded(in);
++            } catch (IOException | RuntimeException e) {
++                return null;
++            }
++        }, done);
++    }
++
++    private static void validateInput(Context context, Supplier<byte[]> reader, IntConsumer done) {
+         final Context app = context.getApplicationContext();
+         if (Build.VERSION.SDK_INT < 28 || !BUSY.compareAndSet(false, true)) {
+             UI.post(() -> done.accept(SafeVisualPolicy.INVALID));
+             return;
+         }
+         IO.execute(() -> {
+-            byte[] bytes = readBounded(file);
++            byte[] bytes = reader.get();
+             UI.post(() -> {
+                 if (bytes == null) {
+                     BUSY.set(false);
+@@ -51,21 +71,27 @@
+         });
+     }
+ 
+-    private static byte[] readBounded(File file) {
+-        if (file == null || !file.isFile()) return null;
+-        byte[] buffer = new byte[SafeVisualPolicy.MAX_BYTES + 1];
+-        try (FileInputStream in = new FileInputStream(file)) {
+-            int offset = 0;
+-            while (offset < buffer.length) {
+-                int count = in.read(buffer, offset, buffer.length - offset);
+-                if (count < 0) break;
+-                if (count == 0) return null;
+-                offset += count;
++    private static byte[] readFile(File file) {
++        try {
++            if (file == null || !file.isFile()) return null;
++            try (FileInputStream in = new FileInputStream(file)) {
++                return readBounded(in);
+             }
+-            return offset > 0 && offset <= SafeVisualPolicy.MAX_BYTES ? Arrays.copyOf(buffer, offset) : null;
+-        } catch (IOException | SecurityException e) {
++        } catch (IOException | RuntimeException e) {
+             return null;
+         }
++    }
++
++    private static byte[] readBounded(InputStream in) throws IOException {
++        byte[] buffer = new byte[SafeVisualPolicy.MAX_BYTES + 1];
++        int offset = 0;
++        while (offset < buffer.length) {
++            int count = in.read(buffer, offset, buffer.length - offset);
++            if (count < 0) break;
++            if (count == 0) return null;
++            offset += count;
++        }
++        return offset > 0 && offset <= SafeVisualPolicy.MAX_BYTES ? Arrays.copyOf(buffer, offset) : null;
+     }
+ 
+     private static final class Exchange implements ServiceConnection {
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -14,7 +14,13 @@
+ 
+ package com.exteragram.messenger.plugins.ui
+ 
++import android.app.Activity
++import android.content.ActivityNotFoundException
++import android.content.Intent
++import android.net.Uri
+ import android.os.Build
++import io.safegram.SafeGramStrings
++import io.safegram.SafeGramStrings.text as safeString
+ import android.view.View
+ import com.exteragram.messenger.GlassOutlineStyle
+ import com.exteragram.messenger.HeaderBlurStyle
+@@ -41,37 +47,50 @@
+ 
+ /** Also handles the inherited plugin menu routes; none open the old installer. */
+ class PluginsActivity : BasePreferencesActivity() {
+-    enum class PreferenceItem { STYLE, INVENTORY; val id: Int get() = ordinal + 1 }
+-
+-    override fun getTitle(): String = getString(R.string.SafeGramPluginProtection)
++    enum class PreferenceItem { STYLE, INVENTORY, IMPORT; val id: Int get() = ordinal + 1 }
++
++    override fun getTitle(): String = safeString(R.string.SafeGramPluginProtection)
+ 
+     override fun fillItems(items: ArrayList<UItem>, adapter: UniversalAdapter) {
+         presetHint(parentActivity, io.safegram.plugins.SafePluginEvents.Event.PLUGINS_VIEW)?.let {
+             items.add(UItem.asShadow(it))
+         }
+-        items.add(UItem.asHeader(getString(R.string.SafeGramPresentationOnly)))
+-        items.add(UItem.asShadow(getString(R.string.SafeGramPluginBoundary)))
+-        items.add(UItem.asShadow(getString(
++        items.add(UItem.asHeader(safeString(R.string.SafeGramPresentationOnly)))
++        items.add(UItem.asShadow(safeString(R.string.SafeGramPluginBoundary)))
++        items.add(UItem.asShadow(safeString(
+             if (Build.VERSION.SDK_INT < 28) R.string.SafeGramAndroidVersion
+             else R.string.SafeGramPluginHowTo,
+         )))
+-        items.add(uButton(PreferenceItem.INVENTORY, getString(R.string.SafeGramCheckPlugins),
++        if (Build.VERSION.SDK_INT >= 28) {
++            items.add(uButton(PreferenceItem.IMPORT, safeString(R.string.SafeGramImportPlugin), R.drawable.msg_openin))
++        }
++        items.add(uButton(PreferenceItem.INVENTORY, safeString(R.string.SafeGramCheckPlugins),
+             R.drawable.outline_shield_check))
+-        items.add(uButton(PreferenceItem.STYLE, getString(R.string.SafeGramStylePreset), R.drawable.msg_theme))
++        items.add(uButton(PreferenceItem.STYLE, safeString(R.string.SafeGramStylePreset), R.drawable.msg_theme))
+     }
+ 
+     override fun onClick(item: UItem, view: View, position: Int, x: Float, y: Float) {
+         if (parentActivity == null) return
++        if (item.id == PreferenceItem.IMPORT.id) {
++            try {
++                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
++                    .addCategory(Intent.CATEGORY_OPENABLE)
++                    .setType("*/*"), IMPORT_PLUGIN_REQUEST)
++            } catch (_: ActivityNotFoundException) {
++                BulletinFactory.of(this).createErrorBulletin(safeString(R.string.SafeGramFilePickerUnavailable)).show()
++            }
++            return
++        }
+         if (item.id == PreferenceItem.INVENTORY.id) {
+             checkExisting()
+             return
+         }
+         if (item.id != PreferenceItem.STYLE.id) return
+         showDialog(AlertDialog.Builder(parentActivity)
+-            .setTitle(getString(R.string.SafeGramStylePreset))
+-            .setMessage(getString(R.string.SafeGramStyleSummary))
++            .setTitle(safeString(R.string.SafeGramStylePreset))
++            .setMessage(safeString(R.string.SafeGramStyleSummary))
+             .setNegativeButton(getString(R.string.Cancel), null)
+-            .setPositiveButton(getString(R.string.SafeGramApply)) { _, _ ->
++            .setPositiveButton(safeString(R.string.SafeGramApply)) { _, _ ->
+                 centerTitle = true
+                 sectionRadius = 20f
+                 glassMenuAndHeader(7)
+@@ -79,10 +98,17 @@
+             }.create())
+     }
+ 
++    override fun onActivityResultFragment(requestCode: Int, resultCode: Int, data: Intent?) {
++        super.onActivityResultFragment(requestCode, resultCode, data)
++        if (requestCode == IMPORT_PLUGIN_REQUEST && resultCode == Activity.RESULT_OK) {
++            data?.data?.let { reviewDocument(this, it) }
++        }
++    }
++
+     private fun checkExisting() {
+         val activity = parentActivity ?: return
+         if (Build.VERSION.SDK_INT < 28) {
+-            BulletinFactory.of(this).createSimpleBulletin(R.raw.error, getString(R.string.SafeGramAndroidVersion)).show()
++            BulletinFactory.of(this).createSimpleBulletin(R.raw.error, safeString(R.string.SafeGramAndroidVersion)).show()
+             return
+         }
+         val app = activity.applicationContext
+@@ -92,20 +118,20 @@
+                 app.getSharedPreferences("safegram_visual", 0).getInt("style", -1)
+             }.getOrDefault(-2)
+             val visual = when {
+-                SafeVisualPolicy.isApprovedStyle(applied) -> getString(R.string.SafeGramAuditVisualValid)
+-                applied == -1 -> getString(R.string.SafeGramAuditVisualNone)
+-                else -> getString(R.string.SafeGramAuditVisualInvalid)
++                SafeVisualPolicy.isApprovedStyle(applied) -> safeString(R.string.SafeGramAuditVisualValid)
++                applied == -1 -> safeString(R.string.SafeGramAuditVisualNone)
++                else -> safeString(R.string.SafeGramAuditVisualInvalid)
+             }
+             val report = listOf(
+-                org.telegram.messenger.LocaleController.formatString(R.string.SafeGramAuditSummary,
++                SafeGramStrings.format(R.string.SafeGramAuditSummary,
+                     result.executable, result.otherUntrusted, result.validatedPresets, result.blockedBinary),
+                 visual,
+-                getString(if (result.incomplete) R.string.SafeGramAuditPartial else R.string.SafeGramAuditScope),
++                safeString(if (result.incomplete) R.string.SafeGramAuditPartial else R.string.SafeGramAuditScope),
+             ).joinToString("\n\n")
+             AndroidUtilities.runOnUIThread {
+                 if (parentActivity === activity && !activity.isFinishing) {
+                     showDialog(AlertDialog.Builder(activity)
+-                        .setTitle(getString(R.string.SafeGramCheckPlugins)).setMessage(report)
++                        .setTitle(safeString(R.string.SafeGramCheckPlugins)).setMessage(report)
+                         .setPositiveButton(getString(R.string.OK), null).create())
+                 }
+             }
+@@ -113,14 +139,16 @@
+     }
+ 
+     companion object {
++        private const val IMPORT_PLUGIN_REQUEST = 5416
++
+         fun presetHint(context: android.content.Context?, event: io.safegram.plugins.SafePluginEvents.Event): String? {
+             val app = context?.applicationContext ?: return null
+             val style = runCatching {
+                 app.getSharedPreferences("safegram_visual", 0).getInt("style", -1)
+             }.getOrDefault(-1)
+             return when (io.safegram.plugins.SafePluginEvents.hint(event, style)) {
+-                io.safegram.plugins.SafePluginEvents.Hint.PRESET_ACTIVE -> getString(R.string.SafeGramPresetActive)
+-                io.safegram.plugins.SafePluginEvents.Hint.VISUAL_ONLY -> getString(R.string.SafeGramPresetVisualOnly)
++                io.safegram.plugins.SafePluginEvents.Hint.PRESET_ACTIVE -> safeString(R.string.SafeGramPresetActive)
++                io.safegram.plugins.SafePluginEvents.Hint.VISUAL_ONLY -> safeString(R.string.SafeGramPresetVisualOnly)
+                 else -> null
+             }
+         }
+@@ -129,16 +157,16 @@
+             val activity = fragment.parentActivity ?: return
+             if (Build.VERSION.SDK_INT < 29) return
+             fragment.showDialog(AlertDialog.Builder(activity)
+-                .setTitle(getString(R.string.SafeGramDexTrialTitle))
+-                .setMessage(getString(R.string.SafeGramDexTrialWarning))
++                .setTitle(safeString(R.string.SafeGramDexTrialTitle))
++                .setMessage(safeString(R.string.SafeGramDexTrialWarning))
+                 .setNegativeButton(getString(R.string.Cancel), null)
+-                .setPositiveButton(getString(R.string.SafeGramDexTrialRun)) { _, _ ->
++                .setPositiveButton(safeString(R.string.SafeGramDexTrialRun)) { _, _ ->
+                     if (fragment.parentActivity === activity && !activity.isFinishing) {
+                         io.safegram.plugins.SafeDexTrialClient.run(activity, file) { result ->
+                             if (fragment.parentActivity === activity && !activity.isFinishing) {
+                                 fragment.showDialog(AlertDialog.Builder(activity)
+-                                    .setTitle(getString(R.string.SafeGramDexTrialTitle))
+-                                    .setMessage(getString(if (SafeVisualPolicy.isApprovedStyle(result))
++                                    .setTitle(safeString(R.string.SafeGramDexTrialTitle))
++                                    .setMessage(safeString(if (SafeVisualPolicy.isApprovedStyle(result))
+                                         R.string.SafeGramDexTrialSuccess else R.string.SafeGramDexTrialRejected))
+                                     .setPositiveButton(getString(R.string.OK), null).create())
+                             }
+@@ -150,45 +178,57 @@
+         @JvmStatic fun reviewVisualFile(fragment: BaseFragment, file: File, fromPinnedChannel: Boolean) {
+             val activity = fragment.parentActivity ?: return
+             SafeVisualPluginClient.validate(activity, file) { review ->
+-                if (activity.isFinishing || fragment.parentActivity !== activity) return@validate
+-                val style = SafeVisualPolicy.styleFromReview(review)
+-                if (!SafeVisualPolicy.isApprovedStyle(style)) {
+-                    BulletinFactory.of(fragment).createSimpleBulletin(R.raw.error,
+-                        getString(R.string.SafeGramPluginRejected)).show()
+-                    return@validate
+-                }
+-                val lines = mutableListOf(
+-                    getString(when {
+-                        fromPinnedChannel -> R.string.SafeGramChannelBadge
+-                        SafeVisualPolicy.isReviewedCatalogPreset(review) -> R.string.SafeGramCatalogBadge
+-                        else -> R.string.SafeGramUnknownPlugin
+-                    }),
+-                    getString(R.string.SafeGramPluginConfirm),
+-                    getString(if ((style and 1) != 0) R.string.SafeGramOutlineGlare else R.string.SafeGramOutlineSolid),
+-                    getString(if ((style and 2) != 0) R.string.SafeGramHeaderFade else R.string.SafeGramHeaderProgressive),
+-                    getString(if ((style and 4) != 0) R.string.SafeGramMenuGlass else R.string.SafeGramMenuFlat),
+-                )
+-                if (SafeVisualPolicy.hasLayout(style)) {
+-                    lines.add(getString(if ((style and 8) != 0) R.string.SafeGramTitleCenter else R.string.SafeGramTitleStart))
+-                    lines.add(getString(if ((style and 16) != 0) R.string.SafeGramSectionsRound else R.string.SafeGramSectionsCompact))
+-                }
+-                fragment.showDialog(AlertDialog.Builder(activity)
+-                    .setTitle(getString(R.string.SafeGramReview))
+-                    .setMessage(lines.joinToString("\n"))
+-                    .setNegativeButton(getString(R.string.Cancel), null)
+-                    .setPositiveButton(getString(R.string.SafeGramApply)) { _, _ ->
+-                        if (fragment.parentActivity === activity) {
+-                            glassMenuAndHeader(style)
+-                            if (SafeVisualPolicy.hasLayout(style)) {
+-                                centerTitle = (style and 8) != 0
+-                                sectionRadius = if ((style and 16) != 0) 20f else 12f
+-                            }
+-                            // Store approved bits only: never store executable or raw plugin bytes.
+-                            activity.applicationContext.getSharedPreferences("safegram_visual", 0)
+-                                .edit().putInt("style", style).apply()
++                if (!activity.isFinishing && fragment.parentActivity === activity)
++                    showVisualReview(fragment, activity, review, fromPinnedChannel)
++            }
++        }
++
++        private fun reviewDocument(fragment: BaseFragment, uri: Uri) {
++            val activity = fragment.parentActivity ?: return
++            SafeVisualPluginClient.validateDocument(activity, uri) { review ->
++                if (!activity.isFinishing && fragment.parentActivity === activity)
++                    showVisualReview(fragment, activity, review, false)
++            }
++        }
++
++        private fun showVisualReview(fragment: BaseFragment, activity: Activity, review: Int, fromPinnedChannel: Boolean) {
++            val style = SafeVisualPolicy.styleFromReview(review)
++            if (!SafeVisualPolicy.isApprovedStyle(style)) {
++                BulletinFactory.of(fragment).createSimpleBulletin(R.raw.error,
++                    safeString(R.string.SafeGramPluginRejected)).show()
++                return
++            }
++            val lines = mutableListOf(
++                safeString(when {
++                    fromPinnedChannel -> R.string.SafeGramChannelBadge
++                    SafeVisualPolicy.isReviewedCatalogPreset(review) -> R.string.SafeGramCatalogBadge
++                    else -> R.string.SafeGramUnknownPlugin
++                }),
++                safeString(R.string.SafeGramPluginConfirm),
++                safeString(if ((style and 1) != 0) R.string.SafeGramOutlineGlare else R.string.SafeGramOutlineSolid),
++                safeString(if ((style and 2) != 0) R.string.SafeGramHeaderFade else R.string.SafeGramHeaderProgressive),
++                safeString(if ((style and 4) != 0) R.string.SafeGramMenuGlass else R.string.SafeGramMenuFlat),
++            )
++            if (SafeVisualPolicy.hasLayout(style)) {
++                lines.add(safeString(if ((style and 8) != 0) R.string.SafeGramTitleCenter else R.string.SafeGramTitleStart))
++                lines.add(safeString(if ((style and 16) != 0) R.string.SafeGramSectionsRound else R.string.SafeGramSectionsCompact))
++            }
++            fragment.showDialog(AlertDialog.Builder(activity)
++                .setTitle(safeString(R.string.SafeGramReview))
++                .setMessage(lines.joinToString("\n"))
++                .setNegativeButton(getString(R.string.Cancel), null)
++                .setPositiveButton(safeString(R.string.SafeGramApply)) { _, _ ->
++                    if (fragment.parentActivity === activity) {
++                        glassMenuAndHeader(style)
++                        if (SafeVisualPolicy.hasLayout(style)) {
++                            centerTitle = (style and 8) != 0
++                            sectionRadius = if ((style and 16) != 0) 20f else 12f
+                         }
+-                    }.create())
+-            }
++                        // Store approved bits only: never store executable or raw plugin bytes.
++                        activity.applicationContext.getSharedPreferences("safegram_visual", 0)
++                            .edit().putInt("style", style).apply()
++                    }
++                }.create())
+         }
+ 
+         private fun glassMenuAndHeader(style: Int) {
+--- a/TMessagesProj/src/main/res/values/safegram.xml
++++ b/TMessagesProj/src/main/res/values/safegram.xml
+@@ -3,7 +3,7 @@
+     <string name="SafeGramPluginProtection">Plugins and protection</string>
+     <string name="SafeGramPresentationOnly">Appearance only</string>
+     <string name="SafeGramPluginBoundary">The Android plugin process has no access to your session, microphone, photos or videos. SafeGram rejects executable plugins and does not allow a plugin to install an APK.</string>
+-    <string name="SafeGramPluginHowTo">Open a .plugin or .sgplugin document in a chat, review its appearance changes, then tap Apply. Python and DEX plugins cannot be installed.</string>
++    <string name="SafeGramPluginHowTo">Choose a SafeGram .plugin or .sgplugin file here, or open it from a chat. Review the appearance changes and tap Apply. Python and DEX plugins are not installed.</string>
+     <string name="SafeGramAndroidVersion">Visual plugins require Android 9 or newer. Older Android versions never fall back to executable plugins.</string>
+     <string name="SafeGramLegacyBlocked">Executable plugin blocked. The file was not installed or run.</string>
+     <string name="SafeGramPluginRejected">Plugin rejected: invalid format or isolated check unavailable.</string>
+@@ -39,4 +39,6 @@
+     <string name="SafeGramDexTrialRejected">The file was rejected, did not match the trial interface, or timed out.</string>
+     <string name="SafeGramPresetActive">A SafeGram preset is active. It only changes appearance.</string>
+     <string name="SafeGramPresetVisualOnly">Some appearance options were set by a SafeGram preset.</string>
++    <string name="SafeGramImportPlugin">Import plugin</string>
++    <string name="SafeGramFilePickerUnavailable">Could not open the Android file picker.</string>
+ </resources>
+--- a/TMessagesProj/src/main/res/values-ru/safegram.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram.xml
+@@ -3,7 +3,7 @@
+     <string name="SafeGramPluginProtection">Плагины и защита</string>
+     <string name="SafeGramPresentationOnly">Только оформление</string>
+     <string name="SafeGramPluginBoundary">Изолированный процесс Android не получает доступ к сессии, микрофону, фото и видео. SafeGram не запускает исполняемые плагины и не даёт плагину установить APK.</string>
+-    <string name="SafeGramPluginHowTo">Открой документ .plugin или .sgplugin в чате, просмотри изменения и нажми «Применить». Плагины Python и DEX не устанавливаются.</string>
++    <string name="SafeGramPluginHowTo">Выбери файл SafeGram .plugin или .sgplugin здесь или открой его в чате. Проверь изменения и нажми «Применить». Плагины Python и DEX не устанавливаются.</string>
+     <string name="SafeGramAndroidVersion">Плагины оформления требуют Android 9 или новее. На старых версиях нет перехода к исполняемым плагинам.</string>
+     <string name="SafeGramLegacyBlocked">Исполняемый плагин заблокирован. Файл не установлен и не запущен.</string>
+     <string name="SafeGramPluginRejected">Плагин отклонён: формат не подходит или изолированная проверка недоступна.</string>
+@@ -39,4 +39,6 @@
+     <string name="SafeGramDexTrialRejected">Файл отклонён, не соответствует пробному интерфейсу или не ответил вовремя.</string>
+     <string name="SafeGramPresetActive">Применён пресет SafeGram. Он меняет только оформление.</string>
+     <string name="SafeGramPresetVisualOnly">Часть настроек оформления была изменена пресетом SafeGram.</string>
++    <string name="SafeGramImportPlugin">Импортировать плагин</string>
++    <string name="SafeGramFilePickerUnavailable">Не удалось открыть выбор файлов Android.</string>
+ </resources>

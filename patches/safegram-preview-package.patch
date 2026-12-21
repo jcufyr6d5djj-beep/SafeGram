@@ -1,0 +1,24 @@
+--- a/TMessagesProj/build.gradle
++++ b/TMessagesProj/build.gradle
+@@ -116,7 +116,9 @@
+         def dexTrial = providers.gradleProperty('safegramDexTrial').orElse('false').get() == 'true'
+         manifestPlaceholders.safegramDexTrialEnabled = dexTrial ? 'true' : 'false'
+         buildConfigField 'boolean', 'SAFEGRAM_DEX_TRIAL', dexTrial ? 'true' : 'false'
+-        applicationId = APP_PACKAGE
++        def safegramPreview = providers.gradleProperty('safegramPreview').orElse('false').get() == 'true'
++        applicationId = safegramPreview ? (APP_PACKAGE + '.preview') : APP_PACKAGE
++        manifestPlaceholders.safegramAppLabel = safegramPreview ? 'SafeGram Preview' : '@string/exteraAppName'
+         versionCode = Integer.parseInt(APP_VERSION_CODE)
+         minSdkVersion 24
+         targetSdkVersion 36
+--- a/TMessagesProj/src/main/AndroidManifest.xml
++++ b/TMessagesProj/src/main/AndroidManifest.xml
+@@ -103,7 +103,7 @@
+ 
+     <application
+         android:name=".ApplicationLoader"
+-        android:label="@string/exteraAppName"
++        android:label="${safegramAppLabel}"
+         android:allowBackup="false"
+         android:fullBackupContent="@xml/safegram_no_backup"
+         android:dataExtractionRules="@xml/safegram_no_transfer"
