@@ -1,0 +1,609 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/privacy/SafeGramPackPrivacyActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/privacy/SafeGramPackPrivacyActivity.kt
+index af59714..2fae247 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/privacy/SafeGramPackPrivacyActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/privacy/SafeGramPackPrivacyActivity.kt
+@@ -20,10 +20,12 @@ import io.safegram.plugins.SafePackPrivacyReview.Snapshot
+ import io.safegram.plugins.SafePackPrivacyReview.Status
+ import io.safegram.plugins.SafePermissionReadiness.Pack
+ import io.safegram.plugins.recipe.SafeGramRecipeShelfScreen
++import io.safegram.plugins.review.SafeGramReviewChrome
+ import org.telegram.messenger.R
+ 
+ /** Reports the host's current declarative pack masks. Never changes either mask. */
+ class SafeGramPackPrivacyActivity : SafeGramRecipeShelfScreen() {
++    private val chrome by lazy { SafeGramReviewChrome(::getThemedColor) }
+     private var root: LinearLayout? = null
+     private var frame: SafeGramPackPrivacyFrame? = null
+     private var developer: Boolean? = null
+@@ -95,37 +97,51 @@ class SafeGramPackPrivacyActivity : SafeGramRecipeShelfScreen() {
+         val context = body.context
+         val now = SystemClock.elapsedRealtime()
+         val stored = frame
++        val focus = chrome.remember(body)
+         body.removeAllViews()
+-        val scope = card(context)
++        val scope = card(context).also { chrome.panel(it, true) }
+         scope.addView(label(context, text(R.string.SafeGramPackPrivacyScope), true))
+         scope.addView(label(context, text(R.string.SafeGramPackPrivacyScopeBody)))
+         scope.addView(label(context, text(R.string.SafeGramPackPrivacyReadOnly)))
+         if (developer == true && stored?.remaining(now) != null) {
+             scope.addView(label(context, text(R.string.SafeGramPackPrivacyDeveloper)))
+         }
+-        scope.addView(button(context, text(R.string.SafeGramPackPrivacyRefresh)) { readSnapshot() })
++        scope.addView(button(context, text(R.string.SafeGramPackPrivacyRefresh)) { readSnapshot() }.also {
++            chrome.action(it, true)
++            chrome.anchor(it, "refresh")
++        })
+         body.addView(scope)
+         if (stored == null) {
+             body.addView(notice(context, text(R.string.SafeGramPackPrivacyLoading)))
++            chrome.restore(body, focus, "refresh")
+             return
+         }
+         val report = stored.review(now)
+         if (report.packs.any { it.status == Status.STALE }) {
+-            body.addView(notice(context, text(R.string.SafeGramPackPrivacyStaleBody)))
++            body.addView(notice(context, text(R.string.SafeGramPackPrivacyStaleBody)).also {
++                chrome.badge(it)
++                chrome.anchor(it, "stale")
++            })
+         }
+         for (item in report.packs) body.addView(packCard(context, item))
+ 
+-        val boundaries = card(context)
++        val boundaries = card(context).also { chrome.panel(it) }
+         boundaries.addView(label(context, text(R.string.SafeGramPackPrivacyBoundaries), true))
+         boundaries.addView(label(context, text(R.string.SafeGramPackPrivacyBoundariesBody)))
+         report.boundaries.forEach { boundaries.addView(label(context, text(boundary(it)))) }
+         body.addView(boundaries)
++        chrome.restore(body, focus, "refresh")
+     }
+ 
+     private fun packCard(context: Context, state: PackReport): LinearLayout = card(context).apply {
++        chrome.panel(this)
++        val key = state.pack.name
+         val name = text(packTitle(state.pack))
+-        addView(label(context, name, true))
+-        addView(label(context, text(packState(state.status))))
++        addView(label(context, name, true).also { chrome.anchor(it, "pack:$key") })
++        addView(label(context, text(packState(state.status))).also {
++            chrome.badge(it, state.status == Status.ACTIVE || state.status == Status.PARTIALLY_ACTIVE)
++            chrome.anchor(it, "status:$key")
++        })
+         addView(label(context, format(R.string.SafeGramPackPrivacyRequested, count(state.configuredCount))))
+         addView(label(context, format(R.string.SafeGramPackPrivacyEnabled, count(state.effectiveCount))))
+         if (state.unsupportedCount > 0) {
+@@ -138,12 +154,17 @@ class SafeGramPackPrivacyActivity : SafeGramRecipeShelfScreen() {
+             if (!expanded.add(state.pack)) expanded.remove(state.pack)
+             render()
+         }.apply {
++            chrome.action(this)
++            chrome.anchor(this, "toggle:$key")
+             isSelected = isExpanded
+             contentDescription = format(R.string.SafeGramPackPrivacyNamedAction, text(toggle), name)
+         })
+         if (!isExpanded) return@apply
+         for (row in state.rows) {
+-            addView(label(context, capabilityTitle(state.pack, row.capability.index, row.capability.key), true))
++            addView(label(context, capabilityTitle(state.pack, row.capability.index, row.capability.key), true).also {
++                chrome.wrap(it)
++                chrome.anchor(it, "row:$key:${row.capability.index}")
++            })
+             addView(label(context, text(effect(row.effect))))
+             addView(label(context, text(rowState(row.status))))
+         }
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/provenance/SafeGramPluginProvenanceActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/provenance/SafeGramPluginProvenanceActivity.kt
+index 35757a4..8db1640 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/provenance/SafeGramPluginProvenanceActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/provenance/SafeGramPluginProvenanceActivity.kt
+@@ -16,6 +16,7 @@ import io.safegram.plugins.SafePluginReceipt.Match
+ import io.safegram.plugins.SafePluginReceipt.Origin
+ import io.safegram.plugins.SafePluginReceipts
+ import io.safegram.plugins.recipe.SafeGramRecipeShelfScreen
++import io.safegram.plugins.review.SafeGramReviewChrome
+ import org.telegram.messenger.AndroidUtilities
+ import org.telegram.messenger.R
+ import org.telegram.ui.ActionBar.AlertDialog
+@@ -28,6 +29,7 @@ class SafeGramPluginProvenanceActivity : SafeGramRecipeShelfScreen() {
+     private data class Comparison(val receipt: Entry, val status: Match)
+     private data class Removal(val snapshot: Snapshot, val removed: Boolean)
+ 
++    private val chrome by lazy { SafeGramReviewChrome(::getThemedColor) }
+     private val picker = SafeGramPluginReceiptPicker<Entry>()
+     private var rows: LinearLayout? = null
+     private var snapshot: Snapshot? = null
+@@ -63,19 +65,31 @@ class SafeGramPluginProvenanceActivity : SafeGramRecipeShelfScreen() {
+         val body = rows ?: return
+         val data = snapshot
+         val context = body.context
++        val focus = chrome.remember(body)
+         body.removeAllViews()
+-        val intro = card(context)
++        val intro = card(context).also { chrome.panel(it, true) }
+         intro.addView(label(context, text(R.string.SafeGramPluginReceiptPurpose), true))
+         intro.addView(label(context, text(R.string.SafeGramPluginReceiptBoundary)))
+         intro.addView(label(context, text(R.string.SafeGramPluginReceiptPrivacy)))
+         if (data != null) {
+-            intro.addView(label(context, text(if (data.recording) R.string.SafeGramPluginReceiptOn else R.string.SafeGramPluginReceiptOff)))
++            intro.addView(label(context, text(if (data.recording) R.string.SafeGramPluginReceiptOn else R.string.SafeGramPluginReceiptOff)).also {
++                chrome.badge(it)
++                chrome.anchor(it, "recording-state")
++            })
+             val toggle = if (data.recording) R.string.SafeGramPluginReceiptDisable else R.string.SafeGramPluginReceiptEnable
+             intro.addView(button(context, text(toggle), data.recording) {
+                 confirmRecording(!data.recording)
+-            }.apply { isEnabled = !locked() })
++            }.apply {
++                chrome.action(this, !data.recording)
++                chrome.anchor(this, "recording")
++                isEnabled = !locked()
++            })
+         }
+-        intro.addView(button(context, text(R.string.SafeGramPluginReceiptRefresh)) { refresh() }.apply { isEnabled = !locked() })
++        intro.addView(button(context, text(R.string.SafeGramPluginReceiptRefresh)) { refresh() }.apply {
++            chrome.action(this)
++            chrome.anchor(this, "refresh")
++            isEnabled = !locked()
++        })
+         status?.let { intro.addView(notice(context, it)) }
+         if (data != null) intro.addView(label(context, format(R.string.SafeGramPluginReceiptCount, data.entries.size)))
+         body.addView(intro)
+@@ -83,33 +97,52 @@ class SafeGramPluginProvenanceActivity : SafeGramRecipeShelfScreen() {
+             body.addView(label(context, text(R.string.SafeGramPluginReceiptEmpty)))
+         }
+         for (entry in data?.entries.orEmpty()) {
+-            val item = card(context)
++            val item = card(context).also { chrome.panel(it) }
++            val anchor = "${entry.origin.name}:${entry.format.header}:${entry.sha256}"
++            val prefix = entry.sha256.take(12)
+             val (title, detail) = when (entry.origin) {
+                 Origin.PINNED_CHANNEL -> R.string.SafeGramPluginReceiptPinned to R.string.SafeGramPluginReceiptPinnedBody
+                 Origin.REVIEWED_PRESET -> R.string.SafeGramPluginReceiptPreset to R.string.SafeGramPluginReceiptPresetBody
+                 Origin.UNKNOWN -> R.string.SafeGramPluginReceiptUnknown to R.string.SafeGramPluginReceiptUnknownBody
+             }
+-            item.addView(label(context, text(title), true))
++            item.addView(label(context, text(title), true).also {
++                chrome.wrap(it)
++                chrome.anchor(it, "receipt:$anchor")
++            })
+             item.addView(label(context, text(detail)))
+             item.addView(label(context, format(R.string.SafeGramPluginReceiptFormat, entry.format.header)))
+-            item.addView(label(context, format(R.string.SafeGramPluginReceiptFingerprint, entry.sha256.take(12))))
++            item.addView(label(context, format(R.string.SafeGramPluginReceiptFingerprint, prefix)))
+             comparison?.takeIf { sameRecord(entry, it.receipt) }?.let {
+                 val (verdict, explanation) = when (it.status) {
+                     Match.MATCH -> R.string.SafeGramPluginReceiptMatch to R.string.SafeGramPluginReceiptMatchBody
+                     Match.MISMATCH -> R.string.SafeGramPluginReceiptMismatch to R.string.SafeGramPluginReceiptMismatchBody
+                     Match.UNAVAILABLE -> R.string.SafeGramPluginReceiptUnavailable to R.string.SafeGramPluginReceiptUnavailableBody
+                 }
+-                item.addView(notice(context, text(verdict)))
++                item.addView(notice(context, text(verdict)).also { result ->
++                    chrome.badge(result)
++                    chrome.anchor(result, "result:$anchor")
++                })
+                 item.addView(label(context, text(explanation)))
+             }
+             item.addView(button(context, text(R.string.SafeGramPluginReceiptCheck)) {
+                 chooseLocalFile(entry)
+-            }.apply { isEnabled = !locked() })
++            }.apply {
++                chrome.action(this, true)
++                chrome.anchor(this, "check:$anchor")
++                contentDescription = format(R.string.SafeGramReviewReceiptControl, text(R.string.SafeGramPluginReceiptCheck), text(title), prefix)
++                isEnabled = !locked()
++            })
+             item.addView(button(context, text(R.string.SafeGramPluginReceiptRemove), true) {
+                 confirmRemoval(entry)
+-            }.apply { isEnabled = !locked() })
++            }.apply {
++                chrome.action(this)
++                chrome.anchor(this, "remove:$anchor")
++                contentDescription = format(R.string.SafeGramReviewReceiptControl, text(R.string.SafeGramPluginReceiptRemove), text(title), prefix)
++                isEnabled = !locked()
++            })
+             body.addView(item)
+         }
++        chrome.restore(body, focus, "refresh")
+     }
+ 
+     private fun sameRecord(a: Entry, b: Entry) = a.sha256 == b.sha256 && a.format == b.format && a.origin == b.origin
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/review/SafeGramReviewChrome.kt b/TMessagesProj/src/main/java/io/safegram/plugins/review/SafeGramReviewChrome.kt
+new file mode 100644
+index 0000000..42e55c6
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/review/SafeGramReviewChrome.kt
+@@ -0,0 +1,116 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.review
++
++import android.content.Context
++import android.content.res.ColorStateList
++import android.graphics.Typeface
++import android.graphics.drawable.GradientDrawable
++import android.graphics.drawable.RippleDrawable
++import android.view.View
++import android.view.ViewGroup
++import android.view.accessibility.AccessibilityManager
++import android.view.accessibility.AccessibilityNodeInfo
++import android.widget.Button
++import android.widget.TextView
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.ui.ActionBar.Theme
++
++/** Frosted-look palette and stable focus for the three read-only review surfaces. No blur or motion. */
++internal class SafeGramReviewChrome(private val color: (Int) -> Int) {
++    private data class Anchor(val key: String)
++    class Focus internal constructor(internal val keyboard: String?, internal val spoken: String?)
++
++    private fun dp(amount: Int) = AndroidUtilities.dp(amount.toFloat())
++
++    private fun cardColor() = color(Theme.key_windowBackgroundWhite)
++    private fun normalInk() = color(Theme.key_windowBackgroundWhiteBlackText)
++    private fun accent() = color(Theme.key_windowBackgroundWhiteBlueText)
++
++    private fun gradient(top: Int, bottom: Int, radius: Int, border: Int) =
++        GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(top, bottom)).apply {
++            cornerRadius = dp(radius).toFloat()
++            setStroke(dp(1), border)
++        }
++
++    fun panel(view: View, highlighted: Boolean = false) {
++        val base = cardColor()
++        val tint = SafeGramReviewColor.mix(base, accent(), if (highlighted) 5 else 1)
++        view.background = gradient(tint, base, 20, SafeGramReviewColor.mix(base, normalInk(), 12))
++    }
++
++    fun badge(view: TextView, accented: Boolean = false) {
++        val base = cardColor()
++        val hi = SafeGramReviewColor.mix(base, if (accented) accent() else normalInk(), if (accented) 9 else 4)
++        val lo = SafeGramReviewColor.mix(base, if (accented) accent() else normalInk(), if (accented) 5 else 2)
++        view.background = gradient(hi, lo, 12, SafeGramReviewColor.mix(base, normalInk(), 14))
++        view.setTextColor(SafeGramReviewColor.foreground(if (accented) accent() else normalInk(), normalInk(), hi, lo))
++        view.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
++        view.setPadding(dp(10), dp(8), dp(10), dp(8))
++        wrap(view)
++    }
++
++    fun action(view: Button, emphasized: Boolean = false) {
++        wrap(view)
++        view.minHeight = maxOf(view.minHeight, dp(48))
++        if (!emphasized) return
++        val base = cardColor()
++        val start = SafeGramReviewColor.mix(base, accent(), 14)
++        val end = SafeGramReviewColor.mix(base, accent(), 8)
++        val ink = SafeGramReviewColor.foreground(accent(), normalInk(), start, end)
++        view.background = RippleDrawable(ColorStateList.valueOf(color(Theme.key_listSelector)),
++            gradient(start, end, 14, SafeGramReviewColor.mix(base, accent(), 27)), null)
++        view.setTextColor(ColorStateList(
++            arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
++            intArrayOf(SafeGramReviewColor.mix(base, normalInk(), 54), ink),
++        ))
++    }
++
++    fun wrap(view: TextView) {
++        view.setSingleLine(false)
++        view.setHorizontallyScrolling(false)
++        view.ellipsize = null
++        view.setMaxLines(Int.MAX_VALUE)
++        view.includeFontPadding = true
++    }
++
++    fun anchor(view: View, key: String) { view.tag = Anchor(key) }
++
++    fun remember(root: ViewGroup): Focus {
++        val keyboard = (root.findFocus()?.tag as? Anchor)?.key
++        val touchEnabled = root.context.getSystemService(Context.ACCESSIBILITY_SERVICE)
++            ?.let { it as? AccessibilityManager }?.isTouchExplorationEnabled == true
++        val spoken = if (touchEnabled) anchoredViews(root).firstOrNull(::spokenFocus)?.let { (it.tag as Anchor).key } else null
++        return Focus(keyboard, spoken)
++    }
++
++    fun restore(root: ViewGroup, focus: Focus, fallback: String? = null) {
++        if (focus.keyboard == null && focus.spoken == null) return
++        root.post {
++            if (!root.isAttachedToWindow || !root.hasWindowFocus()) return@post
++            val current = anchoredViews(root).toList()
++            fun destination(key: String?): View? = current.firstOrNull { (it.tag as Anchor).key == key }
++                ?: current.firstOrNull { (it.tag as Anchor).key == fallback }
++            if (focus.keyboard != null && (root.findFocus() == null || root.findFocus() === root)) {
++                destination(focus.keyboard)?.requestFocus()
++            }
++            // Reposition only when TalkBack previously focused one of our replaced controls.
++            if (focus.spoken != null && current.none(::spokenFocus)) {
++                destination(focus.spoken)?.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
++            }
++        }
++    }
++
++    @Suppress("DEPRECATION")
++    private fun spokenFocus(view: View): Boolean {
++        val node = view.createAccessibilityNodeInfo()
++        return try { node.isAccessibilityFocused } finally { node.recycle() }
++    }
++
++    private fun anchoredViews(view: View): Sequence<View> = sequence {
++        if (!view.isShown) return@sequence
++        if (view.tag is Anchor) yield(view)
++        if (view is ViewGroup) for (index in 0 until view.childCount) {
++            yieldAll(anchoredViews(view.getChildAt(index)))
++        }
++    }
++}
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/review/SafeGramReviewColor.kt b/TMessagesProj/src/main/java/io/safegram/plugins/review/SafeGramReviewColor.kt
+new file mode 100644
+index 0000000..8960bba
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/review/SafeGramReviewColor.kt
+@@ -0,0 +1,43 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.review
++
++/** Opaque, theme-derived surfaces and readable foregrounds for non-interactive review content. */
++internal object SafeGramReviewColor {
++    fun mix(surface: Int, ink: Int, percent: Int): Int {
++        val weight = percent.coerceIn(0, 100)
++        fun channel(shift: Int): Int {
++            val a = surface ushr shift and 255
++            val b = ink ushr shift and 255
++            return (a * (100 - weight) + b * weight + 50) / 100
++        }
++        return 0xff000000.toInt() or (channel(16) shl 16) or (channel(8) shl 8) or channel(0)
++    }
++
++    fun contrast(a: Int, b: Int): Double {
++        val first = luminance(a)
++        val second = luminance(b)
++        return (maxOf(first, second) + 0.05) / (minOf(first, second) + 0.05)
++    }
++
++    fun foreground(preferred: Int, fallback: Int, vararg surfaces: Int): Int {
++        fun worst(color: Int) = surfaces.minOf { contrast(color, it) }
++        val opaquePreferred = mix(preferred, preferred, 100)
++        val opaqueFallback = mix(fallback, fallback, 100)
++        val black = 0xff000000.toInt()
++        val white = 0xffffffff.toInt()
++        return when {
++            worst(opaquePreferred) >= 4.5 -> opaquePreferred
++            worst(opaqueFallback) >= 4.5 -> opaqueFallback
++            worst(black) >= worst(white) -> black
++            else -> white
++        }
++    }
++
++    private fun luminance(color: Int): Double {
++        fun linear(shift: Int): Double {
++            val c = ((color ushr shift) and 255) / 255.0
++            return if (c <= 0.04045) c / 12.92 else Math.pow((c + 0.055) / 1.055, 2.4)
++        }
++        return 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
++    }
++}
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_review_chrome.xml b/TMessagesProj/src/main/res/values-ru/safegram_review_chrome.xml
+new file mode 100644
+index 0000000..5bc465c
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_review_chrome.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramReviewReceiptControl">%1$s. %2$s. Начало отпечатка: %3$s.</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values/safegram_review_chrome.xml b/TMessagesProj/src/main/res/values/safegram_review_chrome.xml
+new file mode 100644
+index 0000000..bf73887
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_review_chrome.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramReviewReceiptControl">%1$s. %2$s. Fingerprint begins %3$s.</string>
++</resources>
+diff --git a/Tools/safegram-tests/SafeGramReviewStyleTest.kt b/Tools/safegram-tests/SafeGramReviewStyleTest.kt
+new file mode 100644
+index 0000000..b4a9719
+--- /dev/null
++++ b/Tools/safegram-tests/SafeGramReviewStyleTest.kt
+@@ -0,0 +1,31 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.review
++
++fun main() {
++    val colors = SafeGramReviewColor
++    val white = 0xffffffff.toInt()
++    val black = 0xff000000.toInt()
++    check(colors.contrast(white, black) in 20.99..21.01)
++    check(colors.mix(white, black, 0) == white)
++    check(colors.mix(white, black, 100) == black)
++    check(colors.mix(white, black, -1) == white)
++    check(colors.mix(white, black, 101) == black)
++    val themes = listOf(
++        Triple(white, 0xff142135.toInt(), 0xff006bc9.toInt()),
++        Triple(0xff131720.toInt(), 0xffe9edf7.toInt(), 0xff71abff.toInt()),
++        Triple(0xfff4f6fb.toInt(), 0xff252525.toInt(), 0xffd5e9ff.toInt()),
++        Triple(0xff191219.toInt(), 0xffcec0cf.toInt(), 0xff00477d.toInt()),
++    )
++    for ((surface, ink, accent) in themes) {
++        // Both points of the badge and primary-button gradients must remain readable.
++        for ((hi, lo) in listOf(9 to 5, 14 to 8, 4 to 2)) {
++            val endA = colors.mix(surface, accent, hi)
++            val endB = colors.mix(surface, accent, lo)
++            val text = colors.foreground(accent, ink, endA, endB)
++            check(text ushr 24 == 255)
++            for (step in 0..10) check(colors.contrast(text, colors.mix(endA, endB, 10 * step)) >= 4.5)
++        }
++    }
++    check(colors.foreground(0x00808080, 0x00333333, white, white) ushr 24 == 255)
++    println("review palette: light/dark, weak custom accents, opaque text, full gradients >= 4.5:1")
++}
+diff --git a/Tools/safegram-tests/check-safegram-review-style.sh b/Tools/safegram-tests/check-safegram-review-style.sh
+new file mode 100644
+index 0000000..f2aa109
+--- /dev/null
++++ b/Tools/safegram-tests/check-safegram-review-style.sh
+@@ -0,0 +1,11 @@
++#!/usr/bin/env bash
++# SPDX-License-Identifier: GPL-3.0-or-later
++set -euo pipefail
++here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
++root="$(cd "$here/../.." && pwd)"
++out="$(mktemp -d)"
++trap 'rm -rf "$out"' EXIT
++kotlinc -include-runtime -d "$out/check.jar" \
++    "$root/TMessagesProj/src/main/java/io/safegram/plugins/review/SafeGramReviewColor.kt" \
++    "$here/SafeGramReviewStyleTest.kt"
++java -jar "$out/check.jar"
+
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBackupActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBackupActivity.kt
+index a39e284..7ae70c1 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBackupActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBackupActivity.kt
+@@ -12,6 +12,7 @@ import android.widget.CheckBox
+ import android.widget.LinearLayout
+ import io.safegram.SafeGramStrings.format
+ import io.safegram.SafeGramStrings.text
++import io.safegram.plugins.review.SafeGramReviewChrome
+ import org.telegram.messenger.AndroidUtilities
+ import org.telegram.messenger.R
+ import org.telegram.ui.ActionBar.Theme
+@@ -22,6 +23,7 @@ import java.io.IOException
+ class SafeGramRecipeBackupActivity : SafeGramRecipeShelfScreen() {
+     private data class Prepared(val data: SafeRecipeBackupReview.Inspection, val preview: SafeRecipeBackupReview.Preview?)
+ 
++    private val chrome by lazy { SafeGramReviewChrome(::getThemedColor) }
+     private var body: LinearLayout? = null
+     private var busy = false
+     private val picker = SafeGramRecipeBackupGate()
+@@ -55,14 +57,19 @@ class SafeGramRecipeBackupActivity : SafeGramRecipeShelfScreen() {
+         val root = body ?: return
+         val context = root.context
+         val report = preview
++        val focus = chrome.remember(root)
+         root.removeAllViews()
+-        val intro = card(context)
++        val intro = card(context).also { chrome.panel(it, true) }
+         intro.addView(label(context, text(R.string.SafeGramRecipeBackupHeading), true))
+         intro.addView(label(context, text(R.string.SafeGramRecipeBackupBody)))
+         intro.addView(button(context, text(R.string.SafeGramRecipeBackupChoose)) { chooseFile() }.apply {
++            chrome.action(this, true)
++            chrome.anchor(this, "choose")
+             isEnabled = !locked()
+         })
+         intro.addView(button(context, text(R.string.SafeGramRecipeBackupExport)) { offerExport() }.apply {
++            chrome.action(this)
++            chrome.anchor(this, "export")
+             isEnabled = !locked()
+         })
+         status?.let { intro.addView(notice(context, it)) }
+@@ -73,18 +80,25 @@ class SafeGramRecipeBackupActivity : SafeGramRecipeShelfScreen() {
+         review.addView(label(context, text(R.string.SafeGramRecipeBackupSelectOnlyShelf)))
+         review.addView(label(context, text(R.string.SafeGramRecipeBackupPreserve)))
+         review.addView(label(context, format(R.string.SafeGramRecipeBackupSelectCount,
+-            selection.count, staged?.count ?: 0)))
++            selection.count, staged?.count ?: 0)).also {
++            chrome.badge(it, selection.count > 0)
++            chrome.anchor(it, "count")
++        })
+         if (report != null) {
+             var available = 0L
+             for (row in report.rows) if (row.eligible) available = available or (1L shl row.index)
+             review.addView(button(context, text(R.string.SafeGramRecipeBackupSelectAll)) {
+                 selection.setMask(available)
+                 render()
+-            }.apply { isEnabled = !locked() && available != 0L && selection.mask != available })
++            }.apply { chrome.action(this)
++                chrome.anchor(this, "all")
++                isEnabled = !locked() && available != 0L && selection.mask != available })
+             review.addView(button(context, text(R.string.SafeGramRecipeBackupSelectNone)) {
+                 selection.setMask(0)
+                 render()
+-            }.apply { isEnabled = !locked() && selection.count > 0 })
++            }.apply { chrome.action(this)
++                chrome.anchor(this, "none")
++                isEnabled = !locked() && selection.count > 0 })
+         }
+         if (report != null && selection.isReviewed) {
+             review.addView(label(context, format(R.string.SafeGramRecipeBackupTotals,
+@@ -94,24 +108,36 @@ class SafeGramRecipeBackupActivity : SafeGramRecipeShelfScreen() {
+                 review.addView(label(context, text(R.string.SafeGramRecipeBackupSelectNothing)))
+             }
+         } else if (report != null) {
+-            review.addView(label(context, text(R.string.SafeGramRecipeBackupSelectNeedsReview)))
++            review.addView(notice(context, text(R.string.SafeGramRecipeBackupSelectNeedsReview)).also {
++                chrome.badge(it)
++                chrome.anchor(it, "unreviewed")
++            })
+         }
+         review.addView(button(context, text(R.string.SafeGramRecipeBackupSelectReview)) { refreshPreview() }.apply {
++            chrome.action(this, !selection.isReviewed)
++            chrome.anchor(this, "review")
+             isEnabled = !locked()
+         })
+         val insertion = report?.plan
+         if (insertion != null && selection.isReviewed) {
+             review.addView(button(context, text(R.string.SafeGramRecipeBackupImport)) { confirmImport(insertion) }.apply {
++                chrome.action(this, true)
++                chrome.anchor(this, "import")
+                 isEnabled = !locked()
+             })
+         }
+         review.addView(button(context, text(R.string.SafeGramRecipeBackupDiscard)) { discard() }.apply {
++            chrome.action(this)
++            chrome.anchor(this, "discard")
+             isEnabled = !locked()
+         })
+         root.addView(review)
+-        if (report == null) return
++        if (report == null) {
++            chrome.restore(root, focus, "review")
++            return
++        }
+ 
+-        val entries = card(context)
++        val entries = card(context).also { chrome.panel(it) }
+         entries.addView(label(context, text(R.string.SafeGramRecipeBackupEntries), true))
+         if (report.rows.isEmpty() && staged?.count == 0) entries.addView(label(context, text(R.string.SafeGramRecipeBackupEmpty)))
+         for (row in report.rows) {
+@@ -119,6 +145,8 @@ class SafeGramRecipeBackupActivity : SafeGramRecipeShelfScreen() {
+             val reviewed = selection.isReviewed && row.selected
+             entries.addView(CheckBox(context).apply {
+                 text = row.title
++                chrome.wrap(this)
++                chrome.anchor(this, "check:${row.index}")
+                 setTextSize(16f)
+                 setTextColor(getThemedColor(Theme.key_windowBackgroundWhiteBlackText))
+                 buttonTintList = ColorStateList(
+@@ -142,9 +170,14 @@ class SafeGramRecipeBackupActivity : SafeGramRecipeShelfScreen() {
+                 SafeRecipeBackup.Status.NAME_CONFLICT -> R.string.SafeGramRecipeBackupConflict
+                 SafeRecipeBackup.Status.NO_SPACE -> if (reviewed) R.string.SafeGramRecipeBackupNoSpace else R.string.SafeGramRecipeBackupSelectCapacity
+             }
+-            entries.addView(label(context, format(R.string.SafeGramRecipeBackupEntryDetail, row.format.header, text(state))))
++            entries.addView(label(context, format(R.string.SafeGramRecipeBackupEntryDetail, row.format.header, text(state))).also {
++                chrome.badge(it, reviewed && row.status == SafeRecipeBackup.Status.ADD_COPY)
++                chrome.anchor(it, "detail:${row.index}")
++                it.layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = AndroidUtilities.dp(8f) }
++            })
+         }
+         root.addView(entries)
++        chrome.restore(root, focus, "review")
+     }
+ 
+     private fun discard() {
+
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/MainPreferencesActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/MainPreferencesActivity.kt
+@@ -221,11 +221,11 @@
+         if (home.visible(Group.CHAT_TOOLS)) items.add(chats)
+         if (home.visible(Group.OTHER)) items.add(other)
+         if (home.hiddenGroups.isNotEmpty()) {
+-            items.add(navigationRow(density, PreferenceItem.SAFEGRAM_ALL_SECTIONS,
++            // A transient disclosure is not a search entry or a durable deep link.
++            items.add(SettingsHomeNavigationRow.item(PreferenceItem.SAFEGRAM_ALL_SECTIONS.id,
+                 safeString(if (showAdditionalSections) R.string.sg_settings_home_collapse_sections else R.string.sg_settings_home_all_sections),
+-                R.drawable.msg_media, 0xFF526378.toInt(), 0xFF36485D.toInt(), "safegramAllSections",
+-                hasDivider = false,
+-                supportingText = if (showAdditionalSections) null else safeString(R.string.sg_settings_home_all_sections_summary)))
++                if (showAdditionalSections) null else safeString(R.string.sg_settings_home_all_sections_summary),
++                R.drawable.msg_media, 0xFF526378.toInt(), 0xFF36485D.toInt(), density, false))
+         }
+         items.add(UItem.asShadow())
+         if (showAdditionalSections && home.hiddenGroups.isNotEmpty()) {
