@@ -1,0 +1,63 @@
+name: SafeGram checks and ARM64 build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Reconstruct pinned sources and run plugin policy tests
+        shell: bash
+        run: |
+          SAFEGRAM_SKIP_SUBMODULES=1 bash bootstrap.sh SafeGram-src
+          cd SafeGram-src
+          p=TMessagesProj/src/main/java/io/safegram/plugins
+          "$JAVA_HOME_17_X64/bin/javac" -d "$RUNNER_TEMP/safegram-check" \
+            "$p"/SafeVisualPolicy.java "$p"/SafePluginInventory.java \
+            "$p"/SafePluginProvenance.java Tools/safegram/VisualPolicyTest.java
+          "$JAVA_HOME_17_X64/bin/java" -cp "$RUNNER_TEMP/safegram-check" io.safegram.plugins.VisualPolicyTest
+  apk:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build ARM64 debug APK
+        shell: bash
+        env:
+          APP_ID: ${{ secrets.TELEGRAM_APP_ID }}
+          APP_HASH: ${{ secrets.TELEGRAM_APP_HASH }}
+          CATALOG_ID: ${{ vars.SAFEGRAM_PLUGIN_CHANNEL_ID }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$APP_ID" =~ ^[1-9][0-9]{0,9}$ || ! "$APP_HASH" =~ ^[0-9a-fA-F]{32}$ ]]; then
+            echo 'Set TELEGRAM_APP_ID and TELEGRAM_APP_HASH in repository Actions secrets.' >&2
+            exit 1
+          fi
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          sdkmanager 'platforms;android-36' 'platforms;android-37' 'ndk;29.0.14206865' 'cmake;4.1.2'
+          bash bootstrap.sh SafeGram-src
+          cd SafeGram-src
+          umask 077
+          trap 'rm -f API_KEYS' EXIT
+          printf 'APP_ID=%s\nAPP_HASH=%s\n' "$APP_ID" "$APP_HASH" > API_KEYS
+          unset APP_ID APP_HASH
+          bash gradlew --no-daemon --max-workers=2 -PsafegramPluginChannelId="${CATALOG_ID:-0}" :TMessagesProj:assembleFullArm64Debug
+          find TMessagesProj/build/outputs/apk -name '*.apk' -type f -print
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: SafeGram-ARM64-debug
+          path: SafeGram-src/TMessagesProj/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+          retention-days: 3
