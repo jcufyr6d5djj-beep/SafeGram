@@ -1,0 +1,725 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java
+@@ -5,9 +5,11 @@
+ import android.content.Context;
+ import android.content.Intent;
+ import android.content.ServiceConnection;
++import android.content.res.AssetFileDescriptor;
+ import android.net.Uri;
+ import android.os.Build;
+ import android.os.Bundle;
++import android.os.CancellationSignal;
+ import android.os.Handler;
+ import android.os.IBinder;
+ import android.os.Looper;
+@@ -17,9 +19,11 @@
+ import android.os.RemoteException;
+ 
+ import java.io.File;
+-import java.io.FileInputStream;
+ import java.io.IOException;
+ import java.io.InputStream;
++import java.nio.file.Files;
++import java.nio.file.LinkOption;
++import java.nio.file.StandardOpenOption;
+ import java.util.function.Supplier;
+ import java.util.Arrays;
+ import java.util.concurrent.Executors;
+@@ -32,49 +36,49 @@
+     private static final Handler UI = new Handler(Looper.getMainLooper());
+     private static final Executor IO = Executors.newSingleThreadExecutor();
+     private static final AtomicBoolean BUSY = new AtomicBoolean();
++    private static final int TIMEOUT_MS = 4000;
+ 
+     private SafeVisualPluginClient() {}
+ 
+     public static void validate(Context context, File file, IntConsumer done) {
++        validateInput(context, () -> readFile(file), true, null, done);
++    }
++
++    public static void inspectLegacy(Context context, File file, IntConsumer done) {
++        validateInput(context, () -> readFile(file), false, null, done);
+-        validateInput(context, () -> readFile(file), done);
+     }
+ 
+     public static void validateDocument(Context context, Uri uri, IntConsumer done) {
+         final Context app = context.getApplicationContext();
++        final CancellationSignal signal = new CancellationSignal();
+         validateInput(app, () -> {
+             if (uri == null || !"content".equals(uri.getScheme())) return null;
++            // Only the host opens the user-selected URI. No persistent grant, copy, or URI crosses Binder.
++            try (AssetFileDescriptor file = app.getContentResolver().openAssetFileDescriptor(uri, "r", signal)) {
++                if (file == null) return null;
++                try (InputStream in = file.createInputStream()) {
++                    return readBounded(in);
++                }
+-            // No persisted URI permission, local copy, or URI sent to the isolated worker.
+-            try (InputStream in = app.getContentResolver().openInputStream(uri)) {
+-                return in == null ? null : readBounded(in);
+             } catch (IOException | RuntimeException e) {
+                 return null;
+             }
++        }, true, signal, done);
+-        }, done);
+     }
+ 
++    private static void validateInput(Context context, Supplier<byte[]> reader, boolean allowAppearance,
++                                      CancellationSignal signal, IntConsumer done) {
+-    private static void validateInput(Context context, Supplier<byte[]> reader, IntConsumer done) {
+         final Context app = context.getApplicationContext();
+         if (Build.VERSION.SDK_INT < 28 || !BUSY.compareAndSet(false, true)) {
++            UI.post(() -> done.accept(SafePluginReview.UNAVAILABLE));
+-            UI.post(() -> done.accept(SafeVisualPolicy.INVALID));
+             return;
+         }
++        new ReadJob(app, done, allowAppearance, signal).start(reader);
+-        IO.execute(() -> {
+-            byte[] bytes = reader.get();
+-            UI.post(() -> {
+-                if (bytes == null) {
+-                    BUSY.set(false);
+-                    done.accept(SafeVisualPolicy.INVALID);
+-                } else {
+-                    new Exchange(app, done, bytes).start();
+-                }
+-            });
+-        });
+     }
+ 
+     private static byte[] readFile(File file) {
+         try {
++            if (file == null || !Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS)) return null;
++            try (InputStream in = Files.newInputStream(file.toPath(), StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+-            if (file == null || !file.isFile()) return null;
+-            try (FileInputStream in = new FileInputStream(file)) {
+                 return readBounded(in);
+             }
+         } catch (IOException | RuntimeException e) {
+@@ -83,7 +87,7 @@
+     }
+ 
+     private static byte[] readBounded(InputStream in) throws IOException {
++        byte[] buffer = new byte[SafePluginReview.MAX_BYTES + 1];
+-        byte[] buffer = new byte[SafeVisualPolicy.MAX_BYTES + 1];
+         int offset = 0;
+         while (offset < buffer.length) {
+             int count = in.read(buffer, offset, buffer.length - offset);
+@@ -91,30 +95,76 @@
+             if (count == 0) return null;
+             offset += count;
+         }
++        return Arrays.copyOf(buffer, offset);
++    }
++
++    private static final class ReadJob {
++        private final Context app;
++        private final IntConsumer done;
++        private final boolean allowAppearance;
++        private final CancellationSignal signal;
++        private boolean timedOut;
++
++        private ReadJob(Context app, IntConsumer done, boolean allowAppearance, CancellationSignal signal) {
++            this.app = app;
++            this.done = done;
++            this.allowAppearance = allowAppearance;
++            this.signal = signal;
++        }
++
++        private final Runnable timeout = this::onTimeout;
++
++        private void onTimeout() {
++            timedOut = true;
++            // Cancellation may contact the provider. Keep it off the main thread and do not queue more reads.
++            if (signal != null) new Thread(signal::cancel, "safegram-document-cancel").start();
++            done.accept(SafePluginReview.UNAVAILABLE);
++        }
++
++        private void start(Supplier<byte[]> reader) {
++            UI.postDelayed(timeout, TIMEOUT_MS);
++            IO.execute(() -> {
++                byte[] contents;
++                try { contents = reader.get(); } catch (RuntimeException e) { contents = null; }
++                final byte[] data = contents;
++                UI.post(() -> {
++                    UI.removeCallbacks(timeout);
++                    if (timedOut) {
++                        BUSY.set(false);
++                    } else if (data == null || data.length > SafePluginReview.MAX_BYTES) {
++                        BUSY.set(false);
++                        done.accept(data == null ? SafePluginReview.UNAVAILABLE : SafePluginReview.TOO_LARGE);
++                    } else {
++                        new Exchange(app, done, data, allowAppearance).start();
++                    }
++                });
++            });
++        }
+-        return offset > 0 && offset <= SafeVisualPolicy.MAX_BYTES ? Arrays.copyOf(buffer, offset) : null;
+     }
+ 
+     private static final class Exchange implements ServiceConnection {
+         private final Context context;
+         private final IntConsumer done;
+         private final byte[] bytes;
++        private final Runnable timeout = () -> finish(SafePluginReview.UNAVAILABLE);
++        private final boolean allowAppearance;
+-        private final Runnable timeout = () -> finish(SafeVisualPolicy.INVALID);
+         private boolean bound;
+         private boolean complete;
+ 
++        Exchange(Context context, IntConsumer done, byte[] bytes, boolean allowAppearance) {
+-        Exchange(Context context, IntConsumer done, byte[] bytes) {
+             this.context = context;
+             this.done = done;
+             this.bytes = bytes;
++            this.allowAppearance = allowAppearance;
+         }
+ 
+         void start() {
+             try {
+                 bound = context.bindService(new Intent(context, SafeVisualPluginService.class), this, Context.BIND_AUTO_CREATE);
++                if (bound) UI.postDelayed(timeout, TIMEOUT_MS);
++                else finish(SafePluginReview.UNAVAILABLE);
+-                if (bound) UI.postDelayed(timeout, 4000);
+-                else finish(SafeVisualPolicy.INVALID);
+             } catch (RuntimeException e) {
++                finish(SafePluginReview.UNAVAILABLE);
+-                finish(SafeVisualPolicy.INVALID);
+             }
+         }
+ 
+@@ -126,22 +176,24 @@
+                         && response.sendingUid > 0 && response.sendingUid != Process.myUid()
+                         && (Build.VERSION.SDK_INT < 34 || Process.isIsolatedUid(response.sendingUid))
+                         && response.peekData() == null
++                        && SafePluginReview.isResult(response.arg1)
++                        && (allowAppearance || !SafeVisualPolicy.isApprovedReview(response.arg1));
++                finish(valid ? response.arg1 : SafePluginReview.UNAVAILABLE);
+-                        && SafeVisualPolicy.isApprovedReview(response.arg1);
+-                finish(valid ? response.arg1 : SafeVisualPolicy.INVALID);
+                 return true;
+             }));
++            Message message = Message.obtain(null, allowAppearance
++                    ? SafeVisualPluginService.VALIDATE : SafeVisualPluginService.INSPECT_ONLY);
+-            Message message = Message.obtain(null, SafeVisualPluginService.VALIDATE);
+             message.replyTo = once;
+             Bundle args = new Bundle();
+             args.putByteArray(SafeVisualPluginService.DATA, bytes);
+             message.setData(args);
+             try { new Messenger(binder).send(message); }
++            catch (RemoteException | RuntimeException e) { finish(SafePluginReview.UNAVAILABLE); }
+-            catch (RemoteException | RuntimeException e) { finish(SafeVisualPolicy.INVALID); }
+         }
+ 
++        @Override public void onServiceDisconnected(ComponentName name) { finish(SafePluginReview.UNAVAILABLE); }
++        @Override public void onBindingDied(ComponentName name) { finish(SafePluginReview.UNAVAILABLE); }
++        @Override public void onNullBinding(ComponentName name) { finish(SafePluginReview.UNAVAILABLE); }
+-        @Override public void onServiceDisconnected(ComponentName name) { finish(SafeVisualPolicy.INVALID); }
+-        @Override public void onBindingDied(ComponentName name) { finish(SafeVisualPolicy.INVALID); }
+-        @Override public void onNullBinding(ComponentName name) { finish(SafeVisualPolicy.INVALID); }
+ 
+         private void finish(int style) {
+             if (complete) return;
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginService.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginService.java
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginService.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginService.java
+@@ -17,25 +17,27 @@
+ public final class SafeVisualPluginService extends Service {
+     static final int VALIDATE = 4101;
+     static final int RESULT = 4102;
++    static final int INSPECT_ONLY = 4103;
+     static final String DATA = "visual_manifest";
+ 
+     @Override
+     public IBinder onBind(Intent binding) {
+         if (Build.VERSION.SDK_INT < 28 || !Process.isIsolated()) return null;
+         return new Messenger(new Handler(Looper.getMainLooper(), request -> {
++            boolean allowAppearance = request.what == VALIDATE;
++            if ((!allowAppearance && request.what != INSPECT_ONLY) || request.replyTo == null
+-            if (request.what != VALIDATE || request.replyTo == null
+                     || request.sendingUid != getApplicationInfo().uid) return true;
++            int review = SafePluginReview.UNAVAILABLE;
+-            int style = SafeVisualPolicy.INVALID;
+             try {
+                 Bundle args = request.peekData();
+                 if (args != null && args.size() == 1) {
++                    review = SafePluginReview.inspect(args.getByteArray(DATA), allowAppearance);
+-                    style = SafeVisualPolicy.review(args.getByteArray(DATA));
+                 }
+             } catch (RuntimeException ignored) {
+                 // Dropped transport or malformed Bundle: deny.
+             }
+             Message response = Message.obtain(null, RESULT);
++            response.arg1 = review;
+-            response.arg1 = style;
+             try { request.replyTo.send(response); } catch (RemoteException ignored) {}
+             return true;
+         })).getBinder();
+diff --git a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -31,6 +31,7 @@
+ import com.exteragram.messenger.preferences.BasePreferencesActivity
+ import com.exteragram.messenger.sectionRadius
+ import io.safegram.plugins.SafePluginInventory
++import io.safegram.plugins.SafePluginReview
+ import io.safegram.plugins.SafeVisualPluginClient
+ import io.safegram.plugins.SafeVisualPolicy
+ import java.io.File
+@@ -175,11 +176,21 @@
+                 }.create())
+         }
+ 
++        @JvmStatic fun reviewVisualFile(
++            fragment: BaseFragment, file: File, fromPinnedChannel: Boolean, inChat: Boolean,
++        ) {
+-        @JvmStatic fun reviewVisualFile(fragment: BaseFragment, file: File, fromPinnedChannel: Boolean) {
+             val activity = fragment.parentActivity ?: return
+             SafeVisualPluginClient.validate(activity, file) { review ->
+                 if (!activity.isFinishing && fragment.parentActivity === activity)
++                    showVisualReview(fragment, activity, review, fromPinnedChannel, inChat)
++            }
++        }
++
++        @JvmStatic fun reviewLegacyFile(fragment: BaseFragment, file: File, inChat: Boolean) {
++            val activity = fragment.parentActivity ?: return
++            SafeVisualPluginClient.inspectLegacy(activity, file) { review ->
++                if (!activity.isFinishing && fragment.parentActivity === activity)
++                    showRejectedReview(fragment, activity, review, inChat)
+-                    showVisualReview(fragment, activity, review, fromPinnedChannel)
+             }
+         }
+ 
+@@ -187,15 +198,69 @@
+             val activity = fragment.parentActivity ?: return
+             SafeVisualPluginClient.validateDocument(activity, uri) { review ->
+                 if (!activity.isFinishing && fragment.parentActivity === activity)
++                    showVisualReview(fragment, activity, review, false, false)
++            }
++        }
++
++        private fun showRejectedReview(
++            fragment: BaseFragment, activity: Activity, review: Int, inChat: Boolean,
++        ) {
++            val capabilities = SafePluginReview.blockedCapabilities(review)
++            val title = if (capabilities != 0) R.string.SafeGramReviewBlockedTitle else when (review) {
++                SafePluginReview.BLOCK_EXECUTION -> R.string.SafeGramReviewBlockedTitle
++                SafePluginReview.SENSITIVE_REFERENCE -> R.string.SafeGramReviewCautionTitle
++                SafePluginReview.UNAVAILABLE -> R.string.SafeGramReviewUnavailableTitle
++                else -> R.string.SafeGramReviewUnsupportedTitle
++            }
++            val reason = if (capabilities != 0) R.string.SafeGramReviewCapability else when (review) {
++                SafePluginReview.BLOCK_EXECUTION -> R.string.SafeGramReviewExecution
++                SafePluginReview.SENSITIVE_REFERENCE -> R.string.SafeGramReviewSensitive
++                SafePluginReview.DEX_UNSUPPORTED -> R.string.SafeGramReviewDex
++                SafePluginReview.PYTHON_UNSUPPORTED -> R.string.SafeGramReviewPython
++                SafePluginReview.BINARY_UNSUPPORTED -> R.string.SafeGramReviewBinary
++                SafePluginReview.THEME_INVALID -> R.string.SafeGramReviewTheme
++                SafePluginReview.TOO_LARGE -> R.string.SafeGramReviewSize
++                SafePluginReview.EMPTY -> R.string.SafeGramReviewEmpty
++                SafePluginReview.UNRECOGNIZED -> R.string.SafeGramReviewUnknown
++                else -> R.string.SafeGramReviewUnavailable
++            }
++            val report = buildString {
++                append(safeString(reason))
++                if (capabilities != 0) {
++                    listOf(
++                        SafePluginReview.CAP_SESSION to R.string.SafeGramReviewCapSession,
++                        SafePluginReview.CAP_MIC to R.string.SafeGramReviewCapMic,
++                        SafePluginReview.CAP_MEDIA to R.string.SafeGramReviewCapMedia,
++                        SafePluginReview.CAP_FILES to R.string.SafeGramReviewCapFiles,
++                        SafePluginReview.CAP_NETWORK to R.string.SafeGramReviewCapNetwork,
++                        SafePluginReview.CAP_CODE to R.string.SafeGramReviewCapCode,
++                        SafePluginReview.CAP_GENERAL to R.string.SafeGramReviewCapGeneral,
++                    ).forEach { (flag, label) ->
++                        if ((capabilities and flag) != 0) {
++                            append("\n• ")
++                            append(safeString(label))
++                        }
++                    }
++                }
++                append("\n\n")
++                append(safeString(R.string.SafeGramReviewNoRun))
++                if (inChat) {
++                    append("\n\n")
++                    append(safeString(R.string.SafeGramReviewSaveCopyHint))
++                }
+-                    showVisualReview(fragment, activity, review, false)
+             }
++            fragment.showDialog(AlertDialog.Builder(activity)
++                .setTitle(safeString(title))
++                .setMessage(report)
++                .setPositiveButton(getString(R.string.OK), null).create())
+         }
+ 
++        private fun showVisualReview(
++            fragment: BaseFragment, activity: Activity, review: Int, fromPinnedChannel: Boolean, inChat: Boolean,
++        ) {
+-        private fun showVisualReview(fragment: BaseFragment, activity: Activity, review: Int, fromPinnedChannel: Boolean) {
+             val style = SafeVisualPolicy.styleFromReview(review)
+             if (!SafeVisualPolicy.isApprovedStyle(style)) {
++                showRejectedReview(fragment, activity, review, inChat)
+-                BulletinFactory.of(fragment).createSimpleBulletin(R.raw.error,
+-                    safeString(R.string.SafeGramPluginRejected)).show()
+                 return
+             }
+             val lines = mutableListOf(
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraFileHandler.kt b/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraFileHandler.kt
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraFileHandler.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraFileHandler.kt
+@@ -24,7 +24,6 @@
+ import org.telegram.messenger.ChatObject
+ import org.telegram.messenger.MessageObject
+ import org.telegram.messenger.MessagesController
+-import org.telegram.messenger.R
+ import io.safegram.plugins.SafePluginProvenance
+ import org.telegram.ui.Components.MediaActionDrawable
+ import org.telegram.ui.ActionBar.BaseFragment
+@@ -40,7 +39,8 @@
+             PreferencesUtils.isBackupFile(name) -> MediaActionDrawable.ICON_SETTINGS
+             name.endsWith(".icons") -> MediaActionDrawable.ICON_STICKERS
+             CustomPillIO.isPillFile(name) -> MediaActionDrawable.ICON_PILL
++            io.safegram.plugins.SafeVisualPolicy.isVisualName(name) ||
++                io.safegram.plugins.SafeVisualPolicy.isLegacyName(name) -> MediaActionDrawable.ICON_PLUGIN
+-            io.safegram.plugins.SafeVisualPolicy.isVisualName(name) -> MediaActionDrawable.ICON_PLUGIN
+             file != null && PluginsController.isPlugin(file, fileMessage) -> MediaActionDrawable.ICON_PLUGIN
+             else -> PluginsController.getFileIconId(fileName)
+                 .takeIf { it != PluginsController.PLUGIN_FILE_ICON_NONE } ?: MediaActionDrawable.ICON_FILE
+@@ -90,12 +90,10 @@
+             io.safegram.plugins.SafeVisualPolicy.isLegacyName(name) ||
+                 io.safegram.plugins.SafeVisualPolicy.isLegacyName(file.name) ||
+                 io.safegram.plugins.SafeVisualPolicy.isLegacyName(source?.documentName) -> {
++                com.exteragram.messenger.plugins.ui.PluginsActivity.reviewLegacyFile(fragment, file, source != null)
+-                org.telegram.ui.Components.BulletinFactory.of(fragment)
+-                    .createSimpleBulletin(R.raw.error, io.safegram.SafeGramStrings.text(R.string.SafeGramLegacyBlocked))
+-                    .show()
+             }
+             io.safegram.plugins.SafeVisualPolicy.isVisualName(name) -> {
++                com.exteragram.messenger.plugins.ui.PluginsActivity.reviewVisualFile(fragment, file, isPinnedChannelPost(source, file), source != null)
+-                com.exteragram.messenger.plugins.ui.PluginsActivity.reviewVisualFile(fragment, file, isPinnedChannelPost(source, file))
+             }
+             PreferencesUtils.getInstance().isBackup(file) -> BackupBottomSheet(fragment, file).showIfPossible()
+             name.endsWith(".icons") -> IconManager.handleIconPack(fragment, path)
+diff --git a/TMessagesProj/src/main/res/values/safegram.xml b/TMessagesProj/src/main/res/values/safegram.xml
+--- a/TMessagesProj/src/main/res/values/safegram.xml
++++ b/TMessagesProj/src/main/res/values/safegram.xml
+@@ -3,7 +3,7 @@
+     <string name="SafeGramPluginProtection">Plugins and protection</string>
+     <string name="SafeGramPresentationOnly">Appearance only</string>
+     <string name="SafeGramPluginBoundary">The Android plugin process has no access to your session, microphone, photos or videos. SafeGram rejects executable plugins and does not allow a plugin to install an APK.</string>
++    <string name="SafeGramPluginHowTo">Choose a file here or open a supported plugin attachment from a chat. Only a valid appearance file can be applied. Python and DEX can be inspected but never installed.</string>
+-    <string name="SafeGramPluginHowTo">Choose a SafeGram .plugin or .sgplugin file here, or open it from a chat. Review the appearance changes and tap Apply. Python and DEX plugins are not installed.</string>
+     <string name="SafeGramAndroidVersion">Visual plugins require Android 9 or newer. Older Android versions never fall back to executable plugins.</string>
+     <string name="SafeGramLegacyBlocked">Executable plugin blocked. The file was not installed or run.</string>
+     <string name="SafeGramPluginRejected">Plugin rejected: invalid format or isolated check unavailable.</string>
+@@ -39,6 +39,30 @@
+     <string name="SafeGramDexTrialRejected">The file was rejected, did not match the trial interface, or timed out.</string>
+     <string name="SafeGramPresetActive">A SafeGram preset is active. It only changes appearance.</string>
+     <string name="SafeGramPresetVisualOnly">Some appearance options were set by a SafeGram preset.</string>
++    <string name="SafeGramImportPlugin">Review plugin file</string>
+-    <string name="SafeGramImportPlugin">Import plugin</string>
+     <string name="SafeGramFilePickerUnavailable">Could not open the Android file picker.</string>
++    <string name="SafeGramReviewBlockedTitle">Blocked by plugin policy</string>
++    <string name="SafeGramReviewCautionTitle">Suspicious indicators</string>
++    <string name="SafeGramReviewUnsupportedTitle">Plugin format not supported</string>
++    <string name="SafeGramReviewUnavailableTitle">Could not complete the check</string>
++    <string name="SafeGramReviewCapability">The appearance file declares the following forbidden fields. Appearance plugins cannot grant these capabilities.</string>
++    <string name="SafeGramReviewExecution">The file contains a command or dynamic execution construct. SafeGram blocks this kind of capability. This does not determine whether the file is malicious.</string>
++    <string name="SafeGramReviewSensitive">The file contains references associated with sensitive Android resources or executable code. References alone do not prove what the file would do.</string>
++    <string name="SafeGramReviewDex">The file looks like DEX bytecode. SafeGram can inspect a limited set of static indicators but cannot install it.</string>
++    <string name="SafeGramReviewPython">Python and other legacy plugin code are not supported. A lack of detected indicators is not a safety verdict.</string>
++    <string name="SafeGramReviewBinary">The file is an unsupported archive or binary format. SafeGram did not unpack or open it in a runtime.</string>
++    <string name="SafeGramReviewTheme">This appearance file has an unsupported version, invalid settings, or incorrect syntax.</string>
++    <string name="SafeGramReviewSize">The file is larger than the 128 KB review limit. No partial result is shown.</string>
++    <string name="SafeGramReviewEmpty">This file is empty.</string>
++    <string name="SafeGramReviewUnknown">SafeGram did not recognize a supported appearance file. An unknown format is not considered safe.</string>
++    <string name="SafeGramReviewUnavailable">SafeGram could not read the file or finish its isolated check. Try again later on Android 9 or newer.</string>
++    <string name="SafeGramReviewNoRun">Nothing was executed, installed, or given access.</string>
++    <string name="SafeGramReviewSaveCopyHint">If the chat offers Save to Downloads, you can keep a copy there as an ordinary file. Saving does not run it.</string>
++    <string name="SafeGramReviewCapSession">Session or access tokens</string>
++    <string name="SafeGramReviewCapMic">Microphone</string>
++    <string name="SafeGramReviewCapMedia">Camera, photos or videos</string>
++    <string name="SafeGramReviewCapFiles">Files</string>
++    <string name="SafeGramReviewCapNetwork">Network</string>
++    <string name="SafeGramReviewCapCode">Command or code execution</string>
++    <string name="SafeGramReviewCapGeneral">Generic access or permissions</string>
+ </resources>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram.xml b/TMessagesProj/src/main/res/values-ru/safegram.xml
+--- a/TMessagesProj/src/main/res/values-ru/safegram.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram.xml
+@@ -3,7 +3,7 @@
+     <string name="SafeGramPluginProtection">Плагины и защита</string>
+     <string name="SafeGramPresentationOnly">Только оформление</string>
+     <string name="SafeGramPluginBoundary">Изолированный процесс Android не получает доступ к сессии, микрофону, фото и видео. SafeGram не запускает исполняемые плагины и не даёт плагину установить APK.</string>
++    <string name="SafeGramPluginHowTo">Выбери файл здесь или открой вложение плагина в чате. Применить можно только допустимый файл оформления. Python и DEX можно проверить, но нельзя установить.</string>
+-    <string name="SafeGramPluginHowTo">Выбери файл SafeGram .plugin или .sgplugin здесь или открой его в чате. Проверь изменения и нажми «Применить». Плагины Python и DEX не устанавливаются.</string>
+     <string name="SafeGramAndroidVersion">Плагины оформления требуют Android 9 или новее. На старых версиях нет перехода к исполняемым плагинам.</string>
+     <string name="SafeGramLegacyBlocked">Исполняемый плагин заблокирован. Файл не установлен и не запущен.</string>
+     <string name="SafeGramPluginRejected">Плагин отклонён: формат не подходит или изолированная проверка недоступна.</string>
+@@ -39,6 +39,30 @@
+     <string name="SafeGramDexTrialRejected">Файл отклонён, не соответствует пробному интерфейсу или не ответил вовремя.</string>
+     <string name="SafeGramPresetActive">Применён пресет SafeGram. Он меняет только оформление.</string>
+     <string name="SafeGramPresetVisualOnly">Часть настроек оформления была изменена пресетом SafeGram.</string>
++    <string name="SafeGramImportPlugin">Проверить файл плагина</string>
+-    <string name="SafeGramImportPlugin">Импортировать плагин</string>
+     <string name="SafeGramFilePickerUnavailable">Не удалось открыть выбор файлов Android.</string>
++    <string name="SafeGramReviewBlockedTitle">Заблокировано правилами плагинов</string>
++    <string name="SafeGramReviewCautionTitle">Подозрительные признаки</string>
++    <string name="SafeGramReviewUnsupportedTitle">Формат плагина не поддерживается</string>
++    <string name="SafeGramReviewUnavailableTitle">Не удалось завершить проверку</string>
++    <string name="SafeGramReviewCapability">В файле оформления указаны следующие запрещённые поля. Плагины оформления не могут получить эти возможности.</string>
++    <string name="SafeGramReviewExecution">В файле найдена конструкция для выполнения команд или динамического запуска кода. SafeGram блокирует такие возможности. Это не заключение о том, что файл вредоносен.</string>
++    <string name="SafeGramReviewSensitive">В файле есть ссылки, связанные с чувствительными ресурсами Android или запуском кода. По одним ссылкам нельзя определить, как файл повёл бы себя при запуске.</string>
++    <string name="SafeGramReviewDex">Файл похож на байт-код DEX. SafeGram может проверить часть признаков в самом файле, но не может его установить.</string>
++    <string name="SafeGramReviewPython">Python и другой код старых плагинов не поддерживаются. Отсутствие найденных признаков не означает, что файл безопасен.</string>
++    <string name="SafeGramReviewBinary">Это неподдерживаемый архив или бинарный формат. SafeGram не распаковывал его и не передавал среде выполнения.</string>
++    <string name="SafeGramReviewTheme">Версия, параметры или синтаксис файла оформления не поддерживаются.</string>
++    <string name="SafeGramReviewSize">Файл больше лимита проверки в 128 КБ. Неполный результат не показывается.</string>
++    <string name="SafeGramReviewEmpty">Файл пуст.</string>
++    <string name="SafeGramReviewUnknown">SafeGram не распознал поддерживаемый файл оформления. Неизвестный формат не считается безопасным.</string>
++    <string name="SafeGramReviewUnavailable">SafeGram не смог прочитать файл или завершить изолированную проверку. На Android 9 и новее можно попробовать ещё раз.</string>
++    <string name="SafeGramReviewNoRun">Файл не запускался, не устанавливался и не получил никаких разрешений.</string>
++    <string name="SafeGramReviewSaveCopyHint">Если в меню чата есть «Сохранить в загрузки», можно оставить обычную копию. Сохранение не запускает файл.</string>
++    <string name="SafeGramReviewCapSession">Сессия или токены доступа</string>
++    <string name="SafeGramReviewCapMic">Микрофон</string>
++    <string name="SafeGramReviewCapMedia">Камера, фото или видео</string>
++    <string name="SafeGramReviewCapFiles">Файлы</string>
++    <string name="SafeGramReviewCapNetwork">Сеть</string>
++    <string name="SafeGramReviewCapCode">Запуск команд или кода</string>
++    <string name="SafeGramReviewCapGeneral">Общий доступ или разрешения</string>
+ </resources>
+diff --git a/Tools/safegram/VisualPolicyTest.java b/Tools/safegram/VisualPolicyTest.java
+--- a/Tools/safegram/VisualPolicyTest.java
++++ b/Tools/safegram/VisualPolicyTest.java
+@@ -10,6 +10,10 @@
+     private static int parse(String text) {
+         return SafeVisualPolicy.parse(text.getBytes(StandardCharsets.UTF_8));
+     }
++    private static int review(String text) {
++        return SafePluginReview.inspect(text.getBytes(StandardCharsets.UTF_8), true);
++    }
++
+     private static void check(boolean condition, String message) {
+         if (!condition) throw new AssertionError(message);
+         checks++;
+@@ -54,6 +58,39 @@
+                 SafePluginEvents.Hint.VISUAL_ONLY, "appearance view event");
+         check(SafePluginEvents.hint(SafePluginEvents.Event.PLUGINS_VIEW, 64) ==
+                 SafePluginEvents.Hint.NONE, "stored reply flags cannot enable hints");
++        check(SafePluginReview.inspect(valid.getBytes(StandardCharsets.UTF_8), true) == 7,
++                "existing visual preset accepted");
++        check(!SafeVisualPolicy.isApprovedReview(SafePluginReview.inspect(valid.getBytes(StandardCharsets.UTF_8), false)),
++                "legacy filename cannot result in approved appearance");
++        check(SafePluginReview.inspect(official.getBytes(StandardCharsets.US_ASCII), true) == badge,
++                "reviewed visual badge remains exact");
++        check(SafePluginReview.inspect(null, true) == SafePluginReview.UNAVAILABLE, "unavailable input");
++        check(SafePluginReview.inspect(new byte[0], true) == SafePluginReview.EMPTY, "empty input");
++        check(SafePluginReview.inspect(new byte[SafePluginReview.MAX_BYTES + 1], true) == SafePluginReview.TOO_LARGE,
++                "oversize review rejected before parsing");
++        check(SafePluginReview.inspect(new byte[]{'P', 'K', 3, 4}, true) == SafePluginReview.BINARY_UNSUPPORTED,
++                "archives are not expanded");
++        check(SafePluginReview.inspect(new byte[]{'d', 'e', 'x', 10, 0}, true) == SafePluginReview.DEX_UNSUPPORTED,
++                "DEX header recognized, not loaded");
++        check(review("dex\n035\000Landroid/media/AudioRecord;") == SafePluginReview.SENSITIVE_REFERENCE,
++                "a DEX descriptor is a warning, not proof of behavior");
++        check(review("def greet():\n    return \"Hello\"\n") == SafePluginReview.PYTHON_UNSUPPORTED,
++                "Python-like source with no indicators still rejected");
++        check(review("# exec(value)\nname = \"MediaRecorder\"\n") == SafePluginReview.UNRECOGNIZED,
++                "comment and text are not treated as execution or capability indicators");
++        check(review("exec(value)\n") == SafePluginReview.BLOCK_EXECUTION,
++                "explicit dynamic execution construct blocked");
++        check(review("from android import MediaRecorder\n") == SafePluginReview.SENSITIVE_REFERENCE,
++                "sensitive references do not claim execution");
++        check(review(valid + "x=typo") == SafePluginReview.THEME_INVALID, "invalid appearance option is not called dangerous");
++        int denied = review(valid + "session=read\nmicrophone=true\nnetwork=true\n");
++        check(SafePluginReview.blockedCapabilities(denied)
++                        == (SafePluginReview.CAP_SESSION | SafePluginReview.CAP_MIC | SafePluginReview.CAP_NETWORK),
++                "forbidden manifest fields returned as individual typed reasons");
++        check(SafePluginReview.isResult(denied) && !SafeVisualPolicy.isApprovedReview(denied)
++                        && !SafePluginReview.isResult(-128) && !SafePluginReview.isResult(-256)
++                        && !SafePluginReview.isResult(65),
++                "bounded result types cannot be confused with appearance");
+         Path tmp = Files.createTempDirectory("safegram-test-");
+         try {
+             Path plugins = Files.createDirectory(tmp.resolve("plugins"));
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReview.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReview.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReview.java
+@@ -0,0 +1,176 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import java.nio.ByteBuffer;
++import java.nio.charset.CharacterCodingException;
++import java.nio.charset.StandardCharsets;
++import java.util.Locale;
++
++/** Bounded, non-executing inspection. Negative results can never be applied. */
++public final class SafePluginReview {
++    public static final int MAX_BYTES = 128 * 1024;
++    public static final int UNAVAILABLE = -1;
++    public static final int EMPTY = -2;
++    public static final int TOO_LARGE = -3;
++    public static final int DEX_UNSUPPORTED = -4;
++    public static final int PYTHON_UNSUPPORTED = -5;
++    public static final int BINARY_UNSUPPORTED = -6;
++    public static final int THEME_INVALID = -7;
++    public static final int UNRECOGNIZED = -8;
++    public static final int SENSITIVE_REFERENCE = -9;
++    public static final int BLOCK_EXECUTION = -10;
++    public static final int CAP_SESSION = 1;
++    public static final int CAP_MIC = 2;
++    public static final int CAP_MEDIA = 4;
++    public static final int CAP_FILES = 8;
++    public static final int CAP_NETWORK = 16;
++    public static final int CAP_CODE = 32;
++    public static final int CAP_GENERAL = 64;
++    private static final int CAP_BASE = -128;
++    private static final int CAP_ALL = 127;
++
++    private SafePluginReview() {}
++
++    public static boolean isResult(int value) {
++        return SafeVisualPolicy.isApprovedReview(value) || (value <= UNAVAILABLE && value >= BLOCK_EXECUTION)
++                || blockedCapabilities(value) != 0;
++    }
++
++    public static int blockedCapabilities(int value) {
++        return value < CAP_BASE && value >= CAP_BASE - CAP_ALL ? CAP_BASE - value : 0;
++    }
++
++    public static int inspect(byte[] data, boolean allowAppearance) {
++        if (data == null) return UNAVAILABLE;
++        if (data.length == 0) return EMPTY;
++        if (data.length > MAX_BYTES) return TOO_LARGE;
++        if (allowAppearance) {
++            int style = SafeVisualPolicy.review(data);
++            if (SafeVisualPolicy.isApprovedReview(style)) return style;
++        }
++
++        if (magic(data, 'd', 'e', 'x', '\n') || magic(data, 'c', 'd', 'e', 'x')) {
++            // Plain references, not executed code or proof of behavior. Do not invoke a DEX loader.
++            String surface = new String(data, StandardCharsets.ISO_8859_1);
++            for (String marker : new String[] {"Landroid/media/AudioRecord;", "Landroid/media/MediaRecorder;",
++                    "Landroid/provider/MediaStore;", "Landroid/hardware/Camera;",
++                    "Landroid/hardware/camera2/CameraManager;",
++                    "Ljava/lang/ProcessBuilder;", "Ljava/lang/Runtime;"}) {
++                if (surface.contains(marker)) return SENSITIVE_REFERENCE;
++            }
++            return DEX_UNSUPPORTED;
++        }
++        if (magic(data, 'P', 'K', 3, 4) || magic(data, 'P', 'K', 5, 6) || magic(data, 'P', 'K', 7, 8)
++                || magic(data, 127, 'E', 'L', 'F') || magic(data, 202, 254, 186, 190)
++                || (data.length >= 4 && data[2] == 13 && data[3] == 10)) {
++            return BINARY_UNSUPPORTED; // no archive expansion or bytecode parsing
++        }
++        final String source;
++        try {
++            source = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(data)).toString();
++        } catch (CharacterCodingException e) {
++            return BINARY_UNSUPPORTED;
++        }
++        for (int i = 0; i < source.length(); i++) {
++            char c = source.charAt(i);
++            if (c < ' ' && c != '\r' && c != '\n' && c != '\t') return BINARY_UNSUPPORTED;
++        }
++        if (source.startsWith("safegram-visual-")) {
++            int mask = 0;
++            for (String line : source.split("\\r?\\n")) {
++                int equal = line.indexOf('=');
++                if (equal <= 0) continue;
++                String key = line.substring(0, equal).trim().toLowerCase(Locale.ROOT);
++                switch (key) {
++                    case "session": case "token": mask |= CAP_SESSION; break;
++                    case "microphone": mask |= CAP_MIC; break;
++                    case "camera": case "photos": case "videos": mask |= CAP_MEDIA; break;
++                    case "files": mask |= CAP_FILES; break;
++                    case "network": mask |= CAP_NETWORK; break;
++                    case "shell": case "execute": mask |= CAP_CODE; break;
++                    case "access": case "permissions": mask |= CAP_GENERAL; break;
++                    default: break;
++                }
++            }
++            return mask == 0 ? THEME_INVALID : CAP_BASE - mask;
++        }
++        return inspectText(source, !allowAppearance);
++    }
++
++    private static int inspectText(String text, boolean namedLegacy) {
++        boolean python = namedLegacy || (text.startsWith("#!") && text.substring(0, Math.min(128, text.length())).contains("python"));
++        boolean warning = false;
++        String previous = "";
++        boolean dot = false;
++        for (int i = 0; i < text.length();) {
++            char c = text.charAt(i);
++            if (c == '#') {
++                while (i < text.length() && text.charAt(i) != '\n') i++;
++                previous = "";
++                dot = false;
++            } else if (c == '\'' || c == '"') {
++                i = afterString(text, i, c);
++                previous = "";
++                dot = false;
++            } else if (Character.isUnicodeIdentifierStart(c) || c == '_') {
++                int start = i++;
++                while (i < text.length() && Character.isUnicodeIdentifierPart(text.charAt(i))) i++;
++                String token = i - start <= 32 ? text.substring(start, i) : "";
++                int next = i;
++                while (next < text.length() && (text.charAt(next) == ' ' || text.charAt(next) == '\t')) next++;
++                boolean call = next < text.length() && text.charAt(next) == '(';
++                boolean qualified = dot;
++                if (call && ((!qualified && ("eval".equals(token) || "exec".equals(token)))
++                        || (qualified && "os".equals(previous) && ("system".equals(token) || "popen".equals(token)))
++                        || (qualified && "subprocess".equals(previous) && ("run".equals(token)
++                            || "Popen".equals(token) || "call".equals(token) || "check_call".equals(token)
++                            || "check_output".equals(token))))) {
++                    return BLOCK_EXECUTION; // literal execution construct; not a malware verdict
++                }
++                if ("from".equals(token) || "import".equals(token) || "def".equals(token)
++                        || "class".equals(token)) python = true;
++                switch (token) {
++                    case "MediaRecorder": case "AudioRecord": case "MediaStore":
++                    case "CameraManager": case "READ_MEDIA_IMAGES": case "READ_MEDIA_VIDEO":
++                    case "RECORD_AUDIO": case "DexClassLoader": case "InMemoryDexClassLoader":
++                        warning = true;
++                        break;
++                    default: break;
++                }
++                previous = token;
++                dot = false;
++            } else {
++                if (c == '.') {
++                    if (dot) previous = "";
++                    dot = true;
++                } else if (c != ' ' && c != '\t') {
++                    previous = "";
++                    dot = false;
++                }
++                i++;
++            }
++        }
++        if (warning) return SENSITIVE_REFERENCE;
++        return python ? PYTHON_UNSUPPORTED : UNRECOGNIZED;
++    }
++
++    private static int afterString(String text, int start, char quote) {
++        boolean triple = start + 2 < text.length()
++                && text.charAt(start + 1) == quote && text.charAt(start + 2) == quote;
++        for (int i = start + (triple ? 3 : 1); i < text.length(); i++) {
++            char c = text.charAt(i);
++            if (c == '\\') i++;
++            else if (c == quote) {
++                if (!triple) return i + 1;
++                if (i + 2 < text.length() && text.charAt(i + 1) == quote && text.charAt(i + 2) == quote)
++                    return i + 3;
++            } else if (!triple && c == '\n') return i + 1;
++        }
++        return text.length();
++    }
++
++    private static boolean magic(byte[] b, int a, int c, int d, int e) {
++        return b.length >= 4 && (b[0] & 255) == a && (b[1] & 255) == c
++                && (b[2] & 255) == d && (b[3] & 255) == e;
++    }
++}

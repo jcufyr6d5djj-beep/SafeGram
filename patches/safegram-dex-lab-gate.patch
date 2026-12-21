@@ -1,0 +1,88 @@
+--- a/TMessagesProj/src/safeFull/AndroidManifest.xml
++++ b/TMessagesProj/src/safeFull/AndroidManifest.xml
+@@ -4,8 +4,5 @@
+         <service android:name="io.safegram.plugins.SafeVisualPluginService"
+             android:exported="false" android:isolatedProcess="true"
+             android:process=":safegram_visual_parser" />
+-        <service android:name="io.safegram.plugins.SafeDexTrialService"
+-            android:enabled="${safegramDexTrialEnabled}" android:exported="false"
+-            android:isolatedProcess="true" android:process=":safegram_dex_trial" />
+     </application>
+ </manifest>
+--- a/TMessagesProj/config/debug/AndroidManifest.xml
++++ b/TMessagesProj/config/debug/AndroidManifest.xml
+@@ -33,6 +33,10 @@
+         android:requestLegacyExternalStorage="true"
+         tools:replace="android:supportsRtl">
+ 
++        <service android:name="io.safegram.plugins.SafeDexTrialService"
++            android:enabled="${safegramDexTrialEnabled}" android:exported="false"
++            android:isolatedProcess="true" android:process=":safegram_dex_trial" />
++
+         <service
+             android:name="org.telegram.messenger.GcmPushListenerService" android:exported="false">
+             <intent-filter>
+--- a/TMessagesProj/build.gradle
++++ b/TMessagesProj/build.gradle
+@@ -113,9 +113,7 @@
+ 
+     defaultConfig {
+         buildConfigField 'long', 'SAFEGRAM_PLUGIN_CHANNEL_ID', channelId + 'L'
+-        def dexTrial = providers.gradleProperty('safegramDexTrial').orElse('false').get() == 'true'
+-        manifestPlaceholders.safegramDexTrialEnabled = dexTrial ? 'true' : 'false'
+-        buildConfigField 'boolean', 'SAFEGRAM_DEX_TRIAL', dexTrial ? 'true' : 'false'
++        buildConfigField 'boolean', 'SAFEGRAM_DEX_TRIAL', 'false'
+         def safegramPreview = providers.gradleProperty('safegramPreview').orElse('false').get() == 'true'
+         applicationId = safegramPreview ? (APP_PACKAGE + '.preview') : APP_PACKAGE
+         manifestPlaceholders.safegramAppLabel = safegramPreview ? 'SafeGram Preview' : '@string/exteraAppName'
+@@ -207,6 +205,10 @@
+ 
+     buildTypes {
+         debug {
++            // The trial is never a production capability, even if the property is set.
++            def dexTrial = providers.gradleProperty('safegramDexTrial').orElse('false').get() == 'true'
++            manifestPlaceholders.safegramDexTrialEnabled = dexTrial ? 'true' : 'false'
++            buildConfigField 'boolean', 'SAFEGRAM_DEX_TRIAL', dexTrial ? 'true' : 'false'
+             debuggable false
+             jniDebuggable false
+             signingConfig signingConfigs.debug
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeDexTrialClient.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeDexTrialClient.java
+@@ -13,6 +13,7 @@
+ import android.os.Message;
+ import android.os.Messenger;
+ import android.os.Process;
++import org.telegram.messenger.BuildConfig;
+ import java.io.File;
+ import java.io.InputStream;
+ import java.nio.file.Files;
+@@ -30,7 +31,8 @@
+     private SafeDexTrialClient() {}
+ 
+     public static void run(Context context, File file, IntConsumer completion) {
+-        if (Build.VERSION.SDK_INT < 29 || !ACTIVE.compareAndSet(false, true)) {
++        if (!BuildConfig.SAFEGRAM_DEX_TRIAL || !"debug".equals(BuildConfig.BUILD_TYPE)
++                || Build.VERSION.SDK_INT < 29 || !ACTIVE.compareAndSet(false, true)) {
+             completion.accept(SafeVisualPolicy.INVALID);
+             return;
+         }
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeDexTrialService.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeDexTrialService.java
+@@ -15,6 +15,7 @@
+ import dalvik.system.InMemoryDexClassLoader;
+ import java.nio.ByteBuffer;
+ import java.util.concurrent.atomic.AtomicBoolean;
++import org.telegram.messenger.BuildConfig;
+ 
+ /** Disabled unless explicitly built for an isolation test; one plugin per isolated service instance. */
+ public final class SafeDexTrialService extends Service {
+@@ -24,7 +25,8 @@
+     private final AtomicBoolean started = new AtomicBoolean();
+ 
+     @Override public IBinder onBind(Intent binding) {
+-        if (Build.VERSION.SDK_INT < 29 || !Process.isIsolated()) return null;
++        if (!BuildConfig.SAFEGRAM_DEX_TRIAL || !"debug".equals(BuildConfig.BUILD_TYPE)
++                || Build.VERSION.SDK_INT < 29 || !Process.isIsolated()) return null;
+         return new Messenger(new Handler(Looper.getMainLooper(), message -> {
+             if (message.what != RUN || message.replyTo == null
+                     || message.sendingUid != getApplicationInfo().uid

@@ -1,0 +1,37 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+@@ -5080,8 +5080,13 @@
+         chatInputViewsContainer = new ChatInputViewsContainer(context);
+         chatInputViewsContainer.setClipChildren(false);
+         chatInputViewsContainer.setWindowInsetsProvider(windowInsetsStateHolder);
+-        chatInputViewsContainer.setInputIslandBubbleDrawable(
+-            glassBackgroundDrawableFactory.create(chatInputViewsContainer, blurredBackgroundColorProvider));
++        final BlurredBackgroundDrawable inputIsland =
++            glassBackgroundDrawableFactory.create(chatInputViewsContainer, blurredBackgroundColorProvider);
++        // Refine the existing composer glass without changing its bounds or enabling blur.
++        inputIsland.setStrokeWidth(AndroidUtilities.dpf2(1.25f), AndroidUtilities.dpf2(0.65f));
++        inputIsland.setThickness(dp(14));
++        inputIsland.setIntensity(0.65f);
++        chatInputViewsContainer.setInputIslandBubbleDrawable(inputIsland);
+         chatInputViewsContainer.setUnderKeyboardBackgroundDrawable(
+             glassBackgroundDrawableFactoryFrosted.create(chatInputViewsContainer, blurredBackgroundColorProvider));
+ 
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
+@@ -6456,12 +6456,12 @@
+ 
+         @Override
+         public int getStrokeColorTop() {
+-            return ColorUtils.blendARGB(0x20FFFFFF, headerMenuGlassColors.getStrokeColorTop(), getHeaderSimpleFactor());
++            return ColorUtils.blendARGB(0x36FFFFFF, headerMenuGlassColors.getStrokeColorTop(), getHeaderSimpleFactor());
+         }
+ 
+         @Override
+         public int getStrokeColorBottom() {
+-            return ColorUtils.blendARGB(0x14FFFFFF, headerMenuGlassColors.getStrokeColorBottom(), getHeaderSimpleFactor());
++            return ColorUtils.blendARGB(0x12FFFFFF, headerMenuGlassColors.getStrokeColorBottom(), getHeaderSimpleFactor());
+         }
+ 
+         @Override

@@ -1,0 +1,207 @@
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/MainPreferencesActivity.kt b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/MainPreferencesActivity.kt
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/MainPreferencesActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/MainPreferencesActivity.kt
+@@ -16,8 +16,18 @@
+ 
+ import io.safegram.SafeGramStrings.text as safeString
+ import android.content.Context
++import android.graphics.Color
++import android.graphics.PorterDuff
++import android.graphics.drawable.GradientDrawable
++import android.util.TypedValue
++import android.view.Gravity
+ import android.view.HapticFeedbackConstants
+ import android.view.View
++import android.widget.ImageView
++import android.widget.LinearLayout
++import androidx.core.graphics.ColorUtils
++import androidx.core.view.ViewCompat
++import com.exteragram.messenger.getSectionRadiusDp
+ import com.exteragram.messenger.plugins.ui.PluginsActivity
+ import com.exteragram.messenger.preferences.appearance.AppearancePreferencesActivity
+ import com.exteragram.messenger.preferences.chats.ChatsPreferencesActivity
+@@ -34,12 +44,18 @@
+ import org.telegram.messenger.browser.Browser
+ import org.telegram.tgnet.TLRPC
+ import org.telegram.ui.ActionBar.ActionBar
++import org.telegram.ui.ActionBar.Theme
++import org.telegram.ui.ActionBar.ThemeBind
++import org.telegram.ui.Cells.HeaderCell
++import org.telegram.ui.Cells.TextCell
+ import org.telegram.ui.Components.ItemOptions
++import org.telegram.ui.Components.LayoutHelper
+ import org.telegram.ui.Components.UItem
+ import org.telegram.ui.Components.UniversalAdapter
+ import org.telegram.ui.LaunchActivity
+ import org.telegram.ui.community.CommunitySheet
+ import java.util.ArrayList
++import java.util.Locale
+ 
+ class MainPreferencesActivity : BasePreferencesActivity(), NotificationCenter.NotificationCenterDelegate {
+ 
+@@ -77,27 +93,121 @@
+     }
+ 
+     override fun createView(context: Context): View {
+-        headerSettingsCell = HeaderSettingsCell(context)
++        headerSettingsCell = createBrandHeader(context)
+         fragmentView = super.createView(context)
++        listView.setSections(dp(16f), dp(getSectionRadiusDp().toFloat()).toFloat(), false)
+         if (parentLayout?.isRightLayout == true) actionBar.setBackButtonImage(R.drawable.ic_ab_close)
+         return fragmentView
+     }
+ 
++    private fun dp(value: Float): Int = AndroidUtilities.dp(value)
++
++    private fun createBrandHeader(context: Context): HeaderSettingsCell =
++        object : HeaderSettingsCell(context), Theme.Colorable {
++            override fun updateColors() {
++                val surface = ColorUtils.setAlphaComponent(getThemedColor(Theme.key_windowBackgroundGray), 255)
++                val accent = ColorUtils.setAlphaComponent(getThemedColor(Theme.key_windowBackgroundWhiteBlueText4), 255)
++                val primary = getThemedColor(Theme.key_windowBackgroundWhiteBlackText)
++                val gloss = ColorUtils.blendARGB(surface, accent, 0.15f)
++                val base = ColorUtils.blendARGB(surface, accent, 0.07f)
++                val textCandidates = intArrayOf(accent, primary, Color.BLACK, Color.WHITE)
++                val badgeInk = textCandidates.firstOrNull {
++                    ColorUtils.calculateContrast(it, gloss) >= 4.5 &&
++                        ColorUtils.calculateContrast(it, base) >= 4.5
++                } ?: primary
++                titleTextView.setTextColor(primary)
++                subtitleTextView.setTextColor(badgeInk)
++                subtitleTextView.background = GradientDrawable(
++                    GradientDrawable.Orientation.TL_BR, intArrayOf(gloss, base)
++                ).apply {
++                    cornerRadius = dp(15f).toFloat()
++                    setStroke(dp(1f), ColorUtils.blendARGB(surface, accent, 0.24f))
++                }
++            }
++        }.apply {
++            setPaddingRelative(dp(24f), dp(18f), dp(24f), dp(19f))
++            imageView.setImageResource(R.drawable.safegram_mark)
++            imageView.clearColorFilter()
++            imageView.setBackgroundColor(Color.TRANSPARENT)
++            imageView.scaleType = ImageView.ScaleType.FIT_CENTER
++            (imageView.layoutParams as LinearLayout.LayoutParams).topMargin = 0
++            imageView.contentDescription = safeString(R.string.SafeGramPluginProtection)
++            imageView.setOnClickListener { presentFragment(PluginsActivity()) }
++            imageView.setOnLongClickListener { view ->
++                useSystemIconShape = !useSystemIconShape
++                view.performHapticFeedback(VibratorUtils.getType(HapticFeedbackConstants.KEYBOARD_TAP), HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING)
++                headerSettingsCell.invalidate()
++                true
++            }
++            titleTextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f)
++            titleTextView.letterSpacing = -0.03f
++            titleTextView.includeFontPadding = false
++            titleTextView.layoutParams = centeredLayout(10f)
++            ViewCompat.setAccessibilityHeading(titleTextView, true)
++            subtitleTextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
++            subtitleTextView.typeface = AndroidUtilities.regular()
++            subtitleTextView.includeFontPadding = false
++            subtitleTextView.setPaddingRelative(dp(12f), dp(5f), dp(12f), dp(5f))
++            subtitleTextView.layoutParams = centeredLayout(7f)
++            updateColors()
++        }
++
++    private fun centeredLayout(top: Float): LinearLayout.LayoutParams =
++        LinearLayout.LayoutParams(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT).apply {
++            gravity = Gravity.CENTER_HORIZONTAL
++            topMargin = dp(top)
++        }
++
++    private fun sectionTitle(title: String): UItem =
++        UItem.asHeader(title.uppercase(Locale.getDefault())).onBind { view ->
++            (view as? HeaderCell)?.getTextView()?.let { label ->
++                label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
++                label.letterSpacing = 0.075f
++                ThemeBind.textColor(label, Theme.key_windowBackgroundWhiteGrayText)
++                ViewCompat.setAccessibilityHeading(label, true)
++            }
++        }
++
++    private fun navigationRow(
++        item: PreferenceItem, title: String, icon: Int, top: Int, bottom: Int, alias: String,
++        hasDivider: Boolean = true, supportingText: String? = null, value: String? = null,
++    ): UItem = uButton(item, title, icon, value = value, subtext = supportingText, showDivider = hasDivider, linkAlias = alias)
++        .apply { if (supportingText == null) intValue = 52 }
++        .onBind { view ->
++            (view as? TextCell)?.let { row ->
++                row.setColorfulIcon(top, bottom, icon, false)
++                row.getImageView().apply {
++                    setColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN)
++                    translationY = 0f
++                }
++            }
++        }
++
+     override fun fillItems(items: ArrayList<UItem>, adapter: UniversalAdapter) {
+-        items.add(UItem.asCustomShadow(headerSettingsCell, 198).setId(PreferenceItem.HEADER_CELL.id))
+-
+-        items.add(UItem.asHeader(getString(R.string.Categories)))
+-        items.add(uButton(PreferenceItem.GENERAL_CATEGORY, getString(R.string.General), R.drawable.msg_media, linkAlias = "general"))
+-        items.add(uButton(PreferenceItem.APPEARANCE_CATEGORY, getString(R.string.Appearance), R.drawable.msg_theme, linkAlias = "appearance"))
+-        items.add(uButton(PreferenceItem.CHATS_CATEGORY, getString(R.string.SearchAllChatsShort), R.drawable.msg_discussion, linkAlias = "chats"))
+-        items.add(uButton(PreferenceItem.PLUGINS_CATEGORY, safeString(R.string.SafeGramPluginProtection),
+-            R.drawable.outline_shield_check, safeString(R.string.SafeGramPresentationOnly), linkAlias = "plugins"))
+-        items.add(uButton(PreferenceItem.OTHER_CATEGORY, getString(R.string.LocalOther), R.drawable.msg_fave, linkAlias = "other"))
++        items.add(UItem.asCustomShadow(headerSettingsCell, LayoutHelper.WRAP_CONTENT).setId(PreferenceItem.HEADER_CELL.id))
++
++        items.add(sectionTitle(getString(R.string.Categories)))
++        items.add(navigationRow(PreferenceItem.GENERAL_CATEGORY, getString(R.string.General),
++            R.drawable.msg_media, 0xFF526378.toInt(), 0xFF36485D.toInt(), "general"))
++        items.add(navigationRow(PreferenceItem.APPEARANCE_CATEGORY, getString(R.string.Appearance),
++            R.drawable.msg_theme, 0xFF425FB8.toInt(), 0xFF2F479B.toInt(), "appearance"))
++        items.add(navigationRow(PreferenceItem.CHATS_CATEGORY, getString(R.string.SearchAllChatsShort),
++            R.drawable.msg_discussion, 0xFF146B88.toInt(), 0xFF105172.toInt(), "chats"))
++        items.add(navigationRow(PreferenceItem.OTHER_CATEGORY, getString(R.string.LocalOther),
++            R.drawable.msg_fave, 0xFF645197.toInt(), 0xFF4D397B.toInt(), "other", hasDivider = false))
+         items.add(UItem.asShadow())
+ 
+-        items.add(UItem.asHeader(getString(R.string.Links)))
+-        items.add(uButton(PreferenceItem.SAFEGRAM_SOURCE, getString(R.string.SourceCode), R.drawable.msg_link, "SafeGram", linkAlias = "safegramSource"))
+-        items.add(uButton(PreferenceItem.SOURCE_CODE, safeString(R.string.SafeGramBasedOn), R.drawable.msg_link, "GitHub", showDivider = false, linkAlias = "sourceCode"))
++        items.add(sectionTitle(safeString(R.string.safegram_ios_protection_heading)))
++        items.add(navigationRow(PreferenceItem.PLUGINS_CATEGORY, safeString(R.string.SafeGramPluginProtection),
++            R.drawable.outline_shield_check, 0xFF1E6D61.toInt(), 0xFF185449.toInt(), "plugins",
++            hasDivider = false, supportingText = safeString(R.string.SafeGramPresentationOnly)))
++        items.add(UItem.asShadow())
++
++        items.add(sectionTitle(safeString(R.string.safegram_ios_about_heading)))
++        items.add(navigationRow(PreferenceItem.SAFEGRAM_SOURCE, getString(R.string.SourceCode),
++            R.drawable.msg_link, 0xFF526378.toInt(), 0xFF36485D.toInt(), "safegramSource", value = "SafeGram"))
++        items.add(navigationRow(PreferenceItem.SOURCE_CODE, safeString(R.string.SafeGramBasedOn),
++            R.drawable.msg_link, 0xFF526378.toInt(), 0xFF36485D.toInt(), "sourceCode", hasDivider = false, value = "GitHub"))
+         items.add(UItem.asShadow())
+     }
+ 
+diff --git a/TMessagesProj/src/main/res/values/safegram_ios_settings.xml b/TMessagesProj/src/main/res/values/safegram_ios_settings.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_ios_settings.xml
+@@ -0,0 +1,4 @@
++<resources>
++    <string name="safegram_ios_protection_heading">Protection</string>
++    <string name="safegram_ios_about_heading">About</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_ios_settings.xml b/TMessagesProj/src/main/res/values-ru/safegram_ios_settings.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_ios_settings.xml
+@@ -0,0 +1,4 @@
++<resources>
++    <string name="safegram_ios_protection_heading">Защита</string>
++    <string name="safegram_ios_about_heading">О приложении</string>
++</resources>
+--- a/gradle.properties
++++ b/gradle.properties
+@@ -11,8 +11,8 @@
+ # When configured, Gradle will run in incubating parallel mode.
+ # This option should only be used with decoupled projects. More details, visit
+ # http://www.gradle.org/docs/current/userguide/multi_project_builds.html#sec:decoupled_projects
+-APP_VERSION_CODE=7303
+-APP_VERSION_NAME=0.1.0-safegram
++APP_VERSION_CODE=7304
++APP_VERSION_NAME=0.1.1-safegram
+ APP_PACKAGE=io.github.safegram.messenger
+ 
+ org.gradle.jvmargs=-Xmx8192M -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8 -XX:+UseParallelGC
