@@ -1,0 +1,124 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+@@ -32710,6 +32710,7 @@
+     @Override
+     public void onPause() {
+         safeGramDraftRevision++;
++        safeGramMediaSendGeneration++;
+         if (quickTilesMenu != null) quickTilesMenu.dismiss(false);
+         super.onPause();
+         ChatScreenshotExportBridge.onChatPaused(this);
+@@ -39327,8 +39328,39 @@
+         }
+     }
+ 
++    private long safeGramMediaSendGeneration;
++
++    private static String safeGramMediaSendPath(MediaController.PhotoEntry entry) {
++        if (entry == null) return null;
++        return entry.isVideo || entry.imagePath == null ? entry.path : entry.imagePath;
++    }
++
++    private static boolean safeGramMediaSendSourceReady(String path) {
++        if (TextUtils.isEmpty(path)) return false;
++        try {
++            return new File(path).isFile();
++        } catch (SecurityException unavailable) {
++            return false;
++        }
++    }
++
++    private boolean safeGramMediaSendVisible(Activity activity, View owner) {
++        return activity != null && !activity.isFinishing() && !activity.isDestroyed() && getParentActivity() == activity
++                && !isPaused() && !isFinished && owner != null && owner == fragmentView && owner.isAttachedToWindow()
++                && owner.isShown() && (isInsideContainer || isLastFragment());
++    }
++
++    private void safeGramMediaSendNotice(int text) {
++        if (safeGramMediaSendVisible(getParentActivity(), fragmentView) && BulletinFactory.canShowBulletin(this)) {
++            BulletinFactory.of(this).createSimpleBulletin(R.raw.info, io.safegram.SafeGramStrings.text(text), 3).show();
++        }
++    }
++
+     public void sendMedia(MediaController.PhotoEntry photoEntry, VideoEditedInfo videoEditedInfo, boolean notify, int scheduleDate, int scheduleRepeatPeriod, boolean forceDocument, long stars) {
+-        if (photoEntry == null) {
++        final long generation = ++safeGramMediaSendGeneration;
++        final String sourcePath = safeGramMediaSendPath(photoEntry);
++        if (!safeGramMediaSendSourceReady(sourcePath)) {
++            safeGramMediaSendNotice(R.string.SafeGramMediaSourceMissing);
+             return;
+         }
+ 
+@@ -39350,8 +39382,41 @@
+                 runCloseInstantCameraAnimation();
+             }, 3000);
+         }
+-        fillEditingMediaWithCaption(photoEntry.caption, photoEntry.entities);
+-        AlertsCreator.ensurePaidMessageConfirmation(currentAccount, getDialogId(), 1, payStars -> {
++        final Activity activity = getParentActivity();
++        final View owner = fragmentView;
++        final int account = currentAccount;
++        final long chat = getDialogId();
++        final long thread = threadMessageId;
++        final int mode = chatMode;
++        final long monoPeer = getSendMonoForumPeerId();
++        final var edit = editingMessageObject;
++        final var reply = replyingMessageObject;
++        final var quote = replyingQuote;
++        final var suggestion = messageSuggestionParams;
++        final boolean video = photoEntry.isVideo;
++        final String thumbnail = photoEntry.thumbPath;
++        final String cover = photoEntry.coverPath;
++        final var coverPhoto = photoEntry.coverPhoto;
++        final String caption = photoEntry.caption == null ? null : photoEntry.caption.toString();
++        final AtomicBoolean confirmed = new AtomicBoolean();
++        // The helper can call back inline; the paid path instead returns to the UI thread later.
++        final boolean[] pending = {false};
++        AlertsCreator.ensurePaidMessageConfirmation(account, chat, 1, payStars -> {
++            if (!confirmed.compareAndSet(false, true) || generation != safeGramMediaSendGeneration) return;
++            if (pending[0] && (!safeGramMediaSendVisible(activity, owner) || UserConfig.selectedAccount != account)) return;
++            if (currentAccount != account || getDialogId() != chat || threadMessageId != thread || chatMode != mode
++                    || getSendMonoForumPeerId() != monoPeer || editingMessageObject != edit || replyingMessageObject != reply
++                    || replyingQuote != quote || messageSuggestionParams != suggestion || !TextUtils.equals(caption, photoEntry.caption)) {
++                safeGramMediaSendNotice(R.string.SafeGramMediaContextChanged);
++                return;
++            }
++            if (photoEntry.isVideo != video || !sourcePath.equals(safeGramMediaSendPath(photoEntry))
++                    || !TextUtils.equals(thumbnail, photoEntry.thumbPath) || !TextUtils.equals(cover, photoEntry.coverPath)
++                    || coverPhoto != photoEntry.coverPhoto || !safeGramMediaSendSourceReady(sourcePath)) {
++                safeGramMediaSendNotice(R.string.SafeGramMediaSourceMissing);
++                return;
++            }
++            fillEditingMediaWithCaption(photoEntry.caption, photoEntry.entities);
+             if (editingMessageObject != null && editingMessageObject.needResendWhenEdit()) {
+                 MessageSuggestionParams params = messageSuggestionParams != null ?
+                     messageSuggestionParams : MessageSuggestionParams.of(editingMessageObject.messageOwner.suggested_post);
+@@ -39377,6 +39442,7 @@
+             }
+             afterMessageSend();
+         }, stars);
++        pending[0] = true;
+     }
+ 
+     private void runCloseInstantCameraAnimation() {
+diff --git a/TMessagesProj/src/main/res/values/safegram_media_send.xml b/TMessagesProj/src/main/res/values/safegram_media_send.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_media_send.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramMediaSourceMissing">The selected file is no longer available. Choose it again before sending.</string>
++    <string name="SafeGramMediaContextChanged">The chat or message changed before confirmation. Review it and send again.</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_media_send.xml b/TMessagesProj/src/main/res/values-ru/safegram_media_send.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_media_send.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramMediaSourceMissing">Выбранный файл недоступен. Выбери его заново перед отправкой.</string>
++    <string name="SafeGramMediaContextChanged">Чат или сообщение изменились до подтверждения. Проверь их и повтори отправку.</string>
++</resources>

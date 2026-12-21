@@ -1,0 +1,82 @@
+diff --git a/Tools/safegram/grant-test/RuntimeGrantUpgradeTest.java b/Tools/safegram/grant-test/RuntimeGrantUpgradeTest.java
+new file mode 100644
+index 0000000..5cdbae3
+--- /dev/null
++++ b/Tools/safegram/grant-test/RuntimeGrantUpgradeTest.java
+@@ -0,0 +1,63 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import android.content.Context;
++import io.safegram.plugins.SafeAbilityPolicy.Consent;
++import io.safegram.plugins.SafeAbilityPolicy.Group;
++import io.safegram.plugins.SafeAbilityPolicy.Mode;
++import io.safegram.plugins.SafeAbilityPolicy.Option;
++import java.nio.charset.StandardCharsets;
++import java.util.Set;
++
++/** Fake app preferences and invented account IDs only; no user files or actual login. */
++public final class RuntimeGrantUpgradeTest {
++    private static int checks;
++
++    private static void check(boolean condition, String description) {
++        checks++;
++        if (!condition) throw new AssertionError(description);
++    }
++
++    public static void main(String[] args) {
++        Context app = new Context();
++        long fields = Option.SESSION.bit | Option.PYTHON.bit;
++        Set<String> keys = Set.of(Group.RUNTIME.key(Option.SESSION.ordinal()),
++                Group.RUNTIME.key(Option.PYTHON.ordinal()));
++        app.getSharedPreferences("safegram_runtime_v1", Context.MODE_PRIVATE).edit()
++                .putStringSet("configured", keys).putStringSet("enabled", keys)
++                .putBoolean("client_plugin_access_v1", true).apply();
++        check(SafeAbilityGrants.configured(app, Group.RUNTIME) == fields, "prior local requests are recognized");
++        check(SafeAbilityGrants.enabled(app, Group.RUNTIME) == 0, "prior runtime grants are ignored");
++        check(!SafeAbilityGrants.granted(app, Group.RUNTIME, Option.SESSION.ordinal()),
++                "a stored label never approves the current account's sign-in status");
++        check(!SafeAbilityGrants.granted(app, Group.RUNTIME, Option.PYTHON.ordinal()),
++                "a stale runtime checkbox cannot authorize execution");
++        check(!SafeAbilityGrants.developerMode(app), "prior client-UID marker has no effect");
++
++        int slot = 0;
++        long oldAccount = 1, newAccount = 2;
++        Object generation = SafeAbilityGrants.runtimeInstallation();
++        Consent pending = new Consent(Mode.PYTHON, fields, slot, oldAccount, generation);
++        check(!pending.matches(fields, slot, 0, generation), "logout mismatches the in-flight review");
++        check(!pending.take(fields, fields, slot, newAccount, generation),
++                "a new account in the same slot cannot accept the previous review");
++        check(!pending.take(fields, fields, slot, oldAccount, generation),
++                "a rejected stale button cannot be replayed after switching back");
++
++        Consent fresh = new Consent(Mode.PYTHON, fields, slot, newAccount, generation);
++        check(fresh.take(fields, fields, slot, newAccount, generation), "only a fresh explicit choice accepts the requested status");
++        check(!fresh.take(fields, fields, slot, newAccount, generation), "fresh consent is also one-use");
++        check(SafeAbilityGrants.enabled(app, Group.RUNTIME) == 0, "a one-time review never persists a grant");
++
++        Consent beforeReplacement = new Consent(Mode.PYTHON, fields, slot, newAccount, generation);
++        long sameRequest = SafeAbilityPolicy.review((Group.RUNTIME.header + "\nsession_status=request\npython=request\n")
++                .getBytes(StandardCharsets.US_ASCII));
++        SafeAbilityGrants.install(app, sameRequest);
++        check(SafeAbilityGrants.configured(app, Group.RUNTIME) == fields, "identical replacement returns the same field list");
++        Object replacement = SafeAbilityGrants.runtimeInstallation();
++        check(replacement != generation && !beforeReplacement.take(fields, fields, slot, newAccount, replacement),
++                "same requests in a replacement pack invalidate a previous prompt");
++        check(SafeAbilityGrants.enabled(app, Group.RUNTIME) == 0, "replaced pack has no activation");
++        System.out.println("Runtime grant upgrade/separation: " + checks + " checks passed");
++    }
++}
+diff --git a/Tools/safegram/grant-test/check.sh b/Tools/safegram/grant-test/check.sh
+index aee4664..be95108 100644
+--- a/Tools/safegram/grant-test/check.sh
++++ b/Tools/safegram/grant-test/check.sh
+@@ -11,6 +11,7 @@ if command -v javac >/dev/null; then compiler=(javac); else compiler=(java -m jd
+     "$here/android/content/Context.java" "$here/android/content/SharedPreferences.java" \
+     "$src/SafeAbilityPolicy.java" "$src/SafeDraftTools.java" "$src/SafeVisualCapabilities.java" \
+     "$here/android/os/SystemClock.java" "$src/PermissionLedger.java" "$src/SafePermissionHistory.java" \
+-    "$src/SafeGrantStorageReport.java" "$src/SafeHookPolicy.java" "$src/SafeAbilityGrants.java" "$here/PackSnapshotTest.java" "$here/PermissionHistoryIntegrationTest.java"
++    "$src/SafeGrantStorageReport.java" "$src/SafeHookPolicy.java" "$src/SafeAbilityGrants.java" "$here/PackSnapshotTest.java" "$here/PermissionHistoryIntegrationTest.java" "$here/RuntimeGrantUpgradeTest.java"
+ java -cp "$out" io.safegram.plugins.PackSnapshotTest
+ java -cp "$out" io.safegram.plugins.PermissionHistoryIntegrationTest
++java -cp "$out" io.safegram.plugins.RuntimeGrantUpgradeTest

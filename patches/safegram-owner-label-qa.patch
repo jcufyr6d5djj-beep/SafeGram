@@ -1,0 +1,222 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAvatarContainer.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAvatarContainer.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAvatarContainer.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAvatarContainer.java
+@@ -980,6 +980,8 @@
+     private boolean rightDrawableIsScamOrVerified = false;
+     private boolean rightDrawableIsScam = false;
+     private String rightDrawableContentDescription = null;
++    // This label is independent of the two Telegram status slots.
++    private String safeGramOwnerDescription;
+     private String rightDrawable2ContentDescription = null;
+     private Drawable mutedIcon;
+ 
+@@ -1040,6 +1042,7 @@
+ 
+         rightDrawableContentDescription = null;
+         rightDrawable2ContentDescription = null;
++        safeGramOwnerDescription = null;
+         rightDrawableIsScamOrVerified = false;
+         rightDrawableIsScam = scam || fake;
+         titleTextView.setRightDrawableTopPadding(0);
+@@ -1130,14 +1133,15 @@
+                         .setMessage(io.safegram.SafeGramStrings.text(R.string.SafeGramOwnerInfo))
+                         .setPositiveButton(LocaleController.getString(R.string.OK), null).create());
+             };
+-            if (drawable1 == null) {
+-                drawable1 = mark;
+-                rightDrawableContentDescription = ownerLabel;
+-                titleTextView.setRightDrawableOnClick(showOwner);
+-            } else {
+-                drawable2 = mark;
+-                rightDrawable2ContentDescription = ownerLabel;
+-                titleTextView.setRightDrawable2OnClick(showOwner);
++            if (mark != null) {
++                safeGramOwnerDescription = ownerLabel;
++                if (drawable1 == null) {
++                    drawable1 = mark;
++                    titleTextView.setRightDrawableOnClick(showOwner);
++                } else {
++                    drawable2 = mark;
++                    titleTextView.setRightDrawable2OnClick(showOwner);
++                }
+             }
+         }
+         titleTextView.setRightDrawable(drawable1);
+@@ -1829,6 +1833,10 @@
+             sb.append(", ");
+             sb.append(rightDrawable2ContentDescription);
+         }
++        if (safeGramOwnerDescription != null) {
++            if (sb.length() > 0) sb.append(", ");
++            sb.append(safeGramOwnerDescription);
++        }
+         sb.append("\n");
+         if (subtitleTextView != null) {
+             sb.append(subtitleTextView.getText());
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
+@@ -423,6 +423,7 @@
+     private SimpleTextView nameTextView;
+     private String nameTextViewRightDrawableContentDescription = null;
+     private String nameTextViewRightDrawable2ContentDescription = null;
++    private String nameTextViewSafeGramOwnerDescription;
+     /** The status under the name, or the description of the photo while the avatar is expanded. */
+     private AnimatedClickableSmallTextView onlineTextView;
+     private RLottieImageView writeButton;
+@@ -5833,7 +5834,8 @@
+             @Override
+             public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
+                 super.onInitializeAccessibilityNodeInfo(info);
+-                if (isFocusable() && (nameTextViewRightDrawableContentDescription != null || nameTextViewRightDrawable2ContentDescription != null)) {
++                if (isFocusable() && (nameTextViewRightDrawableContentDescription != null
++                        || nameTextViewRightDrawable2ContentDescription != null || nameTextViewSafeGramOwnerDescription != null)) {
+                     StringBuilder s = new StringBuilder(getText());
+                     if (nameTextViewRightDrawable2ContentDescription != null) {
+                         if (s.length() > 0) s.append(", ");
+@@ -5842,6 +5844,10 @@
+                     if (nameTextViewRightDrawableContentDescription != null) {
+                         if (s.length() > 0) s.append(", ");
+                         s.append(nameTextViewRightDrawableContentDescription);
++                    }
++                    if (nameTextViewSafeGramOwnerDescription != null) {
++                        if (s.length() > 0) s.append(", ");
++                        s.append(nameTextViewSafeGramOwnerDescription);
+                     }
+                     info.setText(s);
+                 }
+@@ -12375,6 +12381,7 @@
+                 nameTextView.setRightDrawableOutside(false);
+                 nameTextViewRightDrawableContentDescription = null;
+                 nameTextViewRightDrawable2ContentDescription = null;
++                nameTextViewSafeGramOwnerDescription = null;
+ 
+                 Drawable rightDrawable1 = null;
+                 Drawable rightDrawable2 = null;
+@@ -12537,18 +12544,20 @@
+                                 .setMessage(io.safegram.SafeGramStrings.text(R.string.SafeGramOwnerInfo))
+                                 .setPositiveButton(LocaleController.getString(R.string.OK), null).create());
+                     };
+-                    if (rightDrawable1 == null) {
+-                        nameTextView.setRightDrawable(mark);
+-                        nameTextViewRightDrawableContentDescription = ownerLabel;
+-                        nameTextView.setRightDrawableOnClick(showOwner);
+-                    } else if (rightDrawable2 == null) {
+-                        nameTextView.setRightDrawable2(mark);
+-                        nameTextViewRightDrawable2ContentDescription = ownerLabel;
+-                        nameTextView.setRightDrawable2OnClick(showOwner);
+-                    } else if (!hiddenStatusButton) {
+-                        onlineTextView.setRightDrawable(mark);
+-                        onlineTextView.setRightDrawableOnClick(showOwner);
+-                        onlineTextView.setContentDescription(newString2 + ", " + ownerLabel);
++                    if (mark != null) {
++                        if (rightDrawable1 == null) {
++                            nameTextView.setRightDrawable(mark);
++                            nameTextViewSafeGramOwnerDescription = ownerLabel;
++                            nameTextView.setRightDrawableOnClick(showOwner);
++                        } else if (rightDrawable2 == null) {
++                            nameTextView.setRightDrawable2(mark);
++                            nameTextViewSafeGramOwnerDescription = ownerLabel;
++                            nameTextView.setRightDrawable2OnClick(showOwner);
++                        } else if (!hiddenStatusButton) {
++                            onlineTextView.setRightDrawable(mark);
++                            onlineTextView.setRightDrawableOnClick(showOwner);
++                            onlineTextView.setContentDescription(TextUtils.isEmpty(newString2) ? ownerLabel : newString2 + ", " + ownerLabel);
++                        }
+                     }
+                 }
+             }
+@@ -12726,6 +12735,7 @@
+                 nameTextView.setRightDrawable2(null);
+                 nameTextViewRightDrawableContentDescription = null;
+                 nameTextViewRightDrawable2ContentDescription = null;
++                nameTextViewSafeGramOwnerDescription = null;
+ 
+                 Drawable rightDrawable1 = null;
+                 Drawable rightDrawable2 = null;
+diff --git a/TMessagesProj/src/main/java/io/safegram/SafeGramBadgeView.java b/TMessagesProj/src/main/java/io/safegram/SafeGramBadgeView.java
+--- a/TMessagesProj/src/main/java/io/safegram/SafeGramBadgeView.java
++++ b/TMessagesProj/src/main/java/io/safegram/SafeGramBadgeView.java
+@@ -1,13 +1,12 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ package io.safegram;
+ 
+-import android.animation.ValueAnimator;
+ import android.content.Context;
+-import android.os.Build;
+ import android.view.Gravity;
+ import android.view.View;
+ import android.widget.FrameLayout;
+ import android.widget.ImageView;
++import com.exteragram.messenger.preferences.appearance.components.AppearanceMotion;
+ import org.telegram.messenger.AndroidUtilities;
+ import org.telegram.messenger.R;
+ 
+@@ -24,18 +23,25 @@
+         lp.topMargin = lp.bottomMargin = AndroidUtilities.dp(8);
+         holder.addView(mark, lp);
+         mark.setContentDescription(label);
++        // The dialog's heading and explanation already announce the label. The image is decorative.
++        mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+         mark.setOnClickListener(v -> pulse(mark));
+         mark.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+             @Override public void onViewAttachedToWindow(View view) { view.post(() -> pulse(mark)); }
+-            @Override public void onViewDetachedFromWindow(View view) { view.animate().cancel(); }
++            @Override public void onViewDetachedFromWindow(View view) { reset(mark); }
+         });
+         return holder;
+     }
+ 
++    private static void reset(ImageView mark) {
++        mark.animate().cancel();
++        mark.setScaleX(1f);
++        mark.setScaleY(1f);
++    }
++
+     private static void pulse(ImageView mark) {
+-        if (!mark.isAttachedToWindow()
+-                || (Build.VERSION.SDK_INT >= 26 && !ValueAnimator.areAnimatorsEnabled())) return;
+-        mark.animate().cancel();
++        reset(mark);
++        if (!mark.isAttachedToWindow() || !AppearanceMotion.allowsPreviewMotion(mark.getContext())) return;
+         mark.setScaleX(0.86f);
+         mark.setScaleY(0.86f);
+         mark.animate().scaleX(1f).scaleY(1f).setDuration(175).start();
+diff --git a/Tools/safegram-tests/check-safegram-owner-label.py b/Tools/safegram-tests/check-safegram-owner-label.py
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram-tests/check-safegram-owner-label.py
+@@ -0,0 +1,33 @@
++"""The project designation must not overwrite Telegram status announcements."""
++from pathlib import Path
++import sys
++
++repo = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[2]
++root = repo / "TMessagesProj/src/main/java"
++chat = (root / "org/telegram/ui/Components/ChatAvatarContainer.java").read_text()
++profile = (root / "org/telegram/ui/ProfileActivity.java").read_text()
++badge = (root / "io/safegram/SafeGramBadgeView.java").read_text()
++chat_title = chat.split("public void setTitle(CharSequence value, boolean scam,", 1)[1].split("private Drawable emojiStatusDefaultDrawable;", 1)[0]
++assert "rightDrawable2ContentDescription = LocaleController.getString(R.string.AccDescrVerified);" in chat_title
++assert "rightDrawable2ContentDescription = getString(R.string.ScamMessage);" in chat_title
++assert "safeGramOwnerDescription = null;" in chat_title
++assert "parentFragment.getChatMode() == 0 && parentFragment.getDialogId() == owner.id" in chat_title
++assert "SafeGramOwnerIdentity.matches(owner.id, owner.scam, owner.fake)" in chat_title
++assert "!scam && !fake && (drawable1 == null || drawable2 == null)" in chat_title
++assert "safeGramOwnerDescription = ownerLabel;" in chat_title
++assert "rightDrawableContentDescription = ownerLabel;" not in chat_title
++assert "rightDrawable2ContentDescription = ownerLabel;" not in chat_title
++assert "sb.append(safeGramOwnerDescription)" in chat
++assert "setCanHideRightDrawable(false)" in chat and "setRightDrawableOutside(true)" in chat
++
++owner_profile = profile.split("// Separate SafeGram project label", 1)[1].split("photoDescriptionText", 1)[0]
++assert "SafeGramOwnerIdentity.matches(user.id, user.scam, user.fake)" in owner_profile
++assert "if (rightDrawable1 == null)" in owner_profile and "else if (rightDrawable2 == null)" in owner_profile
++assert "nameTextViewSafeGramOwnerDescription = ownerLabel;" in owner_profile
++assert "nameTextViewRightDrawableContentDescription = ownerLabel;" not in owner_profile
++assert "nameTextViewRightDrawable2ContentDescription = ownerLabel;" not in owner_profile
++assert "s.append(nameTextViewSafeGramOwnerDescription)" in profile
++assert profile.count("nameTextViewSafeGramOwnerDescription = null;") == 2
++assert "AppearanceMotion.allowsPreviewMotion(mark.getContext())" in badge
++assert "reset(mark);" in badge and "mark.setScaleX(1f);" in badge and "mark.setScaleY(1f);" in badge
++print("Owner labels are additive to Telegram status in chat/profile; owner predicate, icon slots and reduced-motion gate checked")
