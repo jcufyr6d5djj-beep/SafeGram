@@ -1,0 +1,264 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAvatarContainer.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAvatarContainer.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAvatarContainer.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAvatarContainer.java
+@@ -17,12 +17,14 @@
+ import android.animation.AnimatorListenerAdapter;
+ import android.animation.AnimatorSet;
+ import android.animation.ObjectAnimator;
++import android.animation.ValueAnimator;
+ import android.content.Context;
+ import android.graphics.Canvas;
+ import android.graphics.PorterDuff;
+ import android.graphics.PorterDuffColorFilter;
+ import android.graphics.drawable.BitmapDrawable;
+ import android.graphics.drawable.Drawable;
++import android.os.Build;
+ import android.os.Bundle;
+ import android.text.TextPaint;
+ import android.text.TextUtils;
+@@ -107,6 +109,7 @@
+ 
+     private int lastWidth = -1;
+     private int largerWidth = -1;
++    private Boolean clipChildrenBeforeWidthFade;
+ 
+ 
+     private AnimatorSet titleAnimation;
+@@ -696,10 +699,14 @@
+         subtitleTextView.setTag(subtitle);
+     }
+ 
++    private int textWidthForHeader(int headerWidth) {
++        return Math.max(0, headerWidth - dp((avatarImageView.getVisibility() == VISIBLE ? avatarSizeInDp + 12 : 0) + 16));
++    }
++
+     @Override
+     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+         final int width = MeasureSpec.getSize(widthMeasureSpec);
+-        final int availableWidth = width - dp((avatarImageView.getVisibility() == VISIBLE ? avatarSizeInDp + 12 : 0) + 16);
++        final int availableWidth = textWidthForHeader(width);
+         final int avatarSize = ChatHeaderUiHelper.getAvatarSizePx(avatarSizeInDp);
+         avatarImageView.measure(MeasureSpec.makeMeasureSpec(avatarSize, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(avatarSize, MeasureSpec.EXACTLY));
+         titleTextView.measure(MeasureSpec.makeMeasureSpec(availableWidth, MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec(dp(24 + 8), MeasureSpec.AT_MOST));
+@@ -721,72 +728,95 @@
+             starFgItem.measure(MeasureSpec.makeMeasureSpec(dp(20), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(20), MeasureSpec.EXACTLY));
+         }
+         setMeasuredDimension(width, MeasureSpec.getSize(heightMeasureSpec));
+-        if (lastWidth != -1 && lastWidth != width && lastWidth > width) {
+-            fadeOutToLessWidth(lastWidth);
+-        }
+-        SimpleTextView titleTextLargerCopyView = this.titleTextLargerCopyView.get();
+-        if (titleTextLargerCopyView != null) {
+-            int largerAvailableWidth = largerWidth - dp((avatarImageView.getVisibility() == VISIBLE ? avatarSizeInDp + 12 : 0) + 16);
+-            titleTextLargerCopyView.measure(MeasureSpec.makeMeasureSpec(largerAvailableWidth, MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec(dp(24), MeasureSpec.AT_MOST));
++        if (lastWidth != width) {
++            clearWidthFadeCopies();
++            if (lastWidth > width && availableWidth > 0 && isAttachedToWindow() && (Build.VERSION.SDK_INT >= 26
++                    ? ValueAnimator.areAnimatorsEnabled() : AndroidUtilities.getAnimatorDurationScale() > 0f)) {
++                fadeOutToLessWidth(lastWidth);
++            }
++        }
++        final int largerAvailableWidth = textWidthForHeader(largerWidth);
++        SimpleTextView titleCopy = titleTextLargerCopyView.get();
++        if (titleCopy != null) {
++            titleCopy.measure(MeasureSpec.makeMeasureSpec(largerAvailableWidth, MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec(dp(24), MeasureSpec.AT_MOST));
++        }
++        SimpleTextView subtitleCopy = subtitleTextLargerCopyView.get();
++        if (subtitleCopy != null && TextUtils.isEmpty(visibleSubtitleText())) {
++            clearWidthFadeCopy(subtitleTextLargerCopyView);
++        } else if (subtitleCopy != null) {
++            subtitleCopy.measure(MeasureSpec.makeMeasureSpec(largerAvailableWidth, MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec(dp(20), MeasureSpec.AT_MOST));
+         }
+         lastWidth = width;
+     }
+ 
+     private void fadeOutToLessWidth(int largerWidth) {
+         this.largerWidth = largerWidth;
+-        SimpleTextView titleTextLargerCopyView = this.titleTextLargerCopyView.get();
+-        if (titleTextLargerCopyView != null) {
+-            removeView(titleTextLargerCopyView);
+-        }
+-        titleTextLargerCopyView = new SimpleTextView(getContext());
+-        this.titleTextLargerCopyView.set(titleTextLargerCopyView);
+-        ThemeBind.textColor(titleTextLargerCopyView, Theme.key_actionBarDefaultTitle, resourcesProvider);
+-        titleTextLargerCopyView.setTextSizePx(dp(glassMode ? 17.5f : 18));
+-        titleTextLargerCopyView.setGravity(Gravity.LEFT);
+-        titleTextLargerCopyView.setTypeface(AndroidUtilities.bold());
+-        titleTextLargerCopyView.setLeftDrawableTopPadding(-dp(1.3f));
+-        titleTextLargerCopyView.setRightDrawable(titleTextView.getRightDrawable());
+-        titleTextLargerCopyView.setRightDrawable2(titleTextView.getRightDrawable2());
+-        titleTextLargerCopyView.setRightDrawableOutside(titleTextView.getRightDrawableOutside());
+-        titleTextLargerCopyView.setLeftDrawable(titleTextView.getLeftDrawable());
+-        titleTextLargerCopyView.setText(titleTextView.getText());
+-        titleTextLargerCopyView.animate().alpha(0).setDuration(350).setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT).withEndAction(() -> {
+-            SimpleTextView titleTextLargerCopyView2 = this.titleTextLargerCopyView.get();
+-            if (titleTextLargerCopyView2 != null) {
+-                removeView(titleTextLargerCopyView2);
+-                this.titleTextLargerCopyView.set(null);
+-            }
+-        }).start();
+-        addView(titleTextLargerCopyView);
+-
+-        SimpleTextView subtitleTextLargerCopyView = this.subtitleTextLargerCopyView.get();
+-        if (subtitleTextLargerCopyView != null) {
+-            removeView(subtitleTextLargerCopyView);
+-        }
+-        subtitleTextLargerCopyView = new SimpleTextView(getContext());
+-        this.subtitleTextLargerCopyView.set(subtitleTextLargerCopyView);
+-        ThemeBind.textColor(subtitleTextLargerCopyView, Theme.key_actionBarDefaultSubtitle, resourcesProvider);
+-        subtitleTextLargerCopyView.setTag(Theme.key_actionBarDefaultSubtitle);
+-        subtitleTextLargerCopyView.setTextSizePx(dp(glassMode ? 13.5f : 14));
+-        subtitleTextLargerCopyView.setGravity(Gravity.LEFT);
+-        if (subtitleTextView != null) {
+-            subtitleTextLargerCopyView.setText(subtitleTextView.getText());
+-        } else if (animatedSubtitleTextView != null) {
+-            subtitleTextLargerCopyView.setText(animatedSubtitleTextView.getText());
+-        }
+-        subtitleTextLargerCopyView.animate().alpha(0).setDuration(350).setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT).withEndAction(() -> {
+-            SimpleTextView subtitleTextLargerCopyView2 = this.subtitleTextLargerCopyView.get();
+-            if (subtitleTextLargerCopyView2 != null) {
+-                removeView(subtitleTextLargerCopyView2);
+-                this.subtitleTextLargerCopyView.set(null);
+-                if (!allowDrawStories) {
+-                    setClipChildren(true);
+-                }
+-            }
+-        }).start();
+-        addView(subtitleTextLargerCopyView);
+-
++        clipChildrenBeforeWidthFade = getClipChildren();
+         setClipChildren(false);
++
++        SimpleTextView titleCopy = new SimpleTextView(getContext());
++        ThemeBind.textColor(titleCopy, Theme.key_actionBarDefaultTitle, resourcesProvider);
++        titleCopy.setTextSizePx(dp(glassMode ? 17.5f : 18));
++        titleCopy.setGravity(Gravity.LEFT);
++        titleCopy.setTypeface(AndroidUtilities.bold());
++        titleCopy.setLeftDrawableTopPadding(-dp(1.3f));
++        titleCopy.setRightDrawable(titleTextView.getRightDrawable());
++        titleCopy.setRightDrawable2(titleTextView.getRightDrawable2());
++        titleCopy.setRightDrawableOutside(titleTextView.getRightDrawableOutside());
++        titleCopy.setLeftDrawable(titleTextView.getLeftDrawable());
++        titleCopy.setText(titleTextView.getText());
++        titleCopy.setAlpha(titleTextView.getAlpha());
++        titleCopy.setTranslationY(titleTextView.getTranslationY());
++        titleTextLargerCopyView.set(titleCopy);
++
++        View subtitle = getSubtitleTextView();
++        CharSequence subtitleText = visibleSubtitleText();
++        if (!TextUtils.isEmpty(subtitleText)) {
++            SimpleTextView subtitleCopy = new SimpleTextView(getContext());
++            ThemeBind.textColor(subtitleCopy, Theme.key_actionBarDefaultSubtitle, resourcesProvider);
++            subtitleCopy.setTag(Theme.key_actionBarDefaultSubtitle);
++            subtitleCopy.setTextSizePx(dp(glassMode ? 13.5f : 14));
++            subtitleCopy.setGravity(Gravity.LEFT);
++            subtitleCopy.setPadding(0, 0, dp(10), 0);
++            subtitleCopy.setText(subtitleText);
++            subtitleCopy.setAlpha(subtitle.getAlpha());
++            subtitleCopy.setTranslationY(subtitle.getTranslationY());
++            subtitleTextLargerCopyView.set(subtitleCopy);
++            startWidthFade(subtitleTextLargerCopyView, subtitleCopy);
++        }
++        startWidthFade(titleTextLargerCopyView, titleCopy);
++    }
++
++    private void startWidthFade(AtomicReference<SimpleTextView> reference, SimpleTextView copy) {
++        // A decorative copy must never become another TalkBack target.
++        copy.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
++        addView(copy);
++        copy.animate().alpha(0).setDuration(350).setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT)
++                .withEndAction(() -> removeWidthFadeCopy(reference, copy)).start();
++    }
++
++    private void clearWidthFadeCopies() {
++        clearWidthFadeCopy(titleTextLargerCopyView);
++        clearWidthFadeCopy(subtitleTextLargerCopyView);
++    }
++
++    private void clearWidthFadeCopy(AtomicReference<SimpleTextView> reference) {
++        SimpleTextView copy = reference.get();
++        if (copy != null) {
++            removeWidthFadeCopy(reference, copy);
++            copy.animate().cancel();
++        }
++    }
++
++    private void removeWidthFadeCopy(AtomicReference<SimpleTextView> reference, SimpleTextView copy) {
++        if (copy == null || !reference.compareAndSet(copy, null)) {
++            return;
++        }
++        removeView(copy);
++        if (clipChildrenBeforeWidthFade != null && titleTextLargerCopyView.get() == null && subtitleTextLargerCopyView.get() == null) {
++            setClipChildren(clipChildrenBeforeWidthFade);
++            clipChildrenBeforeWidthFade = null;
++        }
+     }
+ 
+     private boolean glassMode;
+@@ -1719,6 +1749,8 @@
+ 
+     @Override
+     protected void onDetachedFromWindow() {
++        clearWidthFadeCopies();
++        lastWidth = -1;
+         super.onDetachedFromWindow();
+         if (parentFragment != null) {
+             NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.didUpdateConnectionState);
+@@ -1820,30 +1852,36 @@
+         checkActionBar(true);
+     }
+ 
++    private CharSequence visibleSubtitleText() {
++        View subtitle = getSubtitleTextView();
++        if (subtitle == null || subtitle.getVisibility() != VISIBLE || subtitle.getAlpha() <= 0f) {
++            return null;
++        }
++        return subtitleTextView != null ? subtitleTextView.getText() : animatedSubtitleTextView.getText();
++    }
++
++    private static void appendAccessibilityLabel(StringBuilder description, CharSequence label, String separator) {
++        if (TextUtils.isEmpty(label)) {
++            return;
++        }
++        if (description.length() > 0) {
++            description.append(separator);
++        }
++        description.append(label);
++    }
++
+     @Override
+     public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
+         super.onInitializeAccessibilityNodeInfo(info);
+-        StringBuilder sb = new StringBuilder();
+-        sb.append(titleTextView.getText());
+-        if (rightDrawableContentDescription != null) {
+-            sb.append(", ");
+-            sb.append(rightDrawableContentDescription);
+-        }
+-        if (rightDrawable2ContentDescription != null) {
+-            sb.append(", ");
+-            sb.append(rightDrawable2ContentDescription);
+-        }
+-        if (safeGramOwnerDescription != null) {
+-            if (sb.length() > 0) sb.append(", ");
+-            sb.append(safeGramOwnerDescription);
+-        }
+-        sb.append("\n");
+-        if (subtitleTextView != null) {
+-            sb.append(subtitleTextView.getText());
+-        } else if (animatedSubtitleTextView != null) {
+-            sb.append(animatedSubtitleTextView.getText());
+-        }
+-        info.setContentDescription(sb);
++        StringBuilder description = new StringBuilder();
++        appendAccessibilityLabel(description, titleTextView.getText(), ", ");
++        appendAccessibilityLabel(description, rightDrawableContentDescription, ", ");
++        appendAccessibilityLabel(description, rightDrawable2ContentDescription, ", ");
++        appendAccessibilityLabel(description, safeGramOwnerDescription, ", ");
++        appendAccessibilityLabel(description, visibleSubtitleText(), "\n");
++        if (description.length() > 0) {
++            info.setContentDescription(description.toString());
++        }
+         if (info.isClickable()) {
+             info.addAction(new AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, getString(R.string.OpenProfile)));
+         }

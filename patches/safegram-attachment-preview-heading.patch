@@ -1,0 +1,218 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertPhotoLayoutPreview.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertPhotoLayoutPreview.java
+index 72a30ae..527c73b 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertPhotoLayoutPreview.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertPhotoLayoutPreview.java
+@@ -23,8 +23,12 @@ import android.graphics.drawable.Drawable;
+ import android.media.MediaMetadataRetriever;
+ import android.os.Build;
+ import android.os.SystemClock;
++import android.text.Layout;
++import android.text.StaticLayout;
++import android.text.TextDirectionHeuristics;
+ import android.text.TextPaint;
+ import android.text.TextUtils;
++import android.util.TypedValue;
+ import android.view.Gravity;
+ import android.view.HapticFeedbackConstants;
+ import android.view.MotionEvent;
+@@ -32,12 +36,13 @@ import android.view.View;
+ import android.view.ViewConfiguration;
+ import android.view.ViewGroup;
+ import android.view.ViewPropertyAnimator;
+-import android.view.accessibility.AccessibilityNodeInfo;
+ import android.view.animation.Interpolator;
++import android.widget.FrameLayout;
+ import android.widget.TextView;
+ 
+ import androidx.annotation.NonNull;
+ import androidx.core.math.MathUtils;
++import androidx.core.view.ViewCompat;
+ import androidx.exifinterface.media.ExifInterface;
+ import androidx.recyclerview.widget.LinearLayoutManager;
+ import androidx.recyclerview.widget.RecyclerView;
+@@ -54,8 +59,6 @@ import org.telegram.messenger.Utilities;
+ import org.telegram.messenger.VideoEditedInfo;
+ import org.telegram.tgnet.TLRPC;
+ import org.telegram.ui.ActionBar.ActionBar;
+-import org.telegram.ui.ActionBar.ActionBarMenu;
+-import org.telegram.ui.ActionBar.ActionBarMenuItem;
+ import org.telegram.ui.ActionBar.BaseFragment;
+ import org.telegram.ui.ActionBar.MessageDrawable;
+ import org.telegram.ui.ActionBar.Theme;
+@@ -72,6 +75,7 @@ import java.util.Arrays;
+ import java.util.HashMap;
+ import java.util.List;
+ import java.util.Map;
++import java.util.function.IntPredicate;
+ 
+ public class ChatAttachAlertPhotoLayoutPreview extends ChatAttachAlert.AttachAlertLayout {
+ 
+@@ -88,7 +92,7 @@ public class ChatAttachAlertPhotoLayoutPreview extends ChatAttachAlert.AttachAle
+     private LinearLayoutManager layoutManager;
+     private PreviewGroupsView groupsView;
+     private UndoView undoView;
+-    public TextView header;
++    private final PreviewHeading header;
+ 
+     private float draggingCellTouchX = 0, draggingCellTouchY = 0;
+     private float draggingCellTop = 0, draggingCellLeft = 0;
+@@ -109,30 +113,12 @@ public class ChatAttachAlertPhotoLayoutPreview extends ChatAttachAlert.AttachAle
+ 
+         setWillNotDraw(false);
+ 
+-        ActionBarMenu menu = parentAlert.actionBar.createMenu();
+-        header = new TextView(context);
+-        ActionBarMenuItem dropDownContainer = new ActionBarMenuItem(context, menu, 0, 0, resourcesProvider) {
+-            @Override
+-            public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
+-                super.onInitializeAccessibilityNodeInfo(info);
+-                info.setText(header.getText());
+-            }
+-        };
+-        parentAlert.actionBar.addView(dropDownContainer, 0, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.MATCH_PARENT, Gravity.TOP | Gravity.LEFT, AndroidUtilities.isTablet() ? 64 : 56, 0, 40, 0));
+-
+-        header.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+-        header.setGravity(Gravity.LEFT);
+-        header.setSingleLine(true);
+-        header.setLines(1);
+-        header.setMaxLines(1);
+-        header.setEllipsize(TextUtils.TruncateAt.END);
++        header = new PreviewHeading(context);
+         ThemeBind.textColor(header, Theme.key_dialogTextBlack, resourcesProvider);
+         header.setText(LocaleController.getString(R.string.AttachMediaPreview));
+-        header.setTypeface(AndroidUtilities.bold());
+-        header.setCompoundDrawablePadding(AndroidUtilities.dp(4));
+-        header.setPadding(0, 0, AndroidUtilities.dp(10), 0);
+-        header.setAlpha(0);
+-        dropDownContainer.addView(header, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 16, 0, 0, 0));
++        header.setVisibility(View.INVISIBLE);
++        header.setAlpha(0f);
++        parentAlert.actionBar.addView(header, 0, createHeadingLayoutParams());
+ 
+         listView = new RecyclerListView(context, resourcesProvider) {
+ 
+@@ -199,6 +185,83 @@ public class ChatAttachAlertPhotoLayoutPreview extends ChatAttachAlert.AttachAle
+         videoPlayImage = context.getResources().getDrawable(R.drawable.play_mini_video);
+     }
+ 
++    private FrameLayout.LayoutParams createHeadingLayoutParams() {
++        // Reserve the existing back region and space for both overlaid 48dp actions (including during a fade).
++        final FrameLayout.LayoutParams params = LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT,
++                LayoutHelper.MATCH_PARENT, Gravity.TOP | Gravity.LEFT, AndroidUtilities.isTablet() ? 80 : 72, 0, 104, 0);
++        params.topMargin = parentAlert.actionBar.getOccupyStatusBar() ? AndroidUtilities.statusBarHeight : 0;
++        return params;
++    }
++
++    /** Native, non-interactive heading in the toolbar's content area, not an image button. */
++    private static final class PreviewHeading extends TextView {
++        private final TextPaint fitPaint = new TextPaint();
++        private int lastWidth = -1;
++        private int lastHeight = -1;
++        private int lastPreferred = -1;
++        private CharSequence lastTitle;
++
++        PreviewHeading(Context context) {
++            super(context);
++            setTypeface(AndroidUtilities.bold());
++            setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
++            setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
++            setIncludeFontPadding(false);
++            setMaxLines(2);
++            setEllipsize(TextUtils.TruncateAt.END);
++            setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE);
++            setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE);
++            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
++            ViewCompat.setAccessibilityHeading(this, true);
++        }
++
++        @Override
++        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
++            final CharSequence title = getText();
++            final int width = MeasureSpec.getSize(widthMeasureSpec) - getPaddingLeft() - getPaddingRight();
++            final int height = MeasureSpec.getSize(heightMeasureSpec) - getPaddingTop() - getPaddingBottom() - dp(4);
++            final int sp = !AndroidUtilities.isTablet() && AndroidUtilities.displaySize.x > AndroidUtilities.displaySize.y ? 18 : 20;
++            final int preferred = Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, getResources().getDisplayMetrics()));
++            if (width > 0 && height > 0 && !TextUtils.isEmpty(title)
++                    && (width != lastWidth || height != lastHeight || preferred != lastPreferred || !TextUtils.equals(title, lastTitle))) {
++                lastWidth = width;
++                lastHeight = height;
++                lastPreferred = preferred;
++                lastTitle = title;
++                fitPaint.set(getPaint());
++                final int size = largestReadableSize(dp(16), preferred, px -> {
++                    fitPaint.setTextSize(px);
++                    final StaticLayout layout = StaticLayout.Builder.obtain(title, 0, title.length(), fitPaint, width)
++                            .setIncludePad(false)
++                            .setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR)
++                            .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
++                            .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
++                            .build();
++                    return layout.getLineCount() <= 2 && layout.getHeight() <= height;
++                });
++                setTextSize(TypedValue.COMPLEX_UNIT_PX, size);
++            }
++            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
++        }
++
++        /** Prefer the system size; exceptionally long translations may ellipsize at the legible floor. */
++        private static int largestReadableSize(int minimum, int preferred, IntPredicate fits) {
++            int lo = Math.min(minimum, preferred);
++            int hi = preferred;
++            int result = lo;
++            while (lo <= hi) {
++                final int mid = lo + (hi - lo) / 2;
++                if (fits.test(mid)) {
++                    result = mid;
++                    lo = mid + 1;
++                } else {
++                    hi = mid - 1;
++                }
++            }
++            return result;
++        }
++    }
++
+     public void startMediaCrossfade() {
+         for (PreviewGroupsView.PreviewGroupCell cell : groupsView.groupCells) {
+             for (PreviewGroupsView.PreviewGroupCell.MediaCell mediaCell : cell.media) {
+@@ -251,6 +314,8 @@ public class ChatAttachAlertPhotoLayoutPreview extends ChatAttachAlert.AttachAle
+             headerAnimator.cancel();
+         }
+ 
++        header.setVisibility(View.VISIBLE);
++        header.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+         headerAnimator = header.animate().alpha(1f).setDuration(150).setInterpolator(CubicBezierInterpolator.DEFAULT);
+         headerAnimator.start();
+     }
+@@ -258,10 +323,16 @@ public class ChatAttachAlertPhotoLayoutPreview extends ChatAttachAlert.AttachAle
+     @Override
+     public void onHide() {
+         shown = false;
++        header.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+         if (headerAnimator != null) {
+             headerAnimator.cancel();
+         }
+-        headerAnimator = header.animate().alpha(0f).setDuration(150).setInterpolator(CubicBezierInterpolator.EASE_BOTH);
++        headerAnimator = header.animate().alpha(0f).setDuration(150).setInterpolator(CubicBezierInterpolator.EASE_BOTH)
++                .withEndAction(() -> {
++                    if (!shown) {
++                        header.setVisibility(View.INVISIBLE);
++                    }
++                });
+         headerAnimator.start();
+ 
+         if (getSelectedItemsCount() > 1) {
+@@ -822,7 +893,12 @@ public class ChatAttachAlertPhotoLayoutPreview extends ChatAttachAlert.AttachAle
+             invalidate();
+         }
+ 
+-        header.setTextSize(!AndroidUtilities.isTablet() && AndroidUtilities.displaySize.x > AndroidUtilities.displaySize.y ? 18 : 20);
++        final FrameLayout.LayoutParams oldHeadingParams = (FrameLayout.LayoutParams) header.getLayoutParams();
++        final int statusInset = parentAlert.actionBar.getOccupyStatusBar() ? AndroidUtilities.statusBarHeight : 0;
++        final int titleLeft = dp(AndroidUtilities.isTablet() ? 80 : 72);
++        if (oldHeadingParams.topMargin != statusInset || oldHeadingParams.leftMargin != titleLeft) {
++            header.setLayoutParams(createHeadingLayoutParams());
++        }
+         ignoreLayout = false;
+     }
+ 

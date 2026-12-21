@@ -1,0 +1,140 @@
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/chats/components/InlineFeatureCell.kt b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/chats/components/InlineFeatureCell.kt
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/chats/components/InlineFeatureCell.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/chats/components/InlineFeatureCell.kt
+@@ -33,6 +33,7 @@
+ import android.util.TypedValue
+ import android.view.Gravity
+ import android.view.View
++import android.widget.Button
+ import android.widget.FrameLayout
+ import android.widget.ImageView
+ import android.widget.LinearLayout
+@@ -73,7 +74,9 @@
+ 
+     private val mono: Typeface = AndroidUtilities.getTypeface(AndroidUtilities.TYPEFACE_ROBOTO_MONO)
+ 
+-    private val header = FrameLayout(context)
++    private val header = object : FrameLayout(context) {
++        override fun getAccessibilityClassName(): CharSequence = Button::class.java.name
++    }
+     private val iconView = ImageView(context)
+     private val titleView = TextView(context)
+     private val badgeView = TextView(context)
+@@ -94,23 +97,23 @@
+         val end = if (LocaleController.isRTL) Gravity.LEFT else Gravity.RIGHT
+ 
+         header.background = Theme.createSelectorDrawable(color(Theme.key_listSelector), Theme.RIPPLE_MASK_ALL)
++        header.minimumHeight = dp(60f)
++        header.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
++        header.layoutDirection = if (LocaleController.isRTL) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+ 
+         iconView.scaleType = ImageView.ScaleType.CENTER
++        iconView.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+         iconView.colorFilter = PorterDuffColorFilter(color(Theme.key_windowBackgroundWhiteGrayIcon), PorterDuff.Mode.MULTIPLY)
+         header.addView(iconView, LayoutHelper.createFrame(24, 24f, start or Gravity.CENTER_VERTICAL, 21f, 0f, 21f, 0f))
+ 
+         titleView.typeface = AndroidUtilities.regular()
+         titleView.setTextColor(color(Theme.key_windowBackgroundWhiteBlackText))
+-        titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16f)
+-        titleView.isSingleLine = true
+-        titleView.ellipsize = TextUtils.TruncateAt.END
+-        titleView.gravity = start
++        configureHeaderLabel(titleView, 16f)
+ 
+         badgeView.typeface = AndroidUtilities.regular()
+         badgeView.setTextColor(color(Theme.key_windowBackgroundWhiteGrayText2))
+-        badgeView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11f)
+-        badgeView.isSingleLine = true
+-        badgeView.setPadding(dp(6f), dp(1f), dp(6f), dp(1f))
++        configureHeaderLabel(badgeView, 11f)
++        badgeView.setPaddingRelative(dp(6f), dp(1f), dp(6f), dp(1f))
+         badgeView.background = GradientDrawable().apply {
+             cornerRadius = dp(6f).toFloat()
+             setColor(chipColor())
+@@ -118,35 +121,27 @@
+ 
+         subtitleView.typeface = AndroidUtilities.regular()
+         subtitleView.setTextColor(color(Theme.key_windowBackgroundWhiteGrayText2))
+-        subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f)
+-        subtitleView.isSingleLine = true
+-        subtitleView.ellipsize = TextUtils.TruncateAt.END
+-
+-        val subtitleRow = LinearLayout(context)
+-        subtitleRow.orientation = LinearLayout.HORIZONTAL
+-        subtitleRow.gravity = start or Gravity.CENTER_VERTICAL
+-        subtitleRow.addView(
+-            badgeView,
+-            LayoutHelper.createLinear(
+-                LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL,
+-                if (LocaleController.isRTL) 6 else 0, 0, if (LocaleController.isRTL) 0 else 6, 0
+-            )
+-        )
+-        subtitleRow.addView(subtitleView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f))
++        configureHeaderLabel(subtitleView, 13f)
+ 
+         val textLayout = LinearLayout(context)
+         textLayout.orientation = LinearLayout.VERTICAL
+         textLayout.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT))
+-        textLayout.addView(subtitleRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0f, 3f, 0f, 0f))
++        textLayout.addView(subtitleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0f, 3f, 0f, 0f))
++        // A status pill has its own row. It must not take width away from the localized summary.
++        textLayout.addView(
++            badgeView,
++            LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.START, 0, 5, 0, 0)
++        )
+         header.addView(
+             textLayout,
+             LayoutHelper.createFrame(
+                 LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT.toFloat(), start or Gravity.CENTER_VERTICAL,
+-                if (LocaleController.isRTL) 56f else 71f, 0f, if (LocaleController.isRTL) 71f else 56f, 0f
++                if (LocaleController.isRTL) 56f else 71f, 10f, if (LocaleController.isRTL) 71f else 56f, 10f
+             )
+         )
+ 
+         arrowView.scaleType = ImageView.ScaleType.CENTER
++        arrowView.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+         arrowView.setImageDrawable(ContextCompat.getDrawable(context, R.drawable.arrow_more))
+         arrowView.colorFilter = PorterDuffColorFilter(color(Theme.key_windowBackgroundWhiteGrayIcon), PorterDuff.Mode.MULTIPLY)
+         header.addView(arrowView, LayoutHelper.createFrame(24, 24f, end or Gravity.CENTER_VERTICAL, 18f, 0f, 18f, 0f))
+@@ -162,9 +157,20 @@
+         addView(docsView)
+     }
+ 
++    private fun configureHeaderLabel(label: TextView, size: Float) {
++        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
++        label.setSingleLine(false)
++        label.setHorizontallyScrolling(false)
++        label.maxLines = Int.MAX_VALUE
++        label.ellipsize = null
++        label.gravity = Gravity.START
++        label.textDirection = View.TEXT_DIRECTION_FIRST_STRONG
++        label.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
++    }
++
+     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+         val width = MeasureSpec.getSize(widthMeasureSpec)
+-        header.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(60f), MeasureSpec.EXACTLY))
++        header.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+         docsView.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+         val docsHeight = (docsView.measuredHeight * progress).roundToInt()
+         setMeasuredDimension(width, header.measuredHeight + docsHeight + if (needDivider) 1 else 0)
+@@ -202,11 +208,18 @@
+ 
+         header.tag = id
+         header.setOnClickListener(onClick)
++        header.isClickable = onClick != null
++        header.isFocusable = onClick != null
++        header.contentDescription = if (feature.badge.isNullOrEmpty()) {
++            TextUtils.concat(feature.title, "\n", feature.subtitle)
++        } else {
++            TextUtils.concat(feature.title, "\n", feature.subtitle, "\n", feature.badge)
++        }
+         iconView.setImageResource(feature.icon)
+         titleView.text = feature.title
+         subtitleView.text = feature.subtitle
+         badgeView.text = feature.badge
+-        badgeView.visibility = if (feature.badge == null) View.GONE else View.VISIBLE
++        badgeView.visibility = if (feature.badge.isNullOrEmpty()) View.GONE else View.VISIBLE
+ 
+         if (feature.docs != null && feature.docs != boundDocs) {
+             boundDocs = feature.docs

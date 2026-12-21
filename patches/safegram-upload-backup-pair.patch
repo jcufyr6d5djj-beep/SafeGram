@@ -1,0 +1,62 @@
+--- a/TMessagesProj/src/main/java/io/safegram/transfer/UploadModePreferences.java
++++ b/TMessagesProj/src/main/java/io/safegram/transfer/UploadModePreferences.java
+@@ -20,7 +20,13 @@
+ 
+     public static void write(SharedPreferences preferences, int mode) {
+         if (!UploadWindowPolicy.knownMode(mode)) return;
+-        preferences.edit().putBoolean(BOOST_KEY, UploadWindowPolicy.usesBoost(mode))
+-                .putBoolean(MEGA_KEY, mode == UploadWindowPolicy.MEGA).apply();
++        SharedPreferences.Editor editor = preferences.edit();
++        stage(editor, UploadWindowPolicy.usesBoost(mode), mode == UploadWindowPolicy.MEGA);
++        editor.apply();
++    }
++
++    /** Stage the full mode in the caller's transaction, including legacy backups. */
++    public static void stage(SharedPreferences.Editor editor, boolean boost, boolean mega) {
++        editor.putBoolean(BOOST_KEY, boost).putBoolean(MEGA_KEY, boost && mega);
+     }
+ }
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/backup/PreferencesUtils.java
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/backup/PreferencesUtils.java
+@@ -34,6 +34,8 @@
+ import com.google.gson.GsonBuilder;
+ import com.google.gson.JsonElement;
+ import com.google.gson.JsonObject;
++
++import io.safegram.transfer.UploadModePreferences;
+ 
+ import org.telegram.messenger.AccountInstance;
+ import org.telegram.messenger.AndroidUtilities;
+@@ -594,7 +596,14 @@
+         JsonObject configObject = getConfigObject(jsonObject, configType);
+         if (configObject != null) {
+             SharedPreferences.Editor editor = getPreferences(configType).edit();
++            final boolean isExtera = ExteraConfig.CONFIG_NAME.equals(configType);
++            if (isExtera) {
++                stageUploadMode(configObject, editor);
++            }
+             for (String key : configObject.keySet()) {
++                if (isExtera && (UploadModePreferences.BOOST_KEY.equals(key) || UploadModePreferences.MEGA_KEY.equals(key))) {
++                    continue;
++                }
+                 JsonElement value = configObject.get(key);
+                 BackupItem item = findBackupItem(configType, key);
+                 if (item == null || !isExpectedValue(configType, key, value)) {
+@@ -625,6 +634,17 @@
+         }
+     }
+ 
++    private void stageUploadMode(JsonObject configObject, SharedPreferences.Editor editor) {
++        final JsonElement boost = configObject.get(UploadModePreferences.BOOST_KEY);
++        final JsonElement mega = configObject.get(UploadModePreferences.MEGA_KEY);
++        if (!isExpectedValue(ExteraConfig.CONFIG_NAME, UploadModePreferences.BOOST_KEY, boost)
++                || (mega != null && !isExpectedValue(ExteraConfig.CONFIG_NAME, UploadModePreferences.MEGA_KEY, mega))) {
++            return;
++        }
++        // Without the newer flag this is Standard/Boost, never the device's previous MEGA.
++        UploadModePreferences.stage(editor, boost.getAsBoolean(), mega != null && mega.getAsBoolean());
++    }
++
+     private JsonObject getConfigObject(JsonObject jsonObject, String configType) {
+         if (jsonObject.has(configType) && jsonObject.get(configType).isJsonObject()) {
+             return jsonObject.getAsJsonObject(configType);
