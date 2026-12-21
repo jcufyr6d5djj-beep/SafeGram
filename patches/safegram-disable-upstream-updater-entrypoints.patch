@@ -1,0 +1,53 @@
+--- a/TMessagesProj/src/main/AndroidManifest.xml
++++ b/TMessagesProj/src/main/AndroidManifest.xml
+@@ -513,12 +513,6 @@
+             </intent-filter>
+         </service>
+ 
+-        <receiver android:name="com.exteragram.messenger.updater.UpdaterUtils$UpdateReceiver" android:exported="true">
+-            <intent-filter>
+-                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+-            </intent-filter>
+-        </receiver>
+-
+ 		<receiver android:name=".MusicPlayerReceiver" android:exported="false">
+             <intent-filter>
+                 <action android:name="org.telegram.android.musicplayer.close" />
+--- a/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
+@@ -6391,6 +6391,7 @@
+     }
+ 
+     public void checkAppUpdateOld(boolean force, Browser.Progress progress) {
++        if (!BuildVars.SAFEGRAM_UPSTREAM_UPDATER) return;
+         if (!force && BuildVars.DEBUG_VERSION || !force && !BuildVars.CHECK_UPDATES) {
+             return;
+         }
+@@ -7539,7 +7540,7 @@
+         }
+         if (UserConfig.getInstance(UserConfig.selectedAccount).unacceptedTermsOfService != null) {
+             showTosActivity(UserConfig.selectedAccount, UserConfig.getInstance(UserConfig.selectedAccount).unacceptedTermsOfService);
+-        } else if (SharedConfig.pendingAppUpdate != null && SharedConfig.pendingAppUpdate.can_not_skip) {
++        } else if (BuildVars.SAFEGRAM_UPSTREAM_UPDATER && SharedConfig.pendingAppUpdate != null && SharedConfig.pendingAppUpdate.can_not_skip) {
+             showUpdateActivity(UserConfig.selectedAccount, SharedConfig.pendingAppUpdate, true);
+         }
+         checkAppUpdate(false);
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java
+@@ -760,7 +760,7 @@
+     }
+ 
+     public static boolean isAppUpdateAvailable() {
+-        if (pendingAppUpdate == null || pendingAppUpdate.document == null) {
++        if (!BuildVars.SAFEGRAM_UPSTREAM_UPDATER || pendingAppUpdate == null || pendingAppUpdate.document == null) {
+             return false;
+         }
+         int currentVersion;
+@@ -775,6 +775,7 @@
+     }
+ 
+     public static boolean setNewAppVersionAvailable(TLRPC.TL_help_appUpdate update) {
++        if (!BuildVars.SAFEGRAM_UPSTREAM_UPDATER) return false;
+         String updateVersionString = null;
+         int versionCode = 0;
+         try {

@@ -1,0 +1,488 @@
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/workshop/SafeGramPluginWorkshopActivity.kt
+@@ -0,0 +1,237 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.workshop
++
++import android.content.Context
++import android.content.res.ColorStateList
++import android.graphics.Typeface
++import android.graphics.drawable.GradientDrawable
++import android.graphics.drawable.RippleDrawable
++import android.os.Build
++import android.util.TypedValue
++import android.view.Gravity
++import android.view.View
++import android.view.ViewGroup.LayoutParams.MATCH_PARENT
++import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
++import android.widget.Button
++import android.widget.FrameLayout
++import android.widget.ImageView
++import android.widget.LinearLayout
++import android.widget.ScrollView
++import android.widget.TextView
++import androidx.core.view.ViewCompat
++import io.safegram.SafeGramStrings.text
++import io.safegram.plugins.draft.SafeGramDraftOutlineActivity
++import io.safegram.plugins.draft.SafeGramTextWorkshopActivity
++import io.safegram.plugins.inspect.SafeGramHookInspectorActivity
++import io.safegram.plugins.matrix.SafeGramPermissionMatrixActivity
++import io.safegram.plugins.recipe.SafeGramRecipeBatchPreflightActivity
++import io.safegram.plugins.recipe.SafeGramRecipeBuilderActivity
++import io.safegram.plugins.recipe.SafeGramRecipeEditorActivity
++import io.safegram.plugins.recipe.SafeGramRecipeShelfActivity
++import org.telegram.messenger.AndroidUtilities.dp
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.ActionBar
++import org.telegram.ui.ActionBar.BaseFragment
++import org.telegram.ui.ActionBar.Theme
++
++/** Grouped first-run navigation for tools the app already exposes. No permissions or settings are changed. */
++class SafeGramPluginWorkshopActivity : BaseFragment() {
++    private enum class Tool(val title: Int, val detail: Int, val icon: Int, val minApi: Int = 24) {
++        PREFLIGHT(R.string.SafeGramBatchTitle, R.string.SafeGramWorkshopToolPreflight, R.drawable.outline_shield_check),
++        MATRIX(R.string.SafeGramMatrixTitle, R.string.SafeGramWorkshopToolMatrix, R.drawable.msg_list),
++        HOOKS(R.string.SafeGramInspectorTitle, R.string.SafeGramWorkshopToolHooks, R.drawable.outline_header_search),
++        BUILDER(R.string.SafeGramRecipeBuilderTitle, R.string.SafeGramWorkshopToolBuilder, R.drawable.msg_settings),
++        EDITOR(R.string.SafeGramRecipeEditorTitle, R.string.SafeGramWorkshopToolEditor, R.drawable.msg_edit),
++        SHELF(R.string.SafeGramRecipeShelfTitle, R.string.SafeGramWorkshopToolShelf, R.drawable.msg_fave, 26),
++        WORKBENCH(R.string.SafeGramWorkshopTitle, R.string.SafeGramWorkshopToolWorkbench, R.drawable.msg_edit),
++        OUTLINE(R.string.SafeGramOutlineTitle, R.string.SafeGramWorkshopToolOutline, R.drawable.msg_discussion);
++
++        fun fragment(): BaseFragment = when (this) {
++            PREFLIGHT -> SafeGramRecipeBatchPreflightActivity()
++            MATRIX -> SafeGramPermissionMatrixActivity()
++            HOOKS -> SafeGramHookInspectorActivity()
++            BUILDER -> SafeGramRecipeBuilderActivity()
++            EDITOR -> SafeGramRecipeEditorActivity()
++            SHELF -> SafeGramRecipeShelfActivity()
++            WORKBENCH -> SafeGramTextWorkshopActivity()
++            OUTLINE -> SafeGramDraftOutlineActivity()
++        }
++    }
++
++    private var scrollPosition = 0
++
++    override fun createView(context: Context): View {
++        val palette = WorkshopPalette.create(getThemedColor(Theme.key_windowBackgroundGray),
++            getThemedColor(Theme.key_windowBackgroundWhite),
++            getThemedColor(Theme.key_windowBackgroundWhiteBlackText),
++            getThemedColor(Theme.key_windowBackgroundWhiteBlueText))
++        actionBar.setBackButtonImage(R.drawable.ic_ab_back)
++        actionBar.setTitle(text(R.string.SafeGramPluginWorkshopTitle))
++        actionBar.setCastShadows(false)
++        actionBar.setBackgroundColor(palette.canvas)
++        actionBar.setTitleColor(palette.canvasInk)
++        actionBar.setItemsColor(palette.canvasInk, false)
++        actionBar.setItemsBackgroundColor(palette.ripple, false)
++        actionBar.setActionBarMenuOnItemClick(object : ActionBar.ActionBarMenuOnItemClick() {
++            override fun onItemClick(id: Int) {
++                if (id == -1 && onBackPressed(true)) finishFragment()
++            }
++        })
++
++        val configuration = context.resources.configuration
++        val accessory = WorkshopPalette.showAccessory(configuration.screenWidthDp, configuration.fontScale)
++        val content = column(context).apply {
++            setPaddingRelative(dp(14f), dp(12f), dp(14f), dp(24f))
++        }
++        addIntroduction(content, palette)
++        addGroup(content, palette, accessory, R.string.SafeGramWorkshopToolsReview,
++            listOf(Tool.PREFLIGHT, Tool.MATRIX, Tool.HOOKS))
++        addGroup(content, palette, accessory, R.string.SafeGramWorkshopToolsRecipes,
++            listOf(Tool.BUILDER, Tool.EDITOR, Tool.SHELF))
++        addGroup(content, palette, accessory, R.string.SafeGramWorkshopToolsDrafts,
++            listOf(Tool.WORKBENCH, Tool.OUTLINE))
++        val root = ScrollView(context).apply {
++            setBackgroundColor(palette.canvas)
++            isFillViewport = true
++            addView(content, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
++        }
++        fragmentView = root
++        if (scrollPosition > 0) {
++            val previous = scrollPosition
++            root.post { if (fragmentView === root) root.scrollTo(0, previous) }
++        }
++        return root
++    }
++
++    override fun clearViews() {
++        (fragmentView as? ScrollView)?.let { scrollPosition = it.scrollY }
++        super.clearViews()
++    }
++
++    private fun addIntroduction(parent: LinearLayout, p: WorkshopPalette) {
++        val context = parent.context
++        val panel = column(context).apply {
++            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(p.heroStart, p.card)).apply {
++                cornerRadius = dp(22f).toFloat()
++                setStroke(1, p.divider)
++            }
++            setPaddingRelative(dp(20f), dp(17f), dp(20f), dp(17f))
++        }
++        panel.addView(caption(context, text(R.string.SafeGramWorkshopLocalLabel), 13f, p.heroInk).apply {
++            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
++        }, width())
++        panel.addView(caption(context, text(R.string.SafeGramWorkshopLocalHeading), 25f, p.heroInk).apply {
++            setTypeface(typeface, Typeface.BOLD)
++            ViewCompat.setAccessibilityHeading(this, true)
++        }, width().apply { topMargin = dp(5f) })
++        panel.addView(caption(context, text(R.string.SafeGramWorkshopLocalSummary), 15f, p.heroInk),
++            width().apply { topMargin = dp(7f) })
++        parent.addView(panel, width().apply { bottomMargin = dp(16f) })
++    }
++
++    private fun addGroup(parent: LinearLayout, p: WorkshopPalette, accessory: Boolean, titleId: Int, tools: List<Tool>) {
++        val context = parent.context
++        val shown = tools.filter { Build.VERSION.SDK_INT >= it.minApi }
++        if (shown.isEmpty()) return
++        val title = caption(context, text(titleId), 15f, p.canvasInk).apply {
++            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
++            setPaddingRelative(dp(7f), dp(3f), dp(7f), dp(7f))
++            ViewCompat.setAccessibilityHeading(this, true)
++        }
++        parent.addView(title, width())
++        val group = column(context).apply {
++            background = surface(p.card, 19f).apply { setStroke(1, p.divider) }
++            clipToOutline = true
++        }
++        shown.forEachIndexed { index, tool ->
++            if (index != 0) {
++                val rule = View(context).apply {
++                    setBackgroundColor(p.divider)
++                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
++                }
++                group.addView(rule, LinearLayout.LayoutParams(MATCH_PARENT, 1).apply {
++                    marginStart = dp(61f)
++                    marginEnd = dp(13f)
++                })
++            }
++            group.addView(ToolRow(context, tool, p, accessory) { open(tool) }, width())
++        }
++        parent.addView(group, width().apply { bottomMargin = dp(15f) })
++        if (shown.size != tools.size) {
++            parent.addView(caption(context, text(R.string.SafeGramWorkshopShelfApi), 14f, p.canvasInk).apply {
++                setPaddingRelative(dp(7f), 0, dp(7f), dp(10f))
++            }, width())
++        }
++    }
++
++    private fun open(tool: Tool) {
++        val activity = parentActivity ?: return
++        if (Build.VERSION.SDK_INT < tool.minApi || isFinished || isPaused() || activity.isFinishing || activity.isDestroyed) return
++        presentFragment(tool.fragment())
++    }
++
++    private class ToolRow(context: Context, tool: Tool, p: WorkshopPalette, accessory: Boolean, open: () -> Unit) :
++        LinearLayout(context) {
++        init {
++            orientation = HORIZONTAL
++            gravity = Gravity.CENTER_VERTICAL
++            minimumHeight = dp(58f)
++            setPaddingRelative(dp(12f), dp(10f), dp(12f), dp(10f))
++            background = RippleDrawable(ColorStateList.valueOf(p.ripple), null, surface(-1, 0f))
++            val name = text(tool.title)
++            val detail = text(tool.detail)
++            contentDescription = "$name. $detail"
++            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
++            isFocusable = true
++            setOnClickListener { open() }
++
++            val badge = FrameLayout(context).apply {
++                background = surface(p.badge, 10f)
++                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
++            }
++            val glyph = ImageView(context).apply {
++                setImageResource(tool.icon)
++                imageTintList = ColorStateList.valueOf(p.badgeIcon)
++                scaleType = ImageView.ScaleType.FIT_CENTER
++            }
++            badge.addView(glyph, FrameLayout.LayoutParams(dp(19f), dp(19f), Gravity.CENTER))
++            addView(badge, LayoutParams(dp(35f), dp(35f)).apply { marginEnd = dp(12f) })
++            val copy = column(context).apply {
++                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
++            }
++            copy.addView(caption(context, name, 17f, p.titleInk).apply {
++                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
++            }, width())
++            copy.addView(caption(context, detail, 14f, p.bodyInk), width().apply { topMargin = dp(3f) })
++            addView(copy, LayoutParams(0, WRAP_CONTENT, 1f))
++            if (accessory) {
++                val arrow = ImageView(context).apply {
++                    setImageResource(R.drawable.msg_arrow_forward)
++                    imageTintList = ColorStateList.valueOf(p.accessory)
++                    scaleType = ImageView.ScaleType.FIT_CENTER
++                    scaleX = if (context.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL) -1f else 1f
++                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
++                }
++                addView(arrow, LayoutParams(dp(16f), dp(16f)).apply { marginStart = dp(8f) })
++            }
++        }
++
++        override fun getAccessibilityClassName(): CharSequence = Button::class.java.name
++    }
++
++    private companion object {
++        fun width() = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
++        fun column(context: Context) = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
++        fun surface(color: Int, radius: Float) = GradientDrawable().apply {
++            cornerRadius = dp(radius).toFloat()
++            setColor(color)
++        }
++
++        fun caption(context: Context, value: String, size: Float, color: Int) = TextView(context).apply {
++            text = value
++            gravity = Gravity.START
++            setTextColor(color)
++            setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
++        }
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/workshop/WorkshopPalette.java
+@@ -0,0 +1,103 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.workshop;
++
++/** Theme-aware, opaque grouped surfaces; only the decorative badge and hero shade use tint. */
++public final class WorkshopPalette {
++    public final int canvas, card, canvasInk, titleInk, bodyInk, heroStart, heroInk, badge, badgeIcon;
++    public final int divider, accessory, ripple;
++
++    private WorkshopPalette(int canvas, int card, int ink, int accent) {
++        this.canvas = canvas;
++        this.card = card;
++        canvasInk = readable(ink, canvas, 4.5);
++        titleInk = readable(ink, card, 4.5);
++        bodyInk = readable(mix(card, titleInk, .74), card, 4.5);
++        int candidate = mix(card, accent, .08);
++        int candidateInk = readable(ink, candidate, 4.5);
++        int lower = channelBound(candidate, card, true), upper = channelBound(candidate, card, false);
++        // RGB interpolation stays inside these component bounds. Checking the full luminance
++        // interval prevents an interior color from breaking contrast even if both stops pass.
++        double inkLuminance = luminance(candidateInk);
++        boolean darkOnBoth = inkLuminance <= luminance(lower) && contrast(candidateInk, lower) >= 4.5;
++        boolean lightOnBoth = inkLuminance >= luminance(upper) && contrast(candidateInk, upper) >= 4.5;
++        if (darkOnBoth || lightOnBoth) {
++            heroStart = candidate;
++            heroInk = candidateInk;
++        } else {
++            // A mid-luminance custom theme can straddle the accessible black/white threshold.
++            heroStart = card;
++            heroInk = titleInk;
++        }
++        badge = mix(card, accent, .13);
++        badgeIcon = readable(accent, badge, 3);
++        divider = mix(card, titleInk, .13);
++        accessory = readable(mix(card, titleInk, .53), card, 3);
++        ripple = (0x23 << 24) | (titleInk & 0xffffff);
++    }
++
++    public static WorkshopPalette create(int canvas, int card, int ink, int accent) {
++        int base = opaque(canvas);
++        return new WorkshopPalette(base,
++                mix(base, opaque(card), alpha(card) / 255.0), opaque(ink), opaque(accent));
++    }
++
++    /** Preserve text width rather than show a redundant chevron on compact or enlarged layouts. */
++    public static boolean showAccessory(int widthDp, float fontScale) {
++        return widthDp >= 320 && fontScale < 1.45f && (widthDp >= 375 || fontScale <= 1.2f);
++    }
++
++    /** WCAG sRGB relative luminance contrast for opaque colors. */
++    public static double contrast(int left, int right) {
++        double a = luminance(left), b = luminance(right);
++        return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
++    }
++
++    private static int readable(int ink, int background, double threshold) {
++        if (contrast(ink, background) >= threshold) return ink;
++        int black = 0xff000000, white = 0xffffffff;
++        int endpoint = contrast(black, background) >= contrast(white, background) ? black : white;
++        double low = 0, high = 1;
++        int result = endpoint;
++        for (int step = 0; step < 15; step++) {
++            double at = (low + high) * .5;
++            int next = mix(ink, endpoint, at);
++            if (contrast(next, background) >= threshold) {
++                result = next;
++                high = at;
++            } else low = at;
++        }
++        return result;
++    }
++
++    private static int opaque(int color) { return color | 0xff000000; }
++    private static int alpha(int color) { return color >>> 24; }
++    private static int component(int color, int shift) { return (color >>> shift) & 255; }
++    private static int channel(int first, int second, double weight, int shift) {
++        int a = component(first, shift), b = component(second, shift);
++        return (int) Math.round(a + (b - a) * weight);
++    }
++
++    private static int channelBound(int first, int second, boolean lower) {
++        int color = 0xff000000;
++        for (int shift : new int[]{16, 8, 0}) {
++            int a = component(first, shift), b = component(second, shift);
++            color |= (lower ? Math.min(a, b) : Math.max(a, b)) << shift;
++        }
++        return color;
++    }
++
++    private static int mix(int first, int second, double weight) {
++        return 0xff000000 | channel(first, second, weight, 16) << 16 |
++                channel(first, second, weight, 8) << 8 | channel(first, second, weight, 0);
++    }
++
++    private static double luminance(int color) {
++        return .2126 * linear(component(color, 16)) + .7152 * linear(component(color, 8)) +
++                .0722 * linear(component(color, 0));
++    }
++
++    private static double linear(int value) {
++        double c = value / 255.0;
++        return c <= .04045 ? c / 12.92 : Math.pow((c + .055) / 1.055, 2.4);
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_plugin_workshop.xml
+@@ -0,0 +1,19 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramPluginWorkshopTitle">Plugin tools</string>
++    <string name="SafeGramWorkshopLocalLabel">SafeGram · on-device tools</string>
++    <string name="SafeGramWorkshopLocalHeading">From a recipe to a check</string>
++    <string name="SafeGramWorkshopLocalSummary">Check a file format, inspect permissions, or work on a recipe. Opening this panel does not run anything or change your settings.</string>
++    <string name="SafeGramWorkshopToolsReview">Checks and permissions</string>
++    <string name="SafeGramWorkshopToolsRecipes">Declarative recipes</string>
++    <string name="SafeGramWorkshopToolsDrafts">Draft tools</string>
++    <string name="SafeGramWorkshopToolPreflight">Check the format of chosen local files without installing them.</string>
++    <string name="SafeGramWorkshopToolMatrix">See which built-in permissions are enabled or not requested.</string>
++    <string name="SafeGramWorkshopToolHooks">Find a hook and simulate its conditions without running anything.</string>
++    <string name="SafeGramWorkshopToolBuilder">Assemble a recipe from approved built-in actions.</string>
++    <string name="SafeGramWorkshopToolEditor">Edit a declarative file and see format diagnostics.</string>
++    <string name="SafeGramWorkshopToolShelf">Find and organize your saved local recipes.</string>
++    <string name="SafeGramWorkshopToolWorkbench">Preview a sequence of transformations on text you enter.</string>
++    <string name="SafeGramWorkshopToolOutline">Find headings, paragraphs and lists in your own text.</string>
++    <string name="SafeGramWorkshopShelfApi">The local recipe shelf requires Android 8 or newer.</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_plugin_workshop.xml
+@@ -0,0 +1,19 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramPluginWorkshopTitle">Инструменты плагинов</string>
++    <string name="SafeGramWorkshopLocalLabel">SafeGram · инструменты на устройстве</string>
++    <string name="SafeGramWorkshopLocalHeading">От рецепта до проверки</string>
++    <string name="SafeGramWorkshopLocalSummary">Проверь формат файла, посмотри разрешения или подготовь рецепт. Эта панель ничего не запускает и не меняет настройки.</string>
++    <string name="SafeGramWorkshopToolsReview">Проверки и разрешения</string>
++    <string name="SafeGramWorkshopToolsRecipes">Декларативные рецепты</string>
++    <string name="SafeGramWorkshopToolsDrafts">Работа с текстом</string>
++    <string name="SafeGramWorkshopToolPreflight">Проверить формат выбранных файлов без установки.</string>
++    <string name="SafeGramWorkshopToolMatrix">Посмотреть, какие встроенные возможности разрешены, а какие не запрошены.</string>
++    <string name="SafeGramWorkshopToolHooks">Найти хук и проверить его условия без запуска.</string>
++    <string name="SafeGramWorkshopToolBuilder">Собрать рецепт из встроенных действий.</string>
++    <string name="SafeGramWorkshopToolEditor">Отредактировать декларативный рецепт и увидеть ошибки формата.</string>
++    <string name="SafeGramWorkshopToolShelf">Найти и упорядочить сохранённые локальные рецепты.</string>
++    <string name="SafeGramWorkshopToolWorkbench">Применить цепочку действий к своему тексту в предпросмотре.</string>
++    <string name="SafeGramWorkshopToolOutline">Найти заголовки, абзацы и списки в своём тексте.</string>
++    <string name="SafeGramWorkshopShelfApi">Локальная полка рецептов доступна с Android 8.</string>
++</resources>
+--- /dev/null
++++ b/Tools/safegram/SafeGramWorkshopPaletteTest.java
+@@ -0,0 +1,51 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++import io.safegram.plugins.workshop.WorkshopPalette;
++
++import java.util.Random;
++
++public final class SafeGramWorkshopPaletteTest {
++    private static int checks;
++
++    public static void main(String[] args) {
++        verify(0xfff2f2f7, 0xffffffff, 0xff161617, 0xff007aff);
++        verify(0xff121212, 0xff1c1c1e, 0xfff2f2f7, 0xff0a84ff);
++        verify(0xff777777, 0xff767676, 0xff777777, 0xffff0000);
++        verify(0xffdddddd, 0x00ffffff, 0xff999999, 0xff999999);
++        Random random = new Random(9136);
++        for (int i = 0; i < 2048; i++) {
++            verify(random.nextInt(), random.nextInt(), random.nextInt(), random.nextInt());
++        }
++        check(WorkshopPalette.showAccessory(320, 1f), "compact standard");
++        check(!WorkshopPalette.showAccessory(320, 1.25f), "320dp enlarged");
++        check(!WorkshopPalette.showAccessory(320, 2f), "320dp very large font");
++        check(!WorkshopPalette.showAccessory(319, 1f), "narrower than 320dp");
++        check(WorkshopPalette.showAccessory(393, 1.3f), "wider size");
++        check(!WorkshopPalette.showAccessory(800, 1.5f), "large type remains text-first");
++        System.out.println("Grouped Workshop palette and typography: " + checks + " checks passed");
++    }
++
++    private static void verify(int canvas, int card, int ink, int accent) {
++        WorkshopPalette p = WorkshopPalette.create(canvas, card, ink, accent);
++        check(WorkshopPalette.contrast(p.titleInk, p.card) >= 4.5, "row title");
++        check(WorkshopPalette.contrast(p.bodyInk, p.card) >= 4.5, "row detail");
++        check(WorkshopPalette.contrast(p.canvasInk, p.canvas) >= 4.5, "group title");
++        check(WorkshopPalette.contrast(p.heroInk, p.heroStart) >= 4.5, "hero start");
++        check(WorkshopPalette.contrast(p.heroInk, p.card) >= 4.5, "hero end");
++        for (int step = 1; step < 8; step++) {
++            int shade = 0xff000000;
++            for (int shift : new int[]{16, 8, 0}) {
++                int start = (p.heroStart >>> shift) & 255, end = (p.card >>> shift) & 255;
++                shade |= (int) Math.round(start + (end - start) * (step / 8.0)) << shift;
++            }
++            check(WorkshopPalette.contrast(p.heroInk, shade) >= 4.5, "hero interior");
++        }
++        check(WorkshopPalette.contrast(p.badgeIcon, p.badge) >= 3, "badge");
++        check(WorkshopPalette.contrast(p.accessory, p.card) >= 3, "accessory");
++        check(p.canvas >>> 24 == 255 && p.card >>> 24 == 255, "opaque backgrounds");
++    }
++
++    private static void check(boolean accepted, String name) {
++        if (!accepted) throw new AssertionError(name);
++        checks++;
++    }
++}
+
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -71,7 +71,7 @@
+     enum class PreferenceItem {
+         STYLE, INVENTORY, IMPORT, REMOVE_HOOKS, GRANT_HOOKS, REVOKE_HOOKS, SCREENS, DRAFTS, VISUAL,
+         REMOVE_DRAFTS, REMOVE_VISUAL, CHECK_LOCAL, CHECK_PYTHON, CHECK_DEX, REMOVE_RUNTIME,
+-        DEVELOPER, DIAGNOSTICS, WALLPAPER_PICK, WALLPAPER_REMOVE, REVOKE_DRAFTS, REVOKE_VISUAL, CATALOG, EXPLORER, RECIPE_EDITOR, PERMISSION_HISTORY, RECIPE_SHELF, RECIPE_BACKUP, TEXT_WORKSHOP, RECIPE_COMPARE, RECIPE_BUILDER, PERMISSION_MATRIX, DRAFT_OUTLINE, ANDROID_PERMISSIONS, RECIPE_SNAPSHOTS, PLUGIN_PROVENANCE, HOOK_INSPECTOR, VISUAL_LAYERS, BATCH_PREFLIGHT, PACK_PRIVACY, RECIPE_A11Y, RECIPE_AUDIT;
++        DEVELOPER, DIAGNOSTICS, WALLPAPER_PICK, WALLPAPER_REMOVE, REVOKE_DRAFTS, REVOKE_VISUAL, CATALOG, EXPLORER, RECIPE_EDITOR, PERMISSION_HISTORY, RECIPE_SHELF, RECIPE_BACKUP, TEXT_WORKSHOP, RECIPE_COMPARE, RECIPE_BUILDER, PERMISSION_MATRIX, DRAFT_OUTLINE, ANDROID_PERMISSIONS, RECIPE_SNAPSHOTS, PLUGIN_PROVENANCE, HOOK_INSPECTOR, VISUAL_LAYERS, BATCH_PREFLIGHT, PACK_PRIVACY, RECIPE_A11Y, RECIPE_AUDIT, PLUGIN_WORKSHOP;
+         val id: Int get() = ordinal + 1
+     }
+ 
+@@ -172,10 +172,8 @@
+         items.add(uButton(PreferenceItem.PERMISSION_MATRIX, safeString(R.string.SafeGramMatrixTitle), R.drawable.outline_shield_check))
+         items.add(uButton(PreferenceItem.PERMISSION_HISTORY, safeString(R.string.SafeGramPermissionHistoryTitle), R.drawable.outline_shield_check))
+         items.add(UItem.asHeader(safeString(R.string.SafeGramCenterRecipeTools)))
+-        items.add(uButton(PreferenceItem.RECIPE_EDITOR, safeString(R.string.SafeGramRecipeEditorTitle), R.drawable.msg_openin))
+-        items.add(uButton(PreferenceItem.RECIPE_BUILDER, safeString(R.string.SafeGramRecipeBuilderTitle), R.drawable.msg_openin))
++        items.add(uButton(PreferenceItem.PLUGIN_WORKSHOP, safeString(R.string.SafeGramPluginWorkshopTitle), R.drawable.msg_openin))
+         if (Build.VERSION.SDK_INT >= 26) {
+-            items.add(uButton(PreferenceItem.RECIPE_SHELF, safeString(R.string.SafeGramRecipeShelfTitle), R.drawable.msg_fave))
+             items.add(uButton(PreferenceItem.RECIPE_BACKUP, safeString(R.string.SafeGramRecipeBackupTitle), R.drawable.msg_openin))
+             items.add(uButton(PreferenceItem.RECIPE_AUDIT, safeString(R.string.sg_recipe_audit_title), R.drawable.outline_shield_check))
+             items.add(uButton(PreferenceItem.RECIPE_A11Y, safeString(R.string.sg_recipe_a11y_title), R.drawable.outline_shield_check))
+@@ -183,8 +181,6 @@
+             items.add(uButton(PreferenceItem.RECIPE_COMPARE, safeString(R.string.SafeGramRecipeCompareTitle), R.drawable.outline_shield_check))
+         }
+         items.add(uButton(PreferenceItem.VISUAL_LAYERS, safeString(R.string.sg_visual_layers_title), R.drawable.msg_openin))
+-        items.add(uButton(PreferenceItem.DRAFT_OUTLINE, safeString(R.string.SafeGramOutlineTitle), R.drawable.msg_discussion))
+-        items.add(uButton(PreferenceItem.TEXT_WORKSHOP, safeString(R.string.SafeGramWorkshopTitle), R.drawable.msg_discussion))
+         parentActivity?.let { activity ->
+             val hookSnapshot = SafeHookUi.snapshot(activity)
+             val screens = CenterPack(hookSnapshot.configured, hookSnapshot.enabled)
+@@ -355,6 +351,10 @@
+                 presentFragment(io.safegram.plugins.privacy.SafeGramPackPrivacyActivity())
+                 return
+             }
++            PreferenceItem.PLUGIN_WORKSHOP.id -> {
++                presentFragment(io.safegram.plugins.workshop.SafeGramPluginWorkshopActivity())
++                return
++            }
+             PreferenceItem.RECIPE_AUDIT.id -> {
+                 if (Build.VERSION.SDK_INT >= 26) {
+                     presentFragment(io.safegram.plugins.recipe.SafeGramRecipeAuditActivity())
