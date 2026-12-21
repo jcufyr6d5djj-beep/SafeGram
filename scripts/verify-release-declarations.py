@@ -69,6 +69,10 @@ def check_manifest(tree):
     app = apps[0]
     require(app.get(ANDROID + "name") in APPLICATION_LOADER, "Unexpected application bootstrap class.")
     require(app.get(ANDROID + "allowBackup") == "false", "App backups must be disabled.")
+    require(app.get(ANDROID + "fullBackupContent") == "@xml/safegram_no_backup",
+            "Merged manifest must retain SafeGram's legacy backup rules.")
+    require(app.get(ANDROID + "dataExtractionRules") == "@xml/safegram_no_transfer",
+            "Merged manifest must retain SafeGram's Android 12+ extraction rules.")
     require(app.get(ANDROID + "debuggable", "false") == "false", "This variant must not be debuggable.")
 
     processes = set(PRIVATE_WORKERS.values())

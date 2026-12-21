@@ -1,0 +1,31 @@
+diff --git a/TMessagesProj/src/main/res/xml/safegram_no_backup.xml b/TMessagesProj/src/main/res/xml/safegram_no_backup.xml
+index 9b2baf7..bcdc971 100644
+--- a/TMessagesProj/src/main/res/xml/safegram_no_backup.xml
++++ b/TMessagesProj/src/main/res/xml/safegram_no_backup.xml
+@@ -4,4 +4,8 @@
+         <exclude domain="database" path="." />
+         <exclude domain="sharedpref" path="." />
+         <exclude domain="external" path="." />
++        <exclude domain="device_root" path="." />
++        <exclude domain="device_file" path="." />
++        <exclude domain="device_database" path="." />
++        <exclude domain="device_sharedpref" path="." />
+ </full-backup-content>
+diff --git a/Tools/safegram/settings-export-minimization-test/check-boundaries.py b/Tools/safegram/settings-export-minimization-test/check-boundaries.py
+index 47e4bad..8f52cfb 100644
+--- a/Tools/safegram/settings-export-minimization-test/check-boundaries.py
++++ b/Tools/safegram/settings-export-minimization-test/check-boundaries.py
+@@ -53,9 +53,11 @@ def excludes_only(node, expected):
+         and {item.get("domain") for item in node} == expected
+ 
+ 
+-check(excludes_only(ET.parse(root / "res/xml/safegram_no_backup.xml").getroot(), base_domains),
+-      "Legacy backup XML must keep root exclusions for all legacy app domains.")
++legacy = ET.parse(root / "res/xml/safegram_no_backup.xml").getroot()
++check(legacy.tag == "full-backup-content" and excludes_only(legacy, base_domains | device_domains),
++      "Legacy backup rules must explicitly exclude regular and device-protected app domains.")
+ rules = ET.parse(root / "res/xml/safegram_no_transfer.xml").getroot()
++check(rules.tag == "data-extraction-rules", "Expected the Android 12+ extraction rules document.")
+ for section_name in ("cloud-backup", "device-transfer"):
+     check(excludes_only(rules.find(section_name), base_domains | device_domains),
+           "Android 12+ rules must independently exclude all app and device-protected domains.")

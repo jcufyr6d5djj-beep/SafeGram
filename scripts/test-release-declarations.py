@@ -17,7 +17,8 @@ WORKER = "io.safegram.plugins.PluginWorker"
 PARSER = "io.safegram.plugins.SafeVisualPluginService"
 CHECKER = "io.safegram.runner.CheckService"
 VARIANT = f"""<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{PACKAGE}">
-  <application android:name="org.telegram.messenger.ApplicationLoader" android:allowBackup="false" android:debuggable="false">
+  <application android:name="org.telegram.messenger.ApplicationLoader" android:allowBackup="false" android:debuggable="false"
+      android:fullBackupContent="@xml/safegram_no_backup" android:dataExtractionRules="@xml/safegram_no_transfer">
     <service android:name="{WORKER}" android:isolatedProcess="true" android:exported="false" android:process=":safegram_plugin" />
     <service android:name="{PARSER}" android:isolatedProcess="true" android:exported="false" android:process=":safegram_visual_parser" />
     <service android:name="{CHECKER}" android:exported="false" />
@@ -105,6 +106,22 @@ class ReleaseDeclarationsTest(unittest.TestCase):
             self.app.set(ANDROID + attr, "true")
             self.reject("check_manifest", self.tree)
             self.app.set(ANDROID + attr, value)
+
+    def test_both_backup_rule_references_are_explicit(self):
+        for attr in ("fullBackupContent", "dataExtractionRules"):
+            with self.subTest(attribute=attr):
+                previous = self.app.attrib.pop(ANDROID + attr)
+                self.reject("check_manifest", self.tree)
+                self.app.set(ANDROID + attr, previous)
+
+    def test_unexpected_backup_rule_references_are_not_accepted(self):
+        for attr, wrong in (("fullBackupContent", "@xml/safegram_no_transfer"),
+                            ("dataExtractionRules", "@xml/unrelated_transfer_rules")):
+            with self.subTest(attribute=attr):
+                previous = self.app.get(ANDROID + attr)
+                self.app.set(ANDROID + attr, wrong)
+                self.reject("check_manifest", self.tree)
+                self.app.set(ANDROID + attr, previous)
 
     def test_variant_mismatch(self):
         self.reject("check_build_config", CONFIG, "example.other")
