@@ -1,0 +1,436 @@
+diff --git a/Tools/safegram/draft-confirmation-test/DraftGrantGenerationTest.java b/Tools/safegram/draft-confirmation-test/DraftGrantGenerationTest.java
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/draft-confirmation-test/DraftGrantGenerationTest.java
+@@ -0,0 +1,71 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import android.content.Context;
++import io.safegram.plugins.SafeAbilityPolicy.Group;
++import io.safegram.plugins.SafeDraftTools.Action;
++import io.safegram.plugins.SafeHookPolicy.Event;
++import java.nio.charset.StandardCharsets;
++import java.util.concurrent.atomic.AtomicInteger;
++
++public final class DraftGrantGenerationTest {
++    private static int checks;
++    private static void check(boolean ok, String message) {
++        checks++;
++        if (!ok) throw new AssertionError(message);
++    }
++
++    public static void main(String[] ignored) {
++        Context app = new Context();
++        AtomicInteger commits = new AtomicInteger();
++        SafeAbilityGrants.HostAction edit = () -> { commits.incrementAndGet(); return true; };
++        SafeHookUi.DraftTrimEdit trim = () -> { commits.incrementAndGet(); return true; };
++        long draft = SafeAbilityPolicy.review(
++                "safegram-tools-v1\ntrim=request\nword_count=request\n".getBytes(StandardCharsets.US_ASCII));
++        long hooks = SafeHookPolicy.review(
++                "safegram-hooks-v1\nopen_chats=hint\ndraft_preview=trim\n".getBytes(StandardCharsets.US_ASCII));
++
++        SafeAbilityGrants.install(app, draft);
++        var disabled = SafeAbilityGrants.snapshot(app, Group.DRAFT);
++        check(!disabled.draftGranted(app, Action.TRIM) && !disabled.applyDraftIfGranted(app, Action.TRIM, edit),
++                "declared alone is not edit authorization");
++        SafeAbilityGrants.setEnabled(app, Group.DRAFT, Action.TRIM.ordinal(), true);
++        SafeAbilityGrants.setEnabled(app, Group.DRAFT, Action.WORD_COUNT.ordinal(), true);
++        var confirmed = SafeAbilityGrants.snapshot(app, Group.DRAFT);
++        check(confirmed.draftGranted(app, Action.TRIM) && confirmed.draftGranted(app, Action.WORD_COUNT),
++                "exact draft pack can show granted both transform and analysis");
++        check(!confirmed.applyDraftIfGranted(app, Action.WORD_COUNT, edit) && commits.get() == 0,
++                "analysis never permits editor writes");
++        check(confirmed.applyDraftIfGranted(app, Action.TRIM, edit) && commits.get() == 1,
++                "typed confirmed transform can edit once through caller token");
++        SafeAbilityGrants.install(app, draft);
++        SafeAbilityGrants.setEnabled(app, Group.DRAFT, Action.TRIM.ordinal(), true);
++        check(!confirmed.draftGranted(app, Action.TRIM) && !confirmed.applyDraftIfGranted(app, Action.TRIM, edit)
++                && commits.get() == 1, "same authenticated bits new generation cannot reuse previous preview");
++        check(!SafeAbilityGrants.snapshot(app, Group.VISUAL).applyDraftIfGranted(app, Action.TRIM, edit),
++                "visual pack cannot authorize draft");
++
++        check(SafeHookUi.snapshot(app).replace(app, hooks), "install screen hooks");
++        check(SafeHookUi.snapshot(app).setEnabled(app, Event.CHATS, true), "authorize unrelated hook");
++        check(!SafeHookUi.snapshot(app).applyDraftTrimIfEnabled(app, trim), "other screen hook cannot authorize draft trim");
++        check(SafeHookUi.snapshot(app).setEnabled(app, Event.DRAFT_TRIM, true), "authorize actual trim hook");
++        var oldTrim = SafeHookUi.snapshot(app);
++        check(oldTrim.applyDraftTrimIfEnabled(app, trim) && commits.get() == 2, "only exact enabled hook can edit");
++        check(SafeHookUi.snapshot(app).setEnabled(app, Event.DRAFT_TRIM, false)
++                && SafeHookUi.snapshot(app).setEnabled(app, Event.DRAFT_TRIM, true), "revoke and grant");
++        check(!oldTrim.applyDraftTrimIfEnabled(app, trim) && commits.get() == 2, "hook permission ABA now blocked");
++
++        var fresh = SafeAbilityGrants.snapshot(app, Group.DRAFT);
++        StringBuilder buffer = new StringBuilder("Text");
++        SafeDraftConfirmation token = new SafeDraftConfirmation(11, buffer);
++        SafeAbilityGrants.HostAction guarded = () -> {
++            if (!token.take(11, buffer, "Text")) return false;
++            commits.incrementAndGet();
++            return true;
++        };
++        check(fresh.applyDraftIfGranted(app, Action.TRIM, guarded)
++                && !fresh.applyDraftIfGranted(app, Action.TRIM, guarded) && commits.get() == 3,
++                "real grant path uses one-shot editor token");
++        System.out.println("SafeGram draft grant generation: " + checks + " checks passed");
++    }
++}
+diff --git a/Tools/safegram/draft-confirmation-test/SafeDraftConfirmationTest.java b/Tools/safegram/draft-confirmation-test/SafeDraftConfirmationTest.java
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/draft-confirmation-test/SafeDraftConfirmationTest.java
+@@ -0,0 +1,39 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++public final class SafeDraftConfirmationTest {
++    private static int checks;
++    private static void check(boolean ok, String message) {
++        checks++;
++        if (!ok) throw new AssertionError(message);
++    }
++
++    public static void main(String[] ignored) {
++        StringBuilder editor = new StringBuilder("Draft");
++        SafeDraftConfirmation one = new SafeDraftConfirmation(7, editor);
++        check(one.take(7, editor, "Draft"), "exact buffer and revision");
++        check(!one.take(7, editor, "Draft"), "accepted confirmation is one-shot");
++
++        SafeDraftConfirmation changed = new SafeDraftConfirmation(7, editor);
++        editor.append('!');
++        check(!changed.take(7, editor, "Draft"), "unexpected same-object mutation even without watcher");
++        editor.deleteCharAt(editor.length() - 1);
++        check(!changed.take(7, editor, "Draft"), "rejected confirmation remains consumed");
++
++        SafeDraftConfirmation undone = new SafeDraftConfirmation(7, editor);
++        check(!undone.take(9, editor, "Draft"), "edit-then-undo cannot revive original preview");
++        SafeDraftConfirmation background = new SafeDraftConfirmation(7, editor);
++        check(!background.take(8, editor, "Draft"), "page lifecycle advances generation");
++        SafeDraftConfirmation identicalReplacement = new SafeDraftConfirmation(7, editor);
++        check(!identicalReplacement.take(7, new StringBuilder("Draft"), "Draft"), "equal text in another editor is not the preview");
++        SafeDraftConfirmation fieldRemoved = new SafeDraftConfirmation(7, editor);
++        check(!fieldRemoved.take(7, null, "Draft"), "removed buffer fails");
++        SafeDraftConfirmation missingExpected = new SafeDraftConfirmation(7, editor);
++        check(!missingExpected.take(7, editor, null), "missing preview text fails closed");
++        try {
++            new SafeDraftConfirmation(7, null);
++            throw new AssertionError("null editor must not create a token");
++        } catch (IllegalArgumentException expected) { checks++; }
++        System.out.println("SafeGram draft confirmation: " + checks + " checks passed");
++    }
++}
+diff --git a/Tools/safegram/draft-confirmation-test/check.sh b/Tools/safegram/draft-confirmation-test/check.sh
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/draft-confirmation-test/check.sh
+@@ -0,0 +1,33 @@
++#!/usr/bin/env bash
++# SPDX-License-Identifier: GPL-3.0-or-later
++set -eu
++here=$(cd "$(dirname "$0")" && pwd)
++root=$(cd "$here/../../.." && pwd)
++src="$root/TMessagesProj/src/main/java/io/safegram/plugins"
++out=$(mktemp -d)
++trap 'rm -rf -- "$out"' EXIT
++python3 "$here/../hook-generation-test/stubs.py" "$src/SafeHookUi.java" "$out/stubs"
++python3 - "$out/stubs/android/content/SharedPreferences.java" <<'PY'
++from pathlib import Path
++import sys
++p = Path(sys.argv[1])
++s = p.read_text()
++s = s.replace("    public Editor edit()", '''
++    public boolean getBoolean(String key, boolean fallback) { return (Boolean) values.getOrDefault(key, fallback); }
++    @SuppressWarnings("unchecked")
++    public java.util.Set<String> getStringSet(String key, java.util.Set<String> fallback) {
++        return (java.util.Set<String>) values.getOrDefault(key, fallback);
++    }
++    public Editor edit()''')
++s = s.replace("        public Editor putLong", '''
++        public Editor putBoolean(String key, boolean value) { writes.put(key, value); return this; }
++        public Editor putStringSet(String key, java.util.Set<String> value) { writes.put(key, value); return this; }
++        public Editor putLong''')
++p.write_text(s)
++PY
++if command -v javac >/dev/null; then compiler=(javac); else compiler=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
++"${compiler[@]}" -encoding UTF-8 -d "$out" $(find "$out/stubs" -name '*.java' | sort) \
++    "$src/"{SafeHookUi,SafeHookPolicy,SafeAbilityGrants,SafeAbilityPolicy,SafeDraftTools,SafeVisualCapabilities,PermissionLedger,SafePermissionHistory,SafeDraftConfirmation}.java \
++    "$here/"{SafeDraftConfirmationTest,DraftGrantGenerationTest}.java
++java -cp "$out" io.safegram.plugins.SafeDraftConfirmationTest
++java -cp "$out" io.safegram.plugins.DraftGrantGenerationTest
+diff --git a/TMessagesProj/src/main/res/values/safegram_draft_confirmation.xml b/TMessagesProj/src/main/res/values/safegram_draft_confirmation.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_draft_confirmation.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramDraftConfirmationChanged">Draft or permissions changed. Preview the edit again.</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_draft_confirmation.xml b/TMessagesProj/src/main/res/values-ru/safegram_draft_confirmation.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_draft_confirmation.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramDraftConfirmationChanged">Черновик или разрешения изменились. Откройте предпросмотр заново.</string>
++</resources>
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeDraftConfirmation.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeDraftConfirmation.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeDraftConfirmation.java
+@@ -0,0 +1,25 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++/** One editor confirmation for the exact rendered draft generation and buffer identity. */
++public final class SafeDraftConfirmation {
++    private final long expectedRevision;
++    private CharSequence expectedEditorBuffer;
++    private boolean consumed;
++
++    public SafeDraftConfirmation(long revision, CharSequence editorBuffer) {
++        if (editorBuffer == null) throw new IllegalArgumentException("missing editor buffer");
++        expectedRevision = revision;
++        expectedEditorBuffer = editorBuffer;
++    }
++
++    /** This does not grant editing. The caller independently holds the original active pack permit. */
++    public synchronized boolean take(long revision, CharSequence editorBuffer, String expectedText) {
++        if (consumed) return false;
++        consumed = true;
++        CharSequence original = expectedEditorBuffer;
++        expectedEditorBuffer = null;
++        return expectedRevision == revision && original == editorBuffer
++                && expectedText != null && expectedText.contentEquals(original);
++    }
++}
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeAbilityGrants.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeAbilityGrants.java
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeAbilityGrants.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeAbilityGrants.java
+@@ -96,6 +96,21 @@
+             }
+         }
+ 
++        public boolean draftGranted(Context context, SafeDraftTools.Action action) {
++            synchronized (SafeAbilityGrants.class) {
++                return context != null && group == Group.DRAFT && action != null && current()
++                        && granted(context, group, action.ordinal());
++            }
++        }
++
++        /** Only an explicitly confirmed built-in draft edit; analyses and runtime are not write paths. */
++        public boolean applyDraftIfGranted(Context context, SafeDraftTools.Action action, HostAction edit) {
++            synchronized (SafeAbilityGrants.class) {
++                return action != null && !action.analysis && edit != null
++                        && draftGranted(context, action) && edit.apply();
++            }
++        }
++
+         /** Only for an already granted built-in visual control; never a runtime entry point. */
+         public boolean applyIfGranted(Context context, int index, HostAction edit) {
+             synchronized (SafeAbilityGrants.class) {
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java
+@@ -51,6 +51,9 @@
+         return new HookSnapshot(app, revision, configured, readEnabled(app, configured));
+     }
+ 
++    @FunctionalInterface
++    public interface DraftTrimEdit { boolean apply(); }
++
+     public static final class HookSnapshot {
+         public final long configured, enabled;
+         private final Context app;
+@@ -76,6 +79,13 @@
+         public boolean isEnabled(Context context, SafeHookPolicy.Event event) {
+             synchronized (SafeHookUi.class) {
+                 return event != null && current(context) && (enabled & event.bit) != 0;
++            }
++        }
++
++        /** Only for the confirmed built-in Trim preview, never for an arbitrary hook or runtime. */
++        public boolean applyDraftTrimIfEnabled(Context context, DraftTrimEdit edit) {
++            synchronized (SafeHookUi.class) {
++                return edit != null && isEnabled(context, SafeHookPolicy.Event.DRAFT_TRIM) && edit.apply();
+             }
+         }
+ 
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+@@ -32705,6 +32705,7 @@
+ 
+     @Override
+     public void onPause() {
++        safeGramDraftRevision++;
+         if (quickTilesMenu != null) quickTilesMenu.dismiss(false);
+         super.onPause();
+         ChatScreenshotExportBridge.onChatPaused(this);
+@@ -33421,7 +33422,8 @@
+ 
+     private boolean safeGramDraftContextAvailable() {
+         Activity activity = getParentActivity();
+-        return activity != null && !activity.isFinishing() && chatMode == MODE_DEFAULT
++        return activity != null && !activity.isFinishing() && !activity.isDestroyed()
++                && !isPaused() && !isFinished && chatMode == MODE_DEFAULT
+                 && currentEncryptedChat == null && chatActivityEnterView != null
+                 && chatActivityEnterView.getEditField() != null
+                 && chatActivityEnterView.getFieldText() != null && !chatActivityEnterView.isEditingMessage()
+@@ -33440,11 +33442,17 @@
+         Activity activity = getParentActivity();
+         var actions = new java.util.ArrayList<io.safegram.plugins.SafeDraftTools.Action>();
+         var labels = new java.util.ArrayList<CharSequence>();
+-        long allowed = io.safegram.plugins.SafeAbilityGrants.enabled(activity, io.safegram.plugins.SafeAbilityPolicy.Group.DRAFT);
++        final var draftPack = io.safegram.plugins.SafeAbilityGrants.snapshot(activity,
++                io.safegram.plugins.SafeAbilityPolicy.Group.DRAFT);
++        final var screenHooks = io.safegram.plugins.SafeHookUi.snapshot(activity);
++        final boolean hookTrim = screenHooks.isEnabled(activity, io.safegram.plugins.SafeHookPolicy.Event.DRAFT_TRIM);
++        final int menuAccount = currentAccount;
++        final long menuDialog = getDialogId(), menuTopic = getTopicId(), menuRevision = safeGramDraftRevision;
++        final var menuComposer = chatActivityEnterView;
+         boolean ru = io.safegram.SafeGramStrings.isRussian();
+         for (var action : io.safegram.plugins.SafeDraftTools.Action.values()) {
+-            if ((allowed & (1L << action.ordinal())) == 0 && !(action == io.safegram.plugins.SafeDraftTools.Action.TRIM
+-                    && isSafeGramDraftTrimAvailable())) continue;
++            if ((draftPack.enabled & (1L << action.ordinal())) == 0
++                    && !(hookTrim && action == io.safegram.plugins.SafeDraftTools.Action.TRIM)) continue;
+             actions.add(action);
+             labels.add(ru ? action.labelRu : action.labelEn);
+         }
+@@ -33455,10 +33463,14 @@
+                     if (which < 0 || which >= actions.size()) return;
+                     final var action = actions.get(which);
+                     AndroidUtilities.runOnUIThread(() -> {
+-                        if (action == io.safegram.plugins.SafeDraftTools.Action.TRIM && isSafeGramDraftTrimAvailable()) {
+-                            previewSafeGramDraftTrim();
++                        if (!safeGramDraftContextAvailable() || !isLastFragment() || getParentActivity() != activity
++                                || currentAccount != menuAccount || getDialogId() != menuDialog || getTopicId() != menuTopic
++                                || chatActivityEnterView != menuComposer || safeGramDraftRevision != menuRevision) return;
++                        // Do not switch a rendered action to a newly available permission source.
++                        if (action == io.safegram.plugins.SafeDraftTools.Action.TRIM && hookTrim) {
++                            previewSafeGramDraftTrim(screenHooks);
+                         } else {
+-                            previewSafeGramDraftAction(action);
++                            previewSafeGramDraftAction(action, draftPack);
+                         }
+                     });
+                 })
+@@ -33473,11 +33485,21 @@
+                 && text.getSpans(0, text.length(), org.telegram.ui.Components.AnimatedEmojiSpan.class).length == 0;
+     }
+ 
+-    private void previewSafeGramDraftAction(io.safegram.plugins.SafeDraftTools.Action action) {
++    private void safeGramDraftConfirmationChanged() {
++        if (safeGramDraftContextAvailable() && isLastFragment() && BulletinFactory.canShowBulletin(this)) {
++            BulletinFactory.of(this).createSimpleBulletin(R.raw.info,
++                    io.safegram.SafeGramStrings.text(R.string.SafeGramDraftConfirmationChanged), 2).show();
++        }
++    }
++
++    private void previewSafeGramDraftAction(io.safegram.plugins.SafeDraftTools.Action action,
++                                           io.safegram.plugins.SafeAbilityGrants.PackSnapshot pack) {
+         if (!safeGramDraftContextAvailable() || !isLastFragment()) return;
+         final Activity activity = getParentActivity();
+-        final var group = io.safegram.plugins.SafeAbilityPolicy.Group.DRAFT;
+-        if (!io.safegram.plugins.SafeAbilityGrants.granted(activity, group, action.ordinal())) return;
++        if (!pack.draftGranted(activity, action)) {
++            safeGramDraftConfirmationChanged();
++            return;
++        }
+         final var composer = chatActivityEnterView;
+         final var field = composer.getEditField();
+         final var buffer = field.getText();
+@@ -33497,17 +33519,24 @@
+                 .setMessage(explanation + "\n\n" + (usable ? result : io.safegram.SafeGramStrings.text(
+                     plain || action.analysis ? R.string.SafeGramDraftNoChange : R.string.SafeGramDraftPlainOnly)));
+         if (usable && !action.analysis) {
++            final var confirmation = new io.safegram.plugins.SafeDraftConfirmation(safeGramDraftRevision, buffer);
+             builder.setNegativeButton(getString(R.string.Cancel), null);
+             builder.setPositiveButton(io.safegram.SafeGramStrings.text(R.string.SafeGramDraftTrimApply), (dlg, which) -> {
+                 if (!safeGramDraftContextAvailable() || getParentActivity() != activity || !isLastFragment()
+                         || currentAccount != account || getDialogId() != dialog || getTopicId() != topic
+-                        || chatActivityEnterView != composer || composer.getEditField() != field || field.getText() != buffer
+-                        || !source.contentEquals(buffer) || !safeGramPlainDraft(buffer)
+-                        || result.length() > getMessagesController().maxMessageLength
+-                        || !io.safegram.plugins.SafeAbilityGrants.granted(activity, group, action.ordinal())) return;
+-                // Only the user-confirmed editor replacement; no send operation.
+-                // Host API suppresses the text watcher's send-on-Enter path.
+-                composer.setFieldText(result, true, true);
++                        || chatActivityEnterView != composer || composer.getEditField() != field) return;
++                boolean applied = pack.applyDraftIfGranted(activity, action, () -> {
++                    if (!confirmation.take(safeGramDraftRevision, field.getText(), source)
++                            || !safeGramPlainDraft(buffer)
++                            || result.length() > getMessagesController().maxMessageLength) return false;
++                    // Only the user-confirmed editor replacement; suppress any send-on-Enter path.
++                    composer.setFieldText(result, true, true);
++                    return true;
++                });
++                if (!applied) {
++                    safeGramDraftConfirmationChanged();
++                    return;
++                }
+                 final long appliedRevision = safeGramDraftRevision;
+                 if (!result.contentEquals(field.getText()) || !BulletinFactory.canShowBulletin(this)) return;
+                 BulletinFactory.of(this).createUndoBulletin(
+@@ -33539,14 +33568,22 @@
+                     & io.safegram.plugins.SafeHookPolicy.Event.DRAFT_TRIM.bit) != 0;
+     }
+ 
+-    private void previewSafeGramDraftTrim() {
+-        if (!isSafeGramDraftTrimAvailable() || !isLastFragment()) return;
++    private void previewSafeGramDraftTrim(io.safegram.plugins.SafeHookUi.HookSnapshot pack) {
++        if (!safeGramDraftContextAvailable() || !isLastFragment()) return;
+         final Activity activity = getParentActivity();
++        if (!pack.isEnabled(activity, io.safegram.plugins.SafeHookPolicy.Event.DRAFT_TRIM)) {
++            safeGramDraftConfirmationChanged();
++            return;
++        }
+         final var composer = chatActivityEnterView;
+         final var field = composer.getEditField();
++        final var buffer = field.getText();
++        if (buffer == null || buffer.length() > io.safegram.plugins.SafeDraftTools.MAX_INPUT) return;
++        final int account = currentAccount;
+         final long dialog = getDialogId();
+         final long topic = getTopicId();
+-        final String source = field.getText().toString();
++        final String source = buffer.toString();
++        final var editableConfirmation = new io.safegram.plugins.SafeDraftConfirmation(safeGramDraftRevision, buffer);
+         final int[] range = io.safegram.plugins.SafeDraftTrim.range(source);
+         if (range == null) {
+             if (BulletinFactory.canShowBulletin(this)) {
+@@ -33561,17 +33598,23 @@
+         confirmation.setMessage(source.substring(range[0], range[1]));
+         confirmation.setNegativeButton(getString(R.string.Cancel), null);
+         confirmation.setPositiveButton(io.safegram.SafeGramStrings.text(R.string.SafeGramDraftTrimApply), (dialogInterface, which) -> {
+-            if (!isSafeGramDraftTrimAvailable() || getParentActivity() != activity || !isLastFragment()
+-                    || getDialogId() != dialog || getTopicId() != topic || chatActivityEnterView != composer
+-                    || composer.getEditField() != field || !source.contentEquals(field.getText())) return;
+-            // Keep Android text spans inside the retained slice. Do not call send or auto-submit.
+-            field.beginBatchEdit();
+-            try {
+-                if (range[1] < source.length()) field.getText().delete(range[1], source.length());
+-                if (range[0] > 0) field.getText().delete(0, range[0]);
+-            } finally {
+-                field.endBatchEdit();
+-            }
++            if (!safeGramDraftContextAvailable() || getParentActivity() != activity || !isLastFragment()
++                    || currentAccount != account || getDialogId() != dialog || getTopicId() != topic
++                    || chatActivityEnterView != composer || composer.getEditField() != field) return;
++            boolean applied = pack.applyDraftTrimIfEnabled(activity, () -> {
++                if (!editableConfirmation.take(safeGramDraftRevision, field.getText(), source)
++                        || android.view.inputmethod.BaseInputConnection.getComposingSpanStart(buffer) >= 0) return false;
++                // Keep Android text spans inside the retained slice. Do not call send or auto-submit.
++                field.beginBatchEdit();
++                try {
++                    if (range[1] < source.length()) buffer.delete(range[1], source.length());
++                    if (range[0] > 0) buffer.delete(0, range[0]);
++                } finally {
++                    field.endBatchEdit();
++                }
++                return true;
++            });
++            if (!applied) safeGramDraftConfirmationChanged();
+         });
+         showDialog(confirmation.create());
+     }

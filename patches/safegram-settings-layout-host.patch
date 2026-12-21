@@ -1,0 +1,628 @@
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/BasePreferencesActivity.kt b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/BasePreferencesActivity.kt
+index 0e9184a..f98c525 100644
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/BasePreferencesActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/BasePreferencesActivity.kt
+@@ -200,7 +200,7 @@ abstract class BasePreferencesActivity : BaseFragment() {
+ 
+     protected open fun initializeOptionStrings() {}
+ 
+-    fun scrollToItem(itemId: Int) {
++    open fun scrollToItem(itemId: Int) {
+         if (!::listView.isInitialized) return
+         val position = listView.findPositionByItemId(itemId)
+         if (position in 0 until (listView.adapter?.itemCount ?: 0)) {
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/MainPreferencesActivity.kt b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/MainPreferencesActivity.kt
+index 317b725..6cc749c 100644
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/MainPreferencesActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/MainPreferencesActivity.kt
+@@ -15,9 +15,15 @@
+ package com.exteragram.messenger.preferences
+ 
+ import io.safegram.SafeGramStrings.text as safeString
++import io.safegram.navigation.SettingsLayout
++import io.safegram.navigation.SettingsLayout.Density
++import io.safegram.navigation.SettingsLayout.Group
++import io.safegram.navigation.SettingsLayoutPreferences
++import io.safegram.navigation.SettingsShortcuts
++import io.safegram.navigation.SettingsShortcuts.Route
++import io.safegram.navigation.SettingsShortcutsPreferences
+ import android.content.Context
+ import android.graphics.Color
+-import android.graphics.PorterDuff
+ import android.graphics.drawable.GradientDrawable
+ import android.util.TypedValue
+ import android.view.Gravity
+@@ -48,7 +54,6 @@ import org.telegram.ui.ActionBar.ActionBar
+ import org.telegram.ui.ActionBar.Theme
+ import org.telegram.ui.ActionBar.ThemeBind
+ import org.telegram.ui.Cells.HeaderCell
+-import org.telegram.ui.Cells.TextCell
+ import org.telegram.ui.Components.ItemOptions
+ import org.telegram.ui.Components.LayoutHelper
+ import org.telegram.ui.Components.UItem
+@@ -75,13 +80,18 @@ class MainPreferencesActivity : BasePreferencesActivity(), NotificationCenter.No
+         SAFEGRAM_SOURCE,
+         ACCESSIBILITY_CATEGORY,
+         SAFEGRAM_SHORTCUTS,
+-        SAFEGRAM_SUPPORT;
++        SAFEGRAM_SUPPORT,
++        SAFEGRAM_SETTINGS_LAYOUT,
++        SAFEGRAM_ALL_SECTIONS;
+ 
+         val id: Int = ordinal + 1
+     }
+ 
+     private lateinit var headerSettingsCell: HeaderSettingsCell
+     private var communityRequested = false
++    private lateinit var settingsLayout: SettingsLayout
++    private lateinit var settingsShortcuts: SettingsShortcuts
++    private var showAdditionalSections = false
+ 
+     override fun getTitle(): String = safeString(R.string.safegram_settings_title)
+     override fun needHideTitle(): Boolean = true
+@@ -97,9 +107,11 @@ class MainPreferencesActivity : BasePreferencesActivity(), NotificationCenter.No
+     }
+ 
+     override fun createView(context: Context): View {
++        settingsLayout = SettingsLayoutPreferences.open(context)
++        settingsShortcuts = SettingsShortcutsPreferences.open(context)
+         headerSettingsCell = createBrandHeader(context)
+         fragmentView = super.createView(context)
+-        listView.setSections(dp(16f), dp(getSectionRadiusDp().toFloat()).toFloat(), false)
++        listView.setSections(dp(SettingsHomeMetrics.OUTER_INSET_DP.toFloat()), dp(getSectionRadiusDp().toFloat()).toFloat(), false)
+         if (parentLayout?.isRightLayout == true) actionBar.setBackButtonImage(R.drawable.ic_ab_close)
+         return fragmentView
+     }
+@@ -173,58 +185,107 @@ class MainPreferencesActivity : BasePreferencesActivity(), NotificationCenter.No
+         }
+ 
+     private fun navigationRow(
+-        item: PreferenceItem, title: String, icon: Int, top: Int, bottom: Int, alias: String,
++        density: Density, item: PreferenceItem, title: String, icon: Int, top: Int, bottom: Int, alias: String,
+         hasDivider: Boolean = true, supportingText: String? = null, value: String? = null,
+-    ): UItem = uButton(item, title, icon, value = value, subtext = supportingText, showDivider = hasDivider, linkAlias = alias)
+-        .apply { if (supportingText == null) intValue = 52 }
+-        .onBind { view ->
+-            (view as? TextCell)?.let { row ->
+-                row.setColorfulIcon(top, bottom, icon, false)
+-                row.getImageView().apply {
+-                    setColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN)
+-                    translationY = 0f
+-                }
+-            }
+-        }
++    ): UItem = SettingsHomeNavigationRow.item(item.id, title, supportingText ?: value, icon, top, bottom, density, hasDivider)
++        .setSearchable(this).setLinkAlias(alias, this)
+ 
+     override fun fillItems(items: ArrayList<UItem>, adapter: UniversalAdapter) {
++        val home = settingsLayout.snapshot()
++        val density = home.density
++        if (home.hiddenGroups.isEmpty()) showAdditionalSections = false
+         items.add(UItem.asCustomShadow(headerSettingsCell, LayoutHelper.WRAP_CONTENT).setId(PreferenceItem.HEADER_CELL.id))
+ 
+         items.add(sectionTitle(getString(R.string.Categories)))
+-        items.add(navigationRow(PreferenceItem.SAFEGRAM_SHORTCUTS, safeString(R.string.safegram_shortcuts_title),
++        items.add(navigationRow(density, PreferenceItem.SAFEGRAM_SETTINGS_LAYOUT, safeString(R.string.sg_settings_layout_title),
++            R.drawable.msg_customize, 0xFF45649C.toInt(), 0xFF2C4675.toInt(), "safegramSettingsLayout",
++            supportingText = safeString(R.string.sg_settings_layout_summary)))
++        items.add(navigationRow(density, PreferenceItem.SAFEGRAM_SHORTCUTS, safeString(R.string.safegram_shortcuts_title),
+             R.drawable.msg_fave, 0xFF335EA3.toInt(), 0xFF284778.toInt(), "safegramShortcuts",
+             supportingText = safeString(R.string.safegram_shortcuts_summary)))
+-        items.add(navigationRow(PreferenceItem.GENERAL_CATEGORY, getString(R.string.General),
++        items.add(navigationRow(density, PreferenceItem.GENERAL_CATEGORY, getString(R.string.General),
+             R.drawable.msg_media, 0xFF526378.toInt(), 0xFF36485D.toInt(), "general"))
+-        items.add(navigationRow(PreferenceItem.APPEARANCE_CATEGORY, getString(R.string.Appearance),
++        items.add(navigationRow(density, PreferenceItem.APPEARANCE_CATEGORY, getString(R.string.Appearance),
+             R.drawable.msg_theme, 0xFF425FB8.toInt(), 0xFF2F479B.toInt(), "appearance"))
+-        items.add(navigationRow(PreferenceItem.ACCESSIBILITY_CATEGORY, safeString(R.string.safegram_comfort_title),
++        items.add(navigationRow(density, PreferenceItem.ACCESSIBILITY_CATEGORY, safeString(R.string.safegram_comfort_title),
+             R.drawable.safegram_accessibility, 0xFF335EA3.toInt(), 0xFF284778.toInt(), "accessibility",
++            hasDivider = home.visible(Group.CHAT_TOOLS) || home.visible(Group.OTHER) || home.hiddenGroups.isNotEmpty(),
+             supportingText = safeString(R.string.safegram_comfort_summary)))
+-        items.add(navigationRow(PreferenceItem.CHATS_CATEGORY, getString(R.string.SearchAllChatsShort),
+-            R.drawable.msg_discussion, 0xFF146B88.toInt(), 0xFF105172.toInt(), "chats"))
+-        items.add(navigationRow(PreferenceItem.OTHER_CATEGORY, getString(R.string.LocalOther),
+-            R.drawable.msg_fave, 0xFF645197.toInt(), 0xFF4D397B.toInt(), "other", hasDivider = false))
++
++        // Keep the canonical aliases in search even when these two rows are behind the local disclosure.
++        val chats = navigationRow(density, PreferenceItem.CHATS_CATEGORY, getString(R.string.SearchAllChatsShort),
++            R.drawable.msg_discussion, 0xFF146B88.toInt(), 0xFF105172.toInt(), "chats",
++            hasDivider = home.visible(Group.OTHER) || home.hiddenGroups.isNotEmpty())
++        val other = navigationRow(density, PreferenceItem.OTHER_CATEGORY, getString(R.string.LocalOther),
++            R.drawable.msg_fave, 0xFF645197.toInt(), 0xFF4D397B.toInt(), "other", hasDivider = home.hiddenGroups.isNotEmpty())
++        if (home.visible(Group.CHAT_TOOLS)) items.add(chats)
++        if (home.visible(Group.OTHER)) items.add(other)
++        if (home.hiddenGroups.isNotEmpty()) {
++            items.add(navigationRow(density, PreferenceItem.SAFEGRAM_ALL_SECTIONS,
++                safeString(if (showAdditionalSections) R.string.sg_settings_home_collapse_sections else R.string.sg_settings_home_all_sections),
++                R.drawable.msg_media, 0xFF526378.toInt(), 0xFF36485D.toInt(), "safegramAllSections",
++                hasDivider = false,
++                supportingText = if (showAdditionalSections) null else safeString(R.string.sg_settings_home_all_sections_summary)))
++        }
+         items.add(UItem.asShadow())
++        if (showAdditionalSections && home.hiddenGroups.isNotEmpty()) {
++            items.add(sectionTitle(safeString(R.string.sg_settings_home_additional_heading)))
++            if (!home.visible(Group.CHAT_TOOLS)) items.add(chats.apply { hideDivider = home.visible(Group.OTHER) })
++            if (!home.visible(Group.OTHER)) items.add(other.apply { hideDivider = true })
++            items.add(UItem.asShadow())
++        }
++
++        val favorites = home.homeFavorites(settingsShortcuts.load())
++        if (favorites.isNotEmpty()) {
++            items.add(sectionTitle(safeString(R.string.sg_settings_layout_favorites)))
++            favorites.forEachIndexed { index, route ->
++                items.add(SettingsHomeNavigationRow.item(FAVORITE_ID + route.ordinal, SettingsShortcutDestinations.title(route),
++                    null, R.drawable.msg_fave, 0xFF335EA3.toInt(), 0xFF284778.toInt(), density, index < favorites.lastIndex))
++            }
++            items.add(UItem.asShadow())
++        }
+ 
++        // No layout preference gates access to protection, support, accessibility or attribution.
+         items.add(sectionTitle(safeString(R.string.safegram_ios_protection_heading)))
+-        items.add(navigationRow(PreferenceItem.PLUGINS_CATEGORY, safeString(R.string.SafeGramPluginProtection),
++        items.add(navigationRow(density, PreferenceItem.PLUGINS_CATEGORY, safeString(R.string.SafeGramPluginProtection),
+             R.drawable.outline_shield_check, 0xFF1E6D61.toInt(), 0xFF185449.toInt(), "plugins",
+             supportingText = safeString(R.string.SafeGramPresentationOnly)))
+-        items.add(navigationRow(PreferenceItem.SAFEGRAM_SUPPORT, safeString(R.string.SafeGramSupportScreenTitle),
++        items.add(navigationRow(density, PreferenceItem.SAFEGRAM_SUPPORT, safeString(R.string.SafeGramSupportScreenTitle),
+             R.drawable.outline_shield_check, 0xFF526378.toInt(), 0xFF36485D.toInt(), "safegramSupport",
+             hasDivider = false))
+         items.add(UItem.asShadow())
+ 
+         items.add(sectionTitle(safeString(R.string.safegram_ios_about_heading)))
+-        items.add(navigationRow(PreferenceItem.SAFEGRAM_SOURCE, getString(R.string.SourceCode),
++        items.add(navigationRow(density, PreferenceItem.SAFEGRAM_SOURCE, getString(R.string.SourceCode),
+             R.drawable.msg_link, 0xFF526378.toInt(), 0xFF36485D.toInt(), "safegramSource", value = "SafeGram"))
+-        items.add(navigationRow(PreferenceItem.SOURCE_CODE, safeString(R.string.SafeGramBasedOn),
++        items.add(navigationRow(density, PreferenceItem.SOURCE_CODE, safeString(R.string.SafeGramBasedOn),
+             R.drawable.msg_link, 0xFF526378.toInt(), 0xFF36485D.toInt(), "sourceCode", hasDivider = false, value = "GitHub"))
+         items.add(UItem.asShadow())
+     }
+ 
++    override fun scrollToItem(itemId: Int) {
++        if (::settingsLayout.isInitialized) {
++            val group = when (itemId) {
++                PreferenceItem.CHATS_CATEGORY.id -> Group.CHAT_TOOLS
++                PreferenceItem.OTHER_CATEGORY.id -> Group.OTHER
++                else -> null
++            }
++            if (group != null && !settingsLayout.snapshot().visible(group) && !showAdditionalSections) {
++                showAdditionalSections = true
++                listView.adapter?.update(false)
++            }
++        }
++        super.scrollToItem(itemId)
++    }
++
+     override fun onClick(item: UItem, view: View, position: Int, x: Float, y: Float) {
++        if (item.id >= FAVORITE_ID) {
++            val route = Route.values().getOrNull(item.id - FAVORITE_ID) ?: return
++            if (route in settingsLayout.snapshot().homeFavorites(settingsShortcuts.load())) {
++                SettingsShortcutDestinations.open(this, route) { listView.adapter?.update(false) }
++            }
++            return
++        }
+         if (item.id <= 0 || item.id > PreferenceItem.entries.size) return
+         val clickedItem = PreferenceItem.entries[item.id - 1]
+         when (clickedItem) {
+@@ -233,6 +294,11 @@ class MainPreferencesActivity : BasePreferencesActivity(), NotificationCenter.No
+             PreferenceItem.APPEARANCE_CATEGORY -> presentFragment(AppearancePreferencesActivity())
+             PreferenceItem.ACCESSIBILITY_CATEGORY -> presentFragment(AccessibilityPreferencesActivity())
+             PreferenceItem.SAFEGRAM_SHORTCUTS -> presentFragment(SettingsShortcutsActivity())
++            PreferenceItem.SAFEGRAM_SETTINGS_LAYOUT -> presentFragment(SettingsLayoutActivity())
++            PreferenceItem.SAFEGRAM_ALL_SECTIONS -> {
++                showAdditionalSections = !showAdditionalSections
++                listView.adapter?.update(true)
++            }
+             PreferenceItem.SAFEGRAM_SUPPORT -> presentFragment(io.safegram.plugins.diagnostics.SafeGramSupportActivity())
+             PreferenceItem.CHATS_CATEGORY -> presentFragment(ChatsPreferencesActivity())
+             PreferenceItem.PLUGINS_CATEGORY -> presentFragment(PluginsActivity())
+@@ -336,6 +402,7 @@ class MainPreferencesActivity : BasePreferencesActivity(), NotificationCenter.No
+         topInset + ActionBar.getCurrentActionBarHeight() - AndroidUtilities.dp(20f)
+ 
+     private companion object {
++        const val FAVORITE_ID = 9000
+         const val CHANNEL_USERNAME = "exteraGram"
+         const val FORUM_USERNAME = "exteraForum"
+         const val COMMUNITY_SOURCE_USERNAME = "exteraDevLog"
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/SettingsHomeNavigationRow.kt b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/SettingsHomeNavigationRow.kt
+new file mode 100644
+index 0000000..b6475d6
+--- /dev/null
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/SettingsHomeNavigationRow.kt
+@@ -0,0 +1,197 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package com.exteragram.messenger.preferences
++
++import android.content.Context
++import android.graphics.Canvas
++import android.graphics.Color
++import android.graphics.Paint
++import android.graphics.Path
++import android.graphics.drawable.GradientDrawable
++import android.text.Layout
++import android.view.Gravity
++import android.view.View
++import android.widget.Button
++import android.widget.ImageView
++import android.widget.LinearLayout
++import android.widget.TextView
++import io.safegram.navigation.SettingsLayout.Density
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.LocaleController
++import org.telegram.ui.ActionBar.Theme
++import org.telegram.ui.Components.RecyclerListView
++import org.telegram.ui.Components.UItem
++import org.telegram.ui.Components.UniversalAdapter
++import org.telegram.ui.Components.UniversalRecyclerView
++
++/** Density is a minimum, never a fixed height. Native SP text can wrap and enlarge the whole row. */
++internal object SettingsHomeMetrics {
++    const val OUTER_INSET_DP = 16
++    const val START_PADDING_DP = 14
++    const val END_PADDING_DP = 12
++    const val BADGE_DP = 34
++    const val BADGE_GAP_DP = 12
++    const val CHEVRON_DP = 16
++    const val CHEVRON_GAP_DP = 8
++
++    fun minHeight(density: Density, hasDetail: Boolean): Int =
++        maxOf(48, if (hasDetail) density.minSubtitleDp else density.minRowDp)
++
++    fun availableTextDp(viewportDp: Int): Int =
++        (viewportDp - 2 * OUTER_INSET_DP - START_PADDING_DP - END_PADDING_DP -
++            BADGE_DP - BADGE_GAP_DP - CHEVRON_DP - CHEVRON_GAP_DP).coerceAtLeast(0)
++}
++
++internal object SettingsHomeNavigationRow {
++    private data class PaintSpec(val top: Int, val bottom: Int, val verticalPaddingDp: Int)
++
++    init { UItem.UItemFactory.setup(Factory()) }
++
++    fun item(id: Int, title: CharSequence, detail: CharSequence?, icon: Int, top: Int, bottom: Int,
++        density: Density, divider: Boolean): UItem = UItem.ofFactory(Factory::class.java).apply {
++        this.id = id
++        this.text = title
++        this.subtext = detail
++        this.iconResId = icon
++        this.hideDivider = !divider
++        this.intValue = SettingsHomeMetrics.minHeight(density, !detail.isNullOrEmpty())
++        this.`object` = PaintSpec(top, bottom, if (density == Density.COMPACT) 6 else 9)
++    }
++
++    private class Factory : UItem.UItemFactory<Row>() {
++        override fun createView(context: Context, listView: RecyclerListView?, currentAccount: Int,
++            classGuid: Int, resourcesProvider: Theme.ResourcesProvider?): Row = Row(context, resourcesProvider)
++
++        override fun bindView(view: View, item: UItem, divider: Boolean, adapter: UniversalAdapter,
++            listView: UniversalRecyclerView?) {
++            (view as Row).bind(item, divider)
++        }
++
++        override fun equals(a: UItem, b: UItem): Boolean = a.id == b.id
++        override fun contentsEquals(a: UItem, b: UItem): Boolean = a.itemEquals(b)
++    }
++
++    private class Row(context: Context, private val provider: Theme.ResourcesProvider?) :
++        LinearLayout(context), Theme.Colorable {
++        private val caption = label(16f)
++        private val supporting = label(13f)
++        private val chevron = Chevron(context)
++        private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG)
++        private var drawDivider = false
++
++        private val badge = ImageView(context).apply {
++            scaleType = ImageView.ScaleType.FIT_CENTER
++            setPadding(dp(8), dp(8), dp(8), dp(8))
++            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
++        }
++
++        init {
++            orientation = HORIZONTAL
++            gravity = Gravity.CENTER_VERTICAL
++            isFocusable = true
++            setWillNotDraw(false)
++            clipChildren = false
++            addView(badge, LayoutParams(dp(SettingsHomeMetrics.BADGE_DP), dp(SettingsHomeMetrics.BADGE_DP)).apply {
++                marginEnd = dp(SettingsHomeMetrics.BADGE_GAP_DP)
++            })
++            val contents = LinearLayout(context).apply {
++                orientation = VERTICAL
++                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
++                addView(caption, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
++                addView(supporting, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
++                    topMargin = dp(3)
++                })
++            }
++            addView(contents, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
++            addView(chevron, LayoutParams(dp(SettingsHomeMetrics.CHEVRON_DP), dp(24)).apply {
++                marginStart = dp(SettingsHomeMetrics.CHEVRON_GAP_DP)
++            })
++        }
++
++        private fun label(size: Float) = TextView(context).apply {
++            setTextSize(size)
++            gravity = Gravity.START
++            setHorizontallyScrolling(false)
++            breakStrategy = Layout.BREAK_STRATEGY_HIGH_QUALITY
++            hyphenationFrequency = Layout.HYPHENATION_FREQUENCY_NORMAL
++            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
++        }
++
++        fun bind(item: UItem, divider: Boolean) {
++            val paint = item.`object` as PaintSpec
++            layoutDirection = if (LocaleController.isRTL) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
++            setPaddingRelative(dp(SettingsHomeMetrics.START_PADDING_DP), dp(paint.verticalPaddingDp),
++                dp(SettingsHomeMetrics.END_PADDING_DP), dp(paint.verticalPaddingDp))
++            minimumHeight = dp(maxOf(48, item.intValue))
++            caption.text = item.text
++            caption.typeface = AndroidUtilities.regular()
++            supporting.text = item.subtext
++            supporting.typeface = AndroidUtilities.regular()
++            supporting.visibility = if (item.subtext.isNullOrEmpty()) GONE else VISIBLE
++            LocaleController.getInstance().currentLocale?.let {
++                caption.textLocale = it
++                supporting.textLocale = it
++            }
++            contentDescription = if (item.subtext.isNullOrEmpty()) item.text else "${item.text}. ${item.subtext}"
++            badge.setImageResource(item.iconResId)
++            badge.setColorFilter(Color.WHITE)
++            badge.background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(paint.top, paint.bottom)).apply {
++                cornerRadius = dp(11).toFloat()
++                setStroke(dp(1), 0x26ffffff)
++            }
++            drawDivider = divider && !item.hideDivider
++            updateColors()
++            requestLayout()
++        }
++
++        override fun getAccessibilityClassName(): CharSequence = Button::class.java.name
++
++        override fun updateColors() {
++            caption.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, provider))
++            val muted = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, provider)
++            supporting.setTextColor(muted)
++            chevron.setStrokeColor(muted)
++            dividerPaint.color = Theme.getColor(Theme.key_divider, provider)
++            invalidate()
++        }
++
++        override fun onDraw(canvas: Canvas) {
++            super.onDraw(canvas)
++            if (!drawDivider) return
++            val start = dp(SettingsHomeMetrics.START_PADDING_DP + SettingsHomeMetrics.BADGE_DP + SettingsHomeMetrics.BADGE_GAP_DP)
++            val end = dp(SettingsHomeMetrics.END_PADDING_DP)
++            val y = height - 0.5f
++            if (layoutDirection == View.LAYOUT_DIRECTION_RTL) {
++                canvas.drawLine(end.toFloat(), y, (width - start).toFloat(), y, dividerPaint)
++            } else {
++                canvas.drawLine(start.toFloat(), y, (width - end).toFloat(), y, dividerPaint)
++            }
++        }
++    }
++
++    private class Chevron(context: Context) : View(context) {
++        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++            style = Paint.Style.STROKE
++            strokeWidth = dp(2).toFloat()
++            strokeCap = Paint.Cap.ROUND
++            strokeJoin = Paint.Join.ROUND
++        }
++        private val path = Path()
++
++        init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
++
++        fun setStrokeColor(color: Int) { paint.color = color; invalidate() }
++
++        override fun onDraw(canvas: Canvas) {
++            val cx = width / 2f
++            val cy = height / 2f
++            val direction = if (layoutDirection == LAYOUT_DIRECTION_RTL) -1f else 1f
++            path.reset()
++            path.moveTo(cx - direction * dp(2), cy - dp(4))
++            path.lineTo(cx + direction * dp(2), cy)
++            path.lineTo(cx - direction * dp(2), cy + dp(4))
++            canvas.drawPath(path, paint)
++        }
++    }
++
++    private fun dp(value: Int): Int = AndroidUtilities.dp(value.toFloat())
++}
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/SettingsShortcutDestinations.kt b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/SettingsShortcutDestinations.kt
+new file mode 100644
+index 0000000..dd3d3e7
+--- /dev/null
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/SettingsShortcutDestinations.kt
+@@ -0,0 +1,48 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package com.exteragram.messenger.preferences
++
++import com.exteragram.messenger.plugins.ui.PluginsActivity
++import com.exteragram.messenger.preferences.appearance.AccessibilityPreferencesActivity
++import com.exteragram.messenger.preferences.appearance.AccessibilityPreviewActivity
++import com.exteragram.messenger.preferences.appearance.AppearancePreferencesActivity
++import io.safegram.SafeGramStrings
++import io.safegram.appearance.AppearanceProfilesActivity
++import io.safegram.appearance.FolderStyleDialog
++import io.safegram.navigation.SettingsShortcuts.Route
++import io.safegram.plugins.catalog.SafeGramCatalogActivity
++import io.safegram.plugins.explorer.SafeGramCapabilityExplorerActivity
++import io.safegram.plugins.history.SafeGramPermissionHistoryActivity
++import io.safegram.plugins.recipe.SafeGramRecipeEditorActivity
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.BaseFragment
++
++/** Both shortcut surfaces use the same typed local destinations. */
++internal object SettingsShortcutDestinations {
++    fun title(route: Route): String = SafeGramStrings.text(when (route) {
++        Route.APPEARANCE -> R.string.safegram_shortcuts_route_appearance
++        Route.COMFORT -> R.string.safegram_comfort_title
++        Route.FOLDER_STYLE -> R.string.sg_folders_title
++        Route.APPEARANCE_PROFILES -> R.string.safegram_shortcuts_route_profiles
++        Route.ACCESSIBILITY_PREVIEW -> R.string.safegram_accessibility_preview_title
++        Route.PLUGIN_CENTER -> R.string.safegram_shortcuts_route_plugins
++        Route.PLUGIN_CATALOG -> R.string.safegram_shortcuts_route_catalog
++        Route.CAPABILITY_EXPLORER -> R.string.safegram_shortcuts_route_capabilities
++        Route.PERMISSION_HISTORY -> R.string.safegram_shortcuts_route_history
++        Route.RECIPE_EDITOR -> R.string.safegram_shortcuts_route_recipes
++    })
++
++    fun open(host: BaseFragment, route: Route, onPreviewClose: Runnable? = null) {
++        when (route) {
++            Route.APPEARANCE -> host.presentFragment(AppearancePreferencesActivity())
++            Route.COMFORT -> host.presentFragment(AccessibilityPreferencesActivity())
++            Route.FOLDER_STYLE -> FolderStyleDialog.show(host, onPreviewClose)
++            Route.APPEARANCE_PROFILES -> host.presentFragment(AppearanceProfilesActivity())
++            Route.ACCESSIBILITY_PREVIEW -> host.presentFragment(AccessibilityPreviewActivity())
++            Route.PLUGIN_CENTER -> host.presentFragment(PluginsActivity())
++            Route.PLUGIN_CATALOG -> host.presentFragment(SafeGramCatalogActivity())
++            Route.CAPABILITY_EXPLORER -> host.presentFragment(SafeGramCapabilityExplorerActivity())
++            Route.PERMISSION_HISTORY -> host.presentFragment(SafeGramPermissionHistoryActivity())
++            Route.RECIPE_EDITOR -> host.presentFragment(SafeGramRecipeEditorActivity())
++        }
++    }
++}
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/SettingsShortcutsActivity.kt b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/SettingsShortcutsActivity.kt
+index 7e896ff..4001536 100644
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/SettingsShortcutsActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/SettingsShortcutsActivity.kt
+@@ -23,22 +23,12 @@ import android.widget.LinearLayout
+ import android.widget.ScrollView
+ import android.widget.TextView
+ import androidx.core.view.ViewCompat
+-import com.exteragram.messenger.plugins.ui.PluginsActivity
+-import com.exteragram.messenger.preferences.appearance.AccessibilityPreferencesActivity
+-import com.exteragram.messenger.preferences.appearance.AccessibilityPreviewActivity
+-import com.exteragram.messenger.preferences.appearance.AppearancePreferencesActivity
+ import io.safegram.SafeGramStrings.format as safeFormat
+ import io.safegram.SafeGramStrings.text as safeString
+-import io.safegram.appearance.AppearanceProfilesActivity
+-import io.safegram.appearance.FolderStyleDialog
+ import io.safegram.navigation.SettingsShortcuts
+ import io.safegram.navigation.SettingsShortcuts.Result
+ import io.safegram.navigation.SettingsShortcuts.Route
+ import io.safegram.navigation.SettingsShortcutsPreferences
+-import io.safegram.plugins.catalog.SafeGramCatalogActivity
+-import io.safegram.plugins.explorer.SafeGramCapabilityExplorerActivity
+-import io.safegram.plugins.history.SafeGramPermissionHistoryActivity
+-import io.safegram.plugins.recipe.SafeGramRecipeEditorActivity
+ import org.telegram.messenger.AndroidUtilities
+ import org.telegram.messenger.R
+ import org.telegram.ui.ActionBar.ActionBar
+@@ -82,32 +72,10 @@ class SettingsShortcutsActivity : BaseFragment() {
+ 
+     private fun openRoute(route: Route) {
+         panel?.hideKeyboard()
+-        when (route) {
+-            Route.APPEARANCE -> presentFragment(AppearancePreferencesActivity())
+-            Route.COMFORT -> presentFragment(AccessibilityPreferencesActivity())
+-            Route.FOLDER_STYLE -> FolderStyleDialog.show(this) { panel?.refresh() }
+-            Route.APPEARANCE_PROFILES -> presentFragment(AppearanceProfilesActivity())
+-            Route.ACCESSIBILITY_PREVIEW -> presentFragment(AccessibilityPreviewActivity())
+-            Route.PLUGIN_CENTER -> presentFragment(PluginsActivity())
+-            Route.PLUGIN_CATALOG -> presentFragment(SafeGramCatalogActivity())
+-            Route.CAPABILITY_EXPLORER -> presentFragment(SafeGramCapabilityExplorerActivity())
+-            Route.PERMISSION_HISTORY -> presentFragment(SafeGramPermissionHistoryActivity())
+-            Route.RECIPE_EDITOR -> presentFragment(SafeGramRecipeEditorActivity())
+-        }
++        SettingsShortcutDestinations.open(this, route) { panel?.refresh() }
+     }
+ 
+-    private fun title(route: Route): String = safeString(when (route) {
+-        Route.APPEARANCE -> R.string.safegram_shortcuts_route_appearance
+-        Route.COMFORT -> R.string.safegram_comfort_title
+-        Route.FOLDER_STYLE -> R.string.sg_folders_title
+-        Route.APPEARANCE_PROFILES -> R.string.safegram_shortcuts_route_profiles
+-        Route.ACCESSIBILITY_PREVIEW -> R.string.safegram_accessibility_preview_title
+-        Route.PLUGIN_CENTER -> R.string.safegram_shortcuts_route_plugins
+-        Route.PLUGIN_CATALOG -> R.string.safegram_shortcuts_route_catalog
+-        Route.CAPABILITY_EXPLORER -> R.string.safegram_shortcuts_route_capabilities
+-        Route.PERMISSION_HISTORY -> R.string.safegram_shortcuts_route_history
+-        Route.RECIPE_EDITOR -> R.string.safegram_shortcuts_route_recipes
+-    })
++    private fun title(route: Route): String = SettingsShortcutDestinations.title(route)
+ 
+     private enum class Edit { UP, DOWN, REMOVE }
+ 
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_settings_home.xml b/TMessagesProj/src/main/res/values-ru/safegram_settings_home.xml
+new file mode 100644
+index 0000000..d8c4aa0
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_settings_home.xml
+@@ -0,0 +1,6 @@
++<resources>
++    <string name="sg_settings_home_all_sections">Все разделы</string>
++    <string name="sg_settings_home_all_sections_summary">Показать дополнительные разделы, скрытые на главной странице настроек.</string>
++    <string name="sg_settings_home_collapse_sections">Свернуть дополнительные разделы</string>
++    <string name="sg_settings_home_additional_heading">Дополнительные разделы</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values/safegram_settings_home.xml b/TMessagesProj/src/main/res/values/safegram_settings_home.xml
+new file mode 100644
+index 0000000..598a148
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_settings_home.xml
+@@ -0,0 +1,6 @@
++<resources>
++    <string name="sg_settings_home_all_sections">All sections</string>
++    <string name="sg_settings_home_all_sections_summary">Show the additional sections hidden on Settings home.</string>
++    <string name="sg_settings_home_collapse_sections">Collapse additional sections</string>
++    <string name="sg_settings_home_additional_heading">Additional sections</string>
++</resources>
+diff --git a/Tools/safegram-tests/SettingsHomeLayoutHostTest.kt b/Tools/safegram-tests/SettingsHomeLayoutHostTest.kt
+new file mode 100644
+index 0000000..cc9a63d
+--- /dev/null
++++ b/Tools/safegram-tests/SettingsHomeLayoutHostTest.kt
+@@ -0,0 +1,52 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package com.exteragram.messenger.preferences
++
++import io.safegram.navigation.SettingsLayout
++import io.safegram.navigation.SettingsLayout.Density
++import io.safegram.navigation.SettingsLayout.Group
++import io.safegram.navigation.SettingsShortcuts.Route
++
++private class LocalPrefs : SettingsLayout.Backend {
++    var value: String? = null
++    var writes = 0
++    override fun read() = value
++    override fun write(encoded: String?) {
++        value = encoded
++        writes++
++    }
++}
++
++fun main() {
++    check(SettingsHomeMetrics.availableTextDp(320) == 192)
++    check(SettingsHomeMetrics.availableTextDp(360) == 232)
++    for (width in 320..780) check(SettingsHomeMetrics.availableTextDp(width) >= 192)
++    check(SettingsHomeMetrics.minHeight(Density.COMPACT, false) == 48)
++    check(SettingsHomeMetrics.minHeight(Density.COMPACT, true) == 64)
++    check(SettingsHomeMetrics.minHeight(Density.COMFORTABLE, false) == 56)
++    check(SettingsHomeMetrics.minHeight(Density.COMFORTABLE, true) == 72)
++    val backend = LocalPrefs()
++    val home = SettingsLayout(backend)
++    val draft = home.draft()
++    draft.setDensity(Density.COMPACT)
++    draft.setGroupVisible(Group.CHAT_TOOLS, false)
++    draft.setGroupVisible(Group.OTHER, false)
++    draft.setShowFavorites(true)
++    draft.setFavoriteVisible(Route.RECIPE_EDITOR, false)
++    // A preview can be dropped/backed out without writing the settings home.
++    check(backend.writes == 0 && home.snapshot().density == Density.COMFORTABLE)
++    check(home.snapshot().visible(Group.CHAT_TOOLS))
++    check(home.save(draft) == SettingsLayout.Result.SAVED)
++    val saved = home.snapshot()
++    check(saved.density == Density.COMPACT)
++    check(saved.hiddenGroups == setOf(Group.CHAT_TOOLS, Group.OTHER))
++    check(listOf(Group.PROTECTION, Group.SUPPORT, Group.COMFORT, Group.CUSTOMIZE, Group.ABOUT).all(saved::visible))
++    check(saved.homeFavorites(listOf(Route.FOLDER_STYLE, Route.RECIPE_EDITOR, Route.PERMISSION_HISTORY)) ==
++        listOf(Route.FOLDER_STYLE, Route.PERMISSION_HISTORY))
++    val resetPreview = home.draft()
++    check(resetPreview.resetDraft() && backend.writes == 1)
++    check(home.snapshot().density == Density.COMPACT && home.snapshot().showFavorites)
++    check(home.save(resetPreview) == SettingsLayout.Result.SAVED)
++    check(home.snapshot().density == Density.COMFORTABLE && home.snapshot().hiddenGroups.isEmpty())
++    check(home.snapshot().homeFavorites(listOf(Route.FOLDER_STYLE)).isEmpty())
++    println("SettingsHomeLayout: 320dp width budget, 48/56dp row minimum, fold/favorites, discard and explicit reset passed")
++}

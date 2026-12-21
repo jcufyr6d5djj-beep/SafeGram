@@ -1,0 +1,381 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/navigation/SettingsLayout.java b/TMessagesProj/src/main/java/io/safegram/navigation/SettingsLayout.java
+new file mode 100644
+index 0000000..5b54eb9
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/navigation/SettingsLayout.java
+@@ -0,0 +1,227 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.navigation;
++
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.EnumSet;
++import java.util.List;
++import java.util.Objects;
++import java.util.Set;
++
++/** Presentation of the app's settings index, never visibility of security or access controls themselves. */
++public final class SettingsLayout {
++    public enum Group {
++        GENERAL(false), APPEARANCE(false), COMFORT(false), CHAT_TOOLS(true), OTHER(true),
++        ABOUT(false), SHORTCUTS(false), PROTECTION(false), SUPPORT(false), CUSTOMIZE(false);
++
++        public final boolean canCollapse;
++        Group(boolean canCollapse) { this.canCollapse = canCollapse; }
++    }
++
++    public enum Density {
++        COMPACT(48, 64), COMFORTABLE(56, 72);
++
++        public final int minRowDp, minSubtitleDp;
++        Density(int minRowDp, int minSubtitleDp) {
++            this.minRowDp = minRowDp;
++            this.minSubtitleDp = minSubtitleDp;
++        }
++    }
++
++    public enum Result { SAVED, UNCHANGED, STALE, UNSUPPORTED_VERSION }
++
++    public interface Backend {
++        String read();
++        void write(String value);
++    }
++
++    public static final class Snapshot {
++        public final Density density;
++        public final boolean showFavorites, editable;
++        public final Set<Group> hiddenGroups;
++        public final Set<SettingsShortcuts.Route> hiddenFavorites;
++
++        private Snapshot(Density density, boolean showFavorites, Set<Group> groups,
++                Set<SettingsShortcuts.Route> favorites, boolean editable) {
++            this.density = density;
++            this.showFavorites = showFavorites;
++            this.editable = editable;
++            EnumSet<Group> hidden = EnumSet.noneOf(Group.class);
++            for (Group group : groups) if (group.canCollapse) hidden.add(group);
++            hiddenGroups = Collections.unmodifiableSet(hidden);
++            hiddenFavorites = Collections.unmodifiableSet(copyRoutes(favorites));
++        }
++
++        public boolean visible(Group group) {
++            return Objects.requireNonNull(group).canCollapse ? !hiddenGroups.contains(group) : true;
++        }
++
++        public boolean favoriteVisible(SettingsShortcuts.Route route) {
++            return !hiddenFavorites.contains(Objects.requireNonNull(route));
++        }
++
++        /** Reuses the real pinned list. Omitting a favorite here does not unpin it. */
++        public List<SettingsShortcuts.Route> homeFavorites(List<SettingsShortcuts.Route> pinned) {
++            if (!showFavorites) return Collections.emptyList();
++            Objects.requireNonNull(pinned);
++            List<SettingsShortcuts.Route> visible = new ArrayList<>();
++            EnumSet<SettingsShortcuts.Route> seen = EnumSet.noneOf(SettingsShortcuts.Route.class);
++            for (SettingsShortcuts.Route route : pinned) {
++                if (route != null && seen.add(route) && favoriteVisible(route)) visible.add(route);
++                if (visible.size() == SettingsShortcuts.MAX_PINNED) break;
++            }
++            return Collections.unmodifiableList(visible);
++        }
++
++        private boolean sameLayout(Snapshot other) {
++            return density == other.density && showFavorites == other.showFavorites
++                && hiddenGroups.equals(other.hiddenGroups) && hiddenFavorites.equals(other.hiddenFavorites);
++        }
++    }
++
++    public static final class Draft {
++        private final SettingsLayout owner;
++        private String baseRaw;
++        private Snapshot base;
++        private Density density;
++        private boolean showFavorites;
++        private final EnumSet<Group> hiddenGroups = EnumSet.noneOf(Group.class);
++        private final EnumSet<SettingsShortcuts.Route> hiddenFavorites = EnumSet.noneOf(SettingsShortcuts.Route.class);
++
++        private Draft(SettingsLayout owner, String raw, Snapshot base) {
++            this.owner = owner;
++            this.baseRaw = raw;
++            this.base = base;
++            this.density = base.density;
++            this.showFavorites = base.showFavorites;
++            hiddenGroups.addAll(base.hiddenGroups);
++            hiddenFavorites.addAll(base.hiddenFavorites);
++        }
++
++        public Snapshot snapshot() {
++            return new Snapshot(density, showFavorites, hiddenGroups, hiddenFavorites, base.editable);
++        }
++
++        public boolean dirty() { return !snapshot().sameLayout(base); }
++
++        public boolean setDensity(Density value) {
++            Objects.requireNonNull(value);
++            if (!base.editable || density == value) return false;
++            density = value;
++            return true;
++        }
++
++        public boolean setShowFavorites(boolean show) {
++            if (!base.editable || showFavorites == show) return false;
++            showFavorites = show;
++            return true;
++        }
++
++        public boolean setGroupVisible(Group group, boolean visible) {
++            Objects.requireNonNull(group);
++            if (!base.editable || !group.canCollapse) return false;
++            return visible ? hiddenGroups.remove(group) : hiddenGroups.add(group);
++        }
++
++        public boolean setFavoriteVisible(SettingsShortcuts.Route route, boolean visible) {
++            Objects.requireNonNull(route);
++            if (!base.editable) return false;
++            return visible ? hiddenFavorites.remove(route) : hiddenFavorites.add(route);
++        }
++
++        /** Reset this preview only. No change until the edited draft is explicitly saved. */
++        public boolean resetDraft() {
++            if (!base.editable || snapshot().sameLayout(DEFAULT)) return false;
++            density = DEFAULT.density;
++            showFavorites = DEFAULT.showFavorites;
++            hiddenGroups.clear();
++            hiddenFavorites.clear();
++            return true;
++        }
++    }
++
++    private static final Object LOCK = new Object();
++    private static final String VERSION = "safegram-settings-layout-v1";
++    private static final int MAX_CHARS = 512;
++    private static final Snapshot DEFAULT = new Snapshot(Density.COMFORTABLE, false, Collections.emptySet(),
++        Collections.emptySet(), true);
++    private static final Snapshot UNSUPPORTED = new Snapshot(Density.COMFORTABLE, false, Collections.emptySet(),
++        Collections.emptySet(), false);
++
++    private final Backend backend;
++
++    public SettingsLayout(Backend backend) { this.backend = Objects.requireNonNull(backend); }
++
++    public Snapshot snapshot() {
++        synchronized (LOCK) { return decode(backend.read()); }
++    }
++
++    public Draft draft() {
++        synchronized (LOCK) {
++            String raw = backend.read();
++            return new Draft(this, raw, decode(raw));
++        }
++    }
++
++    public Result save(Draft draft) {
++        if (draft == null || draft.owner != this) return Result.STALE;
++        synchronized (LOCK) {
++            String current = backend.read();
++            if (!draft.base.editable || !decode(current).editable) return Result.UNSUPPORTED_VERSION;
++            if (!Objects.equals(current, draft.baseRaw)) return Result.STALE;
++            Snapshot edited = draft.snapshot();
++            if (edited.sameLayout(draft.base)) return Result.UNCHANGED;
++            String raw = edited.sameLayout(DEFAULT) ? null : encode(edited);
++            backend.write(raw);
++            draft.baseRaw = raw;
++            draft.base = edited;
++            return Result.SAVED;
++        }
++    }
++
++    /** Explicit recovery action for storage written by a newer version or corrupted data. */
++    public Result reset() {
++        synchronized (LOCK) {
++            if (backend.read() == null) return Result.UNCHANGED;
++            backend.write(null);
++            return Result.SAVED;
++        }
++    }
++
++    private static String encode(Snapshot snapshot) {
++        StringBuilder raw = new StringBuilder(VERSION).append('|').append(snapshot.density.name())
++            .append('|').append(snapshot.showFavorites ? '1' : '0');
++        for (Group group : snapshot.hiddenGroups) raw.append("|group:").append(group.name());
++        for (SettingsShortcuts.Route route : snapshot.hiddenFavorites) raw.append("|favorite:").append(route.name());
++        return raw.toString();
++    }
++
++    private static Snapshot decode(String raw) {
++        if (raw == null) return DEFAULT;
++        if (raw.length() > MAX_CHARS) return UNSUPPORTED;
++        String[] parts = raw.split("\\|", -1);
++        if (parts.length < 3 || !VERSION.equals(parts[0]) || (!"0".equals(parts[2]) && !"1".equals(parts[2]))) return UNSUPPORTED;
++        final Density density;
++        try { density = Density.valueOf(parts[1]); }
++        catch (IllegalArgumentException invalid) { return UNSUPPORTED; }
++        EnumSet<Group> groups = EnumSet.noneOf(Group.class);
++        EnumSet<SettingsShortcuts.Route> pins = EnumSet.noneOf(SettingsShortcuts.Route.class);
++        for (int i = 3; i < parts.length; i++) {
++            String part = parts[i];
++            if (part.startsWith("group:")) {
++                try {
++                    Group group = Group.valueOf(part.substring("group:".length()));
++                    if (group.canCollapse) groups.add(group);
++                } catch (IllegalArgumentException ignored) { }
++            } else if (part.startsWith("favorite:")) {
++                try { pins.add(SettingsShortcuts.Route.valueOf(part.substring("favorite:".length()))); }
++                catch (IllegalArgumentException ignored) { }
++            }
++        }
++        return new Snapshot(density, "1".equals(parts[2]), groups, pins, true);
++    }
++
++    private static EnumSet<SettingsShortcuts.Route> copyRoutes(Set<SettingsShortcuts.Route> routes) {
++        return routes.isEmpty() ? EnumSet.noneOf(SettingsShortcuts.Route.class) : EnumSet.copyOf(routes);
++    }
++}
+diff --git a/TMessagesProj/src/main/java/io/safegram/navigation/SettingsLayoutPreferences.java b/TMessagesProj/src/main/java/io/safegram/navigation/SettingsLayoutPreferences.java
+new file mode 100644
+index 0000000..683786a
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/navigation/SettingsLayoutPreferences.java
+@@ -0,0 +1,30 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.navigation;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++
++/** App-private settings-index layout. This is not the shortcuts pin store or a permissions store. */
++public final class SettingsLayoutPreferences {
++    private static final String KEY = "home_layout";
++
++    private SettingsLayoutPreferences() {}
++
++    public static SettingsLayout open(Context context) {
++        SharedPreferences preferences = context.getApplicationContext().getSharedPreferences(
++            "safegram_settings_layout", Context.MODE_PRIVATE);
++        return new SettingsLayout(new SettingsLayout.Backend() {
++            @Override public String read() {
++                try { return preferences.getString(KEY, null); }
++                catch (ClassCastException malformed) { return "invalid"; }
++            }
++
++            @Override public void write(String value) {
++                SharedPreferences.Editor editor = preferences.edit();
++                if (value == null) editor.remove(KEY);
++                else editor.putString(KEY, value);
++                editor.apply();
++            }
++        });
++    }
++}
+diff --git a/Tools/safegram/SettingsLayoutTest.java b/Tools/safegram/SettingsLayoutTest.java
+new file mode 100644
+index 0000000..84225b4
+--- /dev/null
++++ b/Tools/safegram/SettingsLayoutTest.java
+@@ -0,0 +1,106 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.navigation;
++
++import io.safegram.navigation.SettingsLayout.Density;
++import io.safegram.navigation.SettingsLayout.Group;
++import io.safegram.navigation.SettingsLayout.Result;
++import io.safegram.navigation.SettingsShortcuts.Route;
++
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Set;
++
++public final class SettingsLayoutTest {
++    private static int checks;
++
++    public static void main(String[] args) {
++        Memory disk = new Memory();
++        SettingsLayout settings = new SettingsLayout(disk);
++        var first = settings.snapshot();
++        check(first.editable && !first.showFavorites && first.density == Density.COMFORTABLE);
++        check(first.hiddenGroups.isEmpty() && first.hiddenFavorites.isEmpty() && disk.writes == 0);
++        check(settings.reset() == Result.UNCHANGED);
++        var draft = settings.draft();
++        check(!draft.dirty());
++        check(draft.setGroupVisible(Group.CHAT_TOOLS, false));
++        check(draft.setGroupVisible(Group.OTHER, false));
++        check(draft.setDensity(Density.COMPACT));
++        check(draft.setShowFavorites(true));
++        check(draft.setFavoriteVisible(Route.RECIPE_EDITOR, false));
++        check(draft.dirty() && disk.writes == 0);
++        check(draft.snapshot().hiddenGroups.equals(Set.of(Group.CHAT_TOOLS, Group.OTHER)));
++        check(draft.snapshot().hiddenFavorites.equals(Set.of(Route.RECIPE_EDITOR)));
++        for (Group group : Group.values()) if (!group.canCollapse) {
++            check(!draft.setGroupVisible(group, false) && draft.snapshot().visible(group));
++        }
++        check(settings.snapshot().hiddenGroups.isEmpty());
++        List<Route> pinned = List.of(Route.COMFORT, Route.RECIPE_EDITOR, Route.PERMISSION_HISTORY, Route.COMFORT);
++        check(draft.snapshot().homeFavorites(pinned).equals(List.of(Route.COMFORT, Route.PERMISSION_HISTORY)));
++        check(settings.snapshot().homeFavorites(pinned).isEmpty());
++        check(settings.save(draft) == Result.SAVED && disk.writes == 1);
++        check(!draft.dirty() && settings.save(draft) == Result.UNCHANGED);
++        var loaded = new SettingsLayout(disk).snapshot();
++        check(loaded.density == Density.COMPACT && loaded.showFavorites && loaded.hiddenGroups.size() == 2);
++        check(loaded.homeFavorites(pinned).equals(List.of(Route.COMFORT, Route.PERMISSION_HISTORY)));
++        check(loaded.favoriteVisible(Route.PLUGIN_CENTER) && !loaded.favoriteVisible(Route.RECIPE_EDITOR));
++        check(loaded.density.minRowDp >= 48 && loaded.density.minSubtitleDp >= 64);
++        check(Density.COMFORTABLE.minRowDp > Density.COMPACT.minRowDp);
++        check(Density.COMFORTABLE.minSubtitleDp > Density.COMPACT.minSubtitleDp);
++        check(disk.writes == 1);
++        try { loaded.hiddenGroups.clear(); throw new AssertionError("mutable groups"); }
++        catch (UnsupportedOperationException expected) { checks++; }
++
++        SettingsLayout otherWindow = new SettingsLayout(disk);
++        check(otherWindow.save(draft) == Result.STALE);
++        var oldDraft = settings.draft();
++        var newerDraft = otherWindow.draft();
++        check(newerDraft.setFavoriteVisible(Route.ACCESSIBILITY_PREVIEW, false));
++        check(otherWindow.save(newerDraft) == Result.SAVED);
++        check(oldDraft.setGroupVisible(Group.CHAT_TOOLS, true));
++        check(settings.save(oldDraft) == Result.STALE);
++        check(!settings.snapshot().visible(Group.CHAT_TOOLS));
++        check(!settings.snapshot().favoriteVisible(Route.ACCESSIBILITY_PREVIEW));
++
++        var reset = settings.draft();
++        check(reset.resetDraft() && reset.dirty() && disk.value != null);
++        check(settings.snapshot().showFavorites);
++        check(settings.save(reset) == Result.SAVED && disk.value == null && !settings.snapshot().showFavorites);
++
++        disk.value = "safegram-settings-layout-v1|COMPACT|1|group:PROTECTION|group:SUPPORT|group:COMFORT|group:ABOUT|group:OTHER|favorite:BROKEN|favorite:COMFORT|favorite:COMFORT";
++        var read = settings.snapshot();
++        check(read.editable && read.visible(Group.PROTECTION) && read.visible(Group.SUPPORT)
++            && read.visible(Group.COMFORT) && read.visible(Group.ABOUT));
++        check(read.hiddenGroups.equals(Set.of(Group.OTHER)) && read.hiddenFavorites.equals(Set.of(Route.COMFORT)));
++        int writes = disk.writes;
++        for (String input : List.of("safegram-settings-layout-v99|COMPACT|1", "safegram-settings-layout-v1|TINY|1",
++                "safegram-settings-layout-v1|COMPACT|true", "", "x".repeat(513))) {
++            disk.value = input;
++            var unsupported = settings.draft();
++            check(!unsupported.snapshot().editable && !unsupported.snapshot().showFavorites);
++            check(!unsupported.setDensity(Density.COMPACT));
++            check(!unsupported.setGroupVisible(Group.OTHER, false));
++            check(!unsupported.resetDraft());
++            check(settings.save(unsupported) == Result.UNSUPPORTED_VERSION && disk.writes == writes);
++            check(input.equals(disk.value));
++        }
++        check(settings.reset() == Result.SAVED && disk.value == null);
++        var all = settings.draft();
++        all.setShowFavorites(true);
++        var entire = new ArrayList<>(List.of(Route.values()));
++        check(all.snapshot().homeFavorites(entire).size() == SettingsShortcuts.MAX_PINNED);
++        all.setFavoriteVisible(Route.APPEARANCE, false);
++        entire.remove(Route.COMFORT);
++        check(!all.snapshot().homeFavorites(entire).contains(Route.APPEARANCE));
++        check(entire.contains(Route.APPEARANCE));
++        System.out.println("SettingsLayout: " + checks + " checks passed");
++    }
++
++    private static void check(boolean ok) { if (!ok) throw new AssertionError("check " + checks); checks++; }
++
++    private static final class Memory implements SettingsLayout.Backend {
++        String value;
++        int writes;
++        @Override public String read() { return value; }
++        @Override public void write(String next) { value = next; writes++; }
++    }
++}

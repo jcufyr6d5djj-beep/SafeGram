@@ -1,0 +1,484 @@
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/SettingsLayoutActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/SettingsLayoutActivity.kt
+@@ -1,14 +1,21 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ package com.exteragram.messenger.preferences
+ 
++import android.animation.Animator
++import android.animation.AnimatorListenerAdapter
++import android.animation.ValueAnimator
+ import android.content.Context
+ import android.content.res.ColorStateList
+ import android.graphics.Typeface
+ import android.graphics.drawable.GradientDrawable
+ import android.graphics.drawable.RippleDrawable
++import android.os.Build
++import android.os.PowerManager
++import android.provider.Settings
+ import android.view.Gravity
+ import android.view.View
+ import android.view.ViewGroup
++import android.view.accessibility.AccessibilityManager
+ import android.widget.Button
+ import android.widget.FrameLayout
+ import android.widget.LinearLayout
+@@ -43,7 +50,7 @@
+     private var stale = false
+ 
+     override fun createView(context: Context): View {
+-        store = SettingsLayoutPreferences.open(context)
++        if (!::store.isInitialized) store = SettingsLayoutPreferences.open(context)
+         if (draft == null) draft = store.draft()
+         pins = SettingsShortcutsPreferences.open(context).load()
+         actionBar.apply {
+@@ -51,7 +58,7 @@
+             setBackButtonImage(R.drawable.ic_ab_back)
+             setCastShadows(false)
+             setActionBarMenuOnItemClick(object : ActionBar.ActionBarMenuOnItemClick() {
+-                override fun onItemClick(id: Int) { if (id == -1) finishFragment() }
++                override fun onItemClick(id: Int) { if (id == -1 && onBackPressed(true)) finishFragment() }
+             })
+         }
+         return LayoutPanel(context).also { panel = it; fragmentView = it }
+@@ -68,8 +75,28 @@
+     }
+ 
+     override fun clearViews() {
++        panel?.cancelPulse()
+         panel = null
+         super.clearViews()
++    }
++
++    override fun onPause() {
++        panel?.cancelPulse()
++        super.onPause()
++    }
++
++    override fun onBackPressed(invoked: Boolean): Boolean {
++        if (!super.onBackPressed(invoked)) return false
++        if (draft?.dirty() != true) return true
++        if (!invoked) return false
++        val context = parentActivity ?: return false
++        showDialog(AlertDialog.Builder(context, resourceProvider)
++            .setTitle(sr(R.string.sg_settings_layout_unsaved))
++            .setMessage(sr(R.string.sg_settings_layout_unsaved_detail))
++            .setNegativeButton(sr(R.string.sg_settings_layout_cancel), null)
++            .setPositiveButton(sr(R.string.sg_settings_layout_leave)) { _, _ -> finishFragment() }
++            .create())
++        return false
+     }
+ 
+     private fun save() {
+@@ -124,6 +151,12 @@
+         private val body = column(context)
+         private val preview = column(context)
+         private val favoriteOptions = column(context)
++        private val feedback = text(context, "", 14f).apply {
++            visibility = View.GONE
++            ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
++        }
++        private var pulse: ValueAnimator? = null
++        private var marker: View? = null
+         private val saveButton = button(context, sr(R.string.sg_settings_layout_save)) { save() }
+         private val densityButton = button(context, "") { pickDensity() }
+ 
+@@ -143,14 +176,14 @@
+ 
+         fun render() {
+             val current = draft?.snapshot() ?: return
++            cancelPulse()
+             (favoriteOptions.parent as? ViewGroup)?.removeView(favoriteOptions)
+             body.removeAllViews()
+             body.addView(text(context, sr(R.string.sg_settings_layout_intro)), row())
+-            message?.let {
+-                body.addView(text(context, it, 14f).apply {
+-                    ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
+-                }, row(10))
+-            }
++            feedback.setTextColor(screenInk())
++            feedback.visibility = if (message == null) View.GONE else View.VISIBLE
++            body.addView(feedback, row(if (message == null) 0 else 10))
++            feedback.text = message.orEmpty()
+             if (!current.editable) {
+                 body.addView(text(context, sr(R.string.sg_settings_layout_unsupported)), row(10))
+                 body.addView(button(context, sr(R.string.sg_settings_layout_restore)) { restoreUnsupported() }, row(10))
+@@ -161,20 +194,20 @@
+             body.addView(heading(context, R.string.sg_settings_layout_spacing), row(22))
+             body.addView(densityButton, row(8))
+             body.addView(text(context, sr(R.string.sg_settings_layout_spacing_note), 14f), row(6))
+-            body.addView(preview, row(8))
+ 
+             body.addView(heading(context, R.string.sg_settings_layout_groups), row(22))
+             body.addView(text(context, sr(R.string.sg_settings_layout_groups_note), 14f), row(6))
+             body.addView(group(context).apply {
+-                for (section in listOf(Group.CHAT_TOOLS, Group.OTHER).filter { it.canCollapse }) {
++                for ((index, section) in SettingsLayoutPresentation.foldable.withIndex()) {
+                     val title = when (section) {
+                         Group.CHAT_TOOLS -> R.string.sg_settings_layout_chat_tools
+                         Group.OTHER -> R.string.sg_settings_layout_other
+                         else -> error("Only secondary sections are adjustable")
+                     }
++                    if (index > 0) addView(separator(context))
+                     addView(toggle(context, sr(title), current.visible(section)) {
+                         draft?.setGroupVisible(section, it)
+-                        redrawPreview()
++                        redrawPreview(animate = true)
+                     }, row())
+                 }
+             }, row(8))
+@@ -185,14 +218,17 @@
+                 addView(toggle(context, sr(R.string.sg_settings_layout_show_favorites), current.showFavorites) {
+                     draft?.setShowFavorites(it)
+                     favoriteOptions.visibility = if (it) View.VISIBLE else View.GONE
+-                    redrawPreview()
++                    redrawPreview(animate = true)
+                 }, row())
+                 favoriteOptions.removeAllViews()
+-                if (pins.isEmpty()) favoriteOptions.addView(text(context, sr(R.string.sg_settings_layout_no_favorites)), row(4))
++                if (pins.isEmpty()) favoriteOptions.addView(text(context, sr(R.string.sg_settings_layout_no_favorites)).apply {
++                    setTextColor(cardColors().text)
++                }, row(4))
+                 pins.forEach { route ->
++                    favoriteOptions.addView(separator(context))
+                     favoriteOptions.addView(toggle(context, routeName(route), route !in current.hiddenFavorites) {
+                         draft?.setFavoriteVisible(route, it)
+-                        redrawPreview()
++                        redrawPreview(animate = true)
+                     }, row())
+                 }
+                 favoriteOptions.visibility = if (current.showFavorites) View.VISIBLE else View.GONE
+@@ -202,7 +238,9 @@
+                 }, row(6))
+             }, row(8))
+ 
+-            body.addView(saveButton, row(22))
++            body.addView(heading(context, R.string.sg_settings_layout_preview), row(24))
++            body.addView(preview, row(8))
++            body.addView(saveButton, row(18))
+             body.addView(button(context, sr(R.string.sg_settings_layout_reset_draft)) {
+                 draft?.resetDraft()
+                 message = sr(R.string.sg_settings_layout_draft_defaults)
+@@ -219,43 +257,91 @@
+                 .setTitle(sr(R.string.sg_settings_layout_spacing))
+                 .setItems(modes.map(::densityName).toTypedArray()) { _, selected ->
+                     modes.getOrNull(selected)?.let {
+-                        working.setDensity(it)
+-                        redrawPreview()
++                        if (working.setDensity(it)) redrawPreview(animate = true)
+                     }
+                 }.create())
+         }
+ 
+-        private fun redrawPreview() {
++        private fun redrawPreview(animate: Boolean = false) {
+             val working = draft ?: return
+             val config = working.snapshot()
++            val sample = SettingsLayoutPresentation.snapshot(config, pins)
++            val colors = cardColors()
+             densityButton.text = sf(R.string.sg_settings_layout_density, densityName(config.density))
++            val summary = sf(R.string.sg_settings_layout_preview_summary, densityName(config.density),
++                sample.collapsedCount, sample.favoriteCount)
++            cancelPulse()
+             preview.removeAllViews()
+             preview.addView(group(context).apply {
+-                addView(heading(context, R.string.sg_settings_layout_preview), row(2))
+-                addView(text(context, sr(R.string.sg_settings_layout_preview_main), 16f).apply {
+-                    minHeight = dp(config.density.minRowDp)
+-                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+-                }, row())
+-                addView(column(context).apply {
+-                    minimumHeight = dp(config.density.minSubtitleDp)
+-                    gravity = Gravity.CENTER_VERTICAL
+-                    addView(text(context, sr(R.string.sg_settings_layout_preview_with_subtitle), 16f), row())
+-                    addView(text(context, sr(R.string.sg_settings_layout_preview_subtitle), 13f), row(2))
+-                }, row())
+-                if (config.visible(Group.CHAT_TOOLS)) addView(previewRow(sr(R.string.sg_settings_layout_chat_tools), config.density), row())
+-                if (config.visible(Group.OTHER)) addView(previewRow(sr(R.string.sg_settings_layout_other), config.density), row())
+-                val favorites = config.homeFavorites(pins)
+-                if (favorites.isNotEmpty()) {
+-                    addView(heading(context, R.string.sg_settings_layout_favorites), row(6))
+-                    for (route in favorites) addView(previewRow(routeName(route), config.density), row())
++                addView(text(context, summary, 14f).apply { setTextColor(colors.text) }, row(2))
++                val diagram = group(context).apply {
++                    background = rounded(colors.preview, 16, colors.border)
++                    // The summary above is the accessible equivalent of the non-interactive mock.
++                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
++                    val bar = View(context).apply { background = rounded(colors.previewAccent, 2) }
++                    marker = bar
++                    addView(bar, LinearLayout.LayoutParams(dp(24), dp(3)).apply { bottomMargin = dp(4) })
++                    addView(previewRow(sr(R.string.sg_settings_layout_preview_main), config.density, colors.previewText), row())
++                    addView(separator(context, colors.border))
++                    addView(column(context).apply {
++                        minimumHeight = dp(config.density.minSubtitleDp)
++                        gravity = Gravity.CENTER_VERTICAL
++                        setPaddingRelative(0, dp(4), 0, dp(4))
++                        addView(text(context, sr(R.string.sg_settings_layout_preview_with_subtitle), 16f).apply {
++                            setTextColor(colors.previewText)
++                        }, row())
++                        addView(text(context, sr(R.string.sg_settings_layout_preview_subtitle), 13f).apply {
++                            setTextColor(colors.previewText)
++                        }, row(2))
++                    }, row())
++                    if (config.visible(Group.CHAT_TOOLS)) {
++                        addView(separator(context, colors.border))
++                        addView(previewRow(sr(R.string.sg_settings_layout_chat_tools), config.density, colors.previewText), row())
++                    }
++                    if (config.visible(Group.OTHER)) {
++                        addView(separator(context, colors.border))
++                        addView(previewRow(sr(R.string.sg_settings_layout_other), config.density, colors.previewText), row())
++                    }
++                    for (route in sample.exampleFavorites) {
++                        addView(separator(context, colors.border))
++                        addView(previewRow(routeName(route), config.density, colors.previewAccent), row())
++                    }
+                 }
++                addView(diagram, row(8))
+             }, row())
++            if (animate) pulsePreview()
+             saveButton.isEnabled = working.dirty() && config.editable && !stale
+         }
+ 
+-        private fun previewRow(caption: String, density: Density) = text(context, caption, 16f).apply {
++        fun cancelPulse() {
++            pulse?.cancel()
++            pulse = null
++            marker?.scaleX = 1f
++        }
++
++        private fun pulsePreview() {
++            val bar = marker ?: return
++            val a11y = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
++            val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
++            val animations = if (Build.VERSION.SDK_INT >= 26) ValueAnimator.areAnimatorsEnabled()
++            else Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
++            if (!SettingsLayoutPresentation.motionAllowed(animations, a11y?.isTouchExplorationEnabled == true,
++                    power?.isPowerSaveMode == true)) return
++            pulse = ValueAnimator.ofFloat(0.72f, 1f).apply {
++                duration = 180L
++                addUpdateListener { bar.scaleX = it.animatedValue as Float }
++                addListener(object : AnimatorListenerAdapter() {
++                    override fun onAnimationEnd(animation: Animator) { bar.scaleX = 1f }
++                })
++                start()
++            }
++        }
++
++        private fun previewRow(caption: String, density: Density, ink: Int) = text(context, caption, 16f).apply {
+             minHeight = dp(density.minRowDp)
++            setPaddingRelative(0, dp(4), 0, dp(4))
+             gravity = Gravity.START or Gravity.CENTER_VERTICAL
++            setTextColor(ink)
+         }
+     }
+ 
+@@ -283,7 +369,9 @@
+             textSize = 15f
+             minHeight = dp(52)
+             switchPadding = dp(8)
+-            setTextColor(theme(Theme.key_windowBackgroundWhiteBlackText))
++            setSingleLine(false)
++            maxLines = Int.MAX_VALUE
++            setTextColor(cardColors().text)
+             setPaddingRelative(0, dp(8), 0, dp(8))
+             isChecked = chosen
+             setOnCheckedChangeListener { _, enabled -> change(enabled) }
+@@ -304,14 +392,14 @@
+     private fun styleButton(view: Button) {
+         view.setTextColor(ColorStateList(
+             arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+-            intArrayOf(theme(Theme.key_windowBackgroundWhiteGrayText), theme(Theme.key_windowBackgroundWhiteBlueText4)),
++            intArrayOf(cardColors().text, cardColors().accent),
+         ))
+         view.background = RippleDrawable(ColorStateList.valueOf(theme(Theme.key_listSelector)),
+-            rounded(theme(Theme.key_windowBackgroundWhite), 16), null)
++            rounded(cardColors().surface, 16, cardColors().border), null)
+     }
+ 
+     private fun group(context: Context) = column(context).apply {
+-        background = rounded(theme(Theme.key_windowBackgroundWhite), 20)
++        background = rounded(cardColors().surface, 20, cardColors().border)
+         setPaddingRelative(dp(12), dp(8), dp(12), dp(8))
+     }
+ 
+@@ -324,7 +412,7 @@
+         text = caption
+         textSize = size
+         gravity = Gravity.START
+-        setTextColor(theme(Theme.key_windowBackgroundWhiteBlackText))
++        setTextColor(screenInk())
+     }
+ 
+     private fun row(top: Int = 0) = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+@@ -332,5 +420,21 @@
+     private fun dp(value: Int) = AndroidUtilities.dp(value.toFloat())
+     private fun column(context: Context) = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+     private fun theme(key: Int) = getThemedColor(key)
+-    private fun rounded(fill: Int, radius: Int) = GradientDrawable().apply { setColor(fill); cornerRadius = dp(radius).toFloat() }
++    private fun cardColors() = SettingsLayoutPresentation.palette(
++        theme(Theme.key_windowBackgroundWhite), theme(Theme.key_windowBackgroundGray),
++        theme(Theme.key_windowBackgroundWhiteBlackText), theme(Theme.key_windowBackgroundWhiteBlueText4),
++    )
++    private fun screenInk() = SettingsLayoutPresentation.ink(
++        theme(Theme.key_windowBackgroundGray), theme(Theme.key_windowBackgroundWhiteBlackText),
++    )
++    private fun separator(context: Context, ink: Int = cardColors().border) = View(context).apply {
++        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1))
++        setBackgroundColor(ink)
++        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
++    }
++    private fun rounded(fill: Int, radius: Int, edge: Int? = null) = GradientDrawable().apply {
++        setColor(fill)
++        cornerRadius = dp(radius).toFloat()
++        edge?.let { setStroke(dp(1), it) }
++    }
+ }
+--- /dev/null
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/SettingsLayoutPresentation.kt
+@@ -0,0 +1,73 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package com.exteragram.messenger.preferences
++
++import io.safegram.navigation.SettingsLayout.Group
++import io.safegram.navigation.SettingsLayout.Snapshot
++import io.safegram.navigation.SettingsShortcuts.Route
++import kotlin.math.max
++import kotlin.math.min
++import kotlin.math.pow
++import kotlin.math.roundToInt
++
++/** Preview presentation only. Never changes enabled settings or the actual pinned list. */
++internal object SettingsLayoutPresentation {
++    private const val BLACK = -0x1000000
++    private const val WHITE = -1
++    private const val MAX_FAVORITE_EXAMPLES = 2
++    val foldable = listOf(Group.CHAT_TOOLS, Group.OTHER).filter { it.canCollapse }
++
++    data class Preview(val collapsedCount: Int, val favoriteCount: Int, val exampleFavorites: List<Route>)
++    data class Palette(
++        val surface: Int, val preview: Int, val border: Int, val text: Int, val accent: Int,
++        val previewText: Int, val previewAccent: Int,
++    )
++
++    fun snapshot(config: Snapshot, pins: List<Route>): Preview {
++        val favorites = config.homeFavorites(pins)
++        return Preview(foldable.count { !config.visible(it) }, favorites.size, favorites.take(MAX_FAVORITE_EXAMPLES))
++    }
++
++    fun palette(surface: Int, backdrop: Int, desiredText: Int, desiredAccent: Int): Palette {
++        val s = opaque(surface)
++        val preview = mix(s, backdrop, 0.40)
++        val borderInk = ink(s, desiredText)
++        return Palette(
++            s, preview, mix(s, borderInk, 0.20),
++            ink(s, desiredText), ink(s, desiredAccent), ink(preview, desiredText), ink(preview, desiredAccent),
++        )
++    }
++
++    fun ink(background: Int, ideal: Int): Int {
++        val candidate = opaque(ideal)
++        if (contrast(candidate, background) >= 4.5) return candidate
++        return if (contrast(BLACK, background) >= contrast(WHITE, background)) BLACK else WHITE
++    }
++
++    fun contrast(a: Int, b: Int): Double {
++        val x = luminance(a)
++        val y = luminance(b)
++        return (max(x, y) + 0.05) / (min(x, y) + 0.05)
++    }
++
++    fun motionAllowed(animationsEnabled: Boolean, touchExploration: Boolean, powerSaving: Boolean): Boolean =
++        animationsEnabled && !touchExploration && !powerSaving
++
++    private fun opaque(value: Int): Int = value or BLACK
++
++    private fun mix(base: Int, tint: Int, amount: Double): Int {
++        fun channel(shift: Int): Int {
++            val a = base ushr shift and 255
++            val b = tint ushr shift and 255
++            return (a + (b - a) * amount).roundToInt()
++        }
++        return BLACK or (channel(16) shl 16) or (channel(8) shl 8) or channel(0)
++    }
++
++    private fun luminance(color: Int): Double {
++        fun linear(shift: Int): Double {
++            val v = (color ushr shift and 255) / 255.0
++            return if (v <= 0.04045) v / 12.92 else ((v + 0.055) / 1.055).pow(2.4)
++        }
++        return linear(16) * 0.2126 + linear(8) * 0.7152 + linear(0) * 0.0722
++    }
++}
+--- a/TMessagesProj/src/main/res/values/safegram_settings_layout.xml
++++ b/TMessagesProj/src/main/res/values/safegram_settings_layout.xml
+@@ -32,4 +32,8 @@
+     <string name="sg_settings_layout_preview_subtitle">Plugins and permissions</string>
+     <string name="sg_settings_layout_reset_draft">Preview the defaults</string>
+     <string name="sg_settings_layout_draft_defaults">Default layout previewed. Save to use it.</string>
++    <string name="sg_settings_layout_preview_summary">Spacing: %1$s. Sections hidden: %2$d. Pins on Settings home: %3$d. Protection stays visible.</string>
++    <string name="sg_settings_layout_unsaved">Unsaved layout</string>
++    <string name="sg_settings_layout_unsaved_detail">Leave without saving these layout changes? Your saved settings stay as they are.</string>
++    <string name="sg_settings_layout_leave">Leave without saving</string>
+ </resources>
+--- a/TMessagesProj/src/main/res/values-ru/safegram_settings_layout.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_settings_layout.xml
+@@ -32,4 +32,8 @@
+     <string name="sg_settings_layout_preview_subtitle">Плагины и разрешения</string>
+     <string name="sg_settings_layout_reset_draft">Посмотреть стандартный вид</string>
+     <string name="sg_settings_layout_draft_defaults">Показан стандартный вид. Чтобы применить его, сохраните настройки.</string>
++    <string name="sg_settings_layout_preview_summary">Плотность: %1$s. Скрыто разделов: %2$d. Ярлыков на главном экране настроек: %3$d. Защита остаётся видимой.</string>
++    <string name="sg_settings_layout_unsaved">Вид не сохранён</string>
++    <string name="sg_settings_layout_unsaved_detail">Выйти без сохранения этих изменений? Сохранённые настройки останутся как есть.</string>
++    <string name="sg_settings_layout_leave">Выйти без сохранения</string>
+ </resources>
+--- /dev/null
++++ b/Tools/safegram-tests/SettingsLayoutPresentationTest.kt
+@@ -0,0 +1,49 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package com.exteragram.messenger.preferences
++
++import io.safegram.navigation.SettingsLayout
++import io.safegram.navigation.SettingsLayout.Group
++import io.safegram.navigation.SettingsShortcuts.Route
++import kotlin.random.Random
++
++fun main() {
++    val design = SettingsLayoutPresentation
++    var cases = 0
++    fun colors(surface: Int, backdrop: Int, text: Int, accent: Int) {
++        val palette = design.palette(surface, backdrop, text, accent)
++        check(design.contrast(palette.text, palette.surface) >= 4.5)
++        check(design.contrast(palette.accent, palette.surface) >= 4.5)
++        check(design.contrast(palette.previewText, palette.preview) >= 4.5)
++        check(design.contrast(palette.previewAccent, palette.preview) >= 4.5)
++        check(palette.surface ushr 24 == 255 && palette.preview ushr 24 == 255)
++        cases++
++    }
++    colors(0xfff7f7fb.toInt(), 0xffe8eaf2.toInt(), 0xff102030.toInt(), 0xff1264d0.toInt())
++    colors(0xff22252c.toInt(), 0xff13151a.toInt(), 0xfff2f5f8.toInt(), 0xff80b9fd.toInt())
++    colors(0xff777777.toInt(), 0xff101010.toInt(), 0xff777777.toInt(), 0xff777777.toInt())
++    val random = Random(781)
++    repeat(500) { colors(random.nextInt(), random.nextInt(), random.nextInt(), random.nextInt()) }
++    for (enabled in listOf(false, true)) for (screenReader in listOf(false, true)) for (saving in listOf(false, true)) {
++        check(design.motionAllowed(enabled, screenReader, saving) == (enabled && !screenReader && !saving))
++    }
++    var stored: String? = null
++    val layout = SettingsLayout(object : SettingsLayout.Backend {
++        override fun read(): String? = stored
++        override fun write(value: String?) { stored = value }
++    })
++    val draft = layout.draft()
++    check(design.foldable == listOf(Group.CHAT_TOOLS, Group.OTHER))
++    draft.setGroupVisible(Group.CHAT_TOOLS, false)
++    for (protected in listOf(Group.PROTECTION, Group.COMFORT, Group.SUPPORT, Group.ABOUT)) {
++        check(!draft.setGroupVisible(protected, false) && draft.snapshot().visible(protected))
++    }
++    draft.setShowFavorites(true)
++    val pins = listOf(Route.COMFORT, Route.APPEARANCE, Route.PLUGIN_CENTER, Route.RECIPE_EDITOR)
++    draft.setFavoriteVisible(Route.APPEARANCE, false)
++    val shown = design.snapshot(draft.snapshot(), pins)
++    check(shown.collapsedCount == 1)
++    check(shown.favoriteCount == 3)
++    check(shown.exampleFavorites == listOf(Route.COMFORT, Route.PLUGIN_CENTER))
++    check(stored == null)
++    println("PASS: ${cases} day/night/custom palettes, 8 motion policies, bounded preview and non-collapsible protected groups")
++}

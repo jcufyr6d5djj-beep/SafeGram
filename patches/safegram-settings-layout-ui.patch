@@ -1,0 +1,448 @@
+--- /dev/null
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/SettingsLayoutActivity.kt
+@@ -0,0 +1,336 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package com.exteragram.messenger.preferences
++
++import android.content.Context
++import android.content.res.ColorStateList
++import android.graphics.Typeface
++import android.graphics.drawable.GradientDrawable
++import android.graphics.drawable.RippleDrawable
++import android.view.Gravity
++import android.view.View
++import android.view.ViewGroup
++import android.widget.Button
++import android.widget.FrameLayout
++import android.widget.LinearLayout
++import android.widget.ScrollView
++import android.widget.Switch
++import android.widget.TextView
++import androidx.core.view.ViewCompat
++import io.safegram.SafeGramStrings.format as sf
++import io.safegram.SafeGramStrings.text as sr
++import io.safegram.navigation.SettingsLayout
++import io.safegram.navigation.SettingsLayout.Density
++import io.safegram.navigation.SettingsLayout.Draft
++import io.safegram.navigation.SettingsLayout.Group
++import io.safegram.navigation.SettingsLayout.Result
++import io.safegram.navigation.SettingsLayoutPreferences
++import io.safegram.navigation.SettingsShortcuts.Route
++import io.safegram.navigation.SettingsShortcutsPreferences
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.ActionBar
++import org.telegram.ui.ActionBar.AlertDialog
++import org.telegram.ui.ActionBar.BaseFragment
++import org.telegram.ui.ActionBar.Theme
++
++/** Customize the local Settings landing page without editing other app settings or the pin list. */
++class SettingsLayoutActivity : BaseFragment() {
++    private lateinit var store: SettingsLayout
++    private var draft: Draft? = null
++    private var pins = emptyList<Route>()
++    private var panel: LayoutPanel? = null
++    private var message: String? = null
++    private var stale = false
++
++    override fun createView(context: Context): View {
++        store = SettingsLayoutPreferences.open(context)
++        if (draft == null) draft = store.draft()
++        pins = SettingsShortcutsPreferences.open(context).load()
++        actionBar.apply {
++            setTitle(sr(R.string.sg_settings_layout_title))
++            setBackButtonImage(R.drawable.ic_ab_back)
++            setCastShadows(false)
++            setActionBarMenuOnItemClick(object : ActionBar.ActionBarMenuOnItemClick() {
++                override fun onItemClick(id: Int) { if (id == -1) finishFragment() }
++            })
++        }
++        return LayoutPanel(context).also { panel = it; fragmentView = it }
++    }
++
++    override fun onResume() {
++        super.onResume()
++        val context = parentActivity ?: return
++        val latest = SettingsShortcutsPreferences.open(context).load()
++        if (latest != pins) {
++            pins = latest
++            panel?.render()
++        }
++    }
++
++    override fun clearViews() {
++        panel = null
++        super.clearViews()
++    }
++
++    private fun save() {
++        val working = draft ?: return
++        if (!working.dirty() || stale || !working.snapshot().editable) return
++        val result = store.save(working)
++        when (result) {
++            Result.SAVED -> {
++                draft = store.draft()
++                stale = false
++                parentLayout?.rebuildFragments(0)
++            }
++            Result.UNCHANGED -> draft = store.draft()
++            Result.STALE, Result.UNSUPPORTED_VERSION -> stale = true
++        }
++        message = sr(when (result) {
++            Result.SAVED -> R.string.sg_settings_layout_saved
++            Result.UNCHANGED -> R.string.sg_settings_layout_no_change
++            Result.STALE -> R.string.sg_settings_layout_stale
++            Result.UNSUPPORTED_VERSION -> R.string.sg_settings_layout_unsupported
++        })
++        panel?.render()
++    }
++
++    private fun reload() {
++        draft = store.draft()
++        stale = false
++        message = sr(R.string.sg_settings_layout_reloaded)
++        panel?.render()
++    }
++
++    private fun restoreUnsupported() {
++        val context = parentActivity ?: return
++        if (draft?.snapshot()?.editable != false) return
++        showDialog(AlertDialog.Builder(context, resourceProvider)
++            .setTitle(sr(R.string.sg_settings_layout_restore))
++            .setMessage(sr(R.string.sg_settings_layout_restore_detail))
++            .setNegativeButton(sr(R.string.sg_settings_layout_cancel), null)
++            .setPositiveButton(sr(R.string.sg_settings_layout_restore)) { _, _ ->
++                // A layout reloaded elsewhere while the dialog was open must not be reset.
++                if (store.snapshot().editable) {
++                    reload()
++                    return@setPositiveButton
++                }
++                val result = store.reset()
++                if (result == Result.SAVED) parentLayout?.rebuildFragments(0)
++                reload()
++            }.create())
++    }
++
++    private inner class LayoutPanel(context: Context) : ScrollView(context), Theme.Colorable {
++        private val body = column(context)
++        private val preview = column(context)
++        private val favoriteOptions = column(context)
++        private val saveButton = button(context, sr(R.string.sg_settings_layout_save)) { save() }
++        private val densityButton = button(context, "") { pickDensity() }
++
++        init {
++            isFillViewport = true
++            body.setPaddingRelative(dp(16), dp(16), dp(16), dp(26))
++            addView(body, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
++            updateColors()
++        }
++
++        override fun updateColors() {
++            setBackgroundColor(theme(Theme.key_windowBackgroundGray))
++            styleButton(saveButton)
++            styleButton(densityButton)
++            render()
++        }
++
++        fun render() {
++            val current = draft?.snapshot() ?: return
++            (favoriteOptions.parent as? ViewGroup)?.removeView(favoriteOptions)
++            body.removeAllViews()
++            body.addView(text(context, sr(R.string.sg_settings_layout_intro)), row())
++            message?.let {
++                body.addView(text(context, it, 14f).apply {
++                    ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
++                }, row(10))
++            }
++            if (!current.editable) {
++                body.addView(text(context, sr(R.string.sg_settings_layout_unsupported)), row(10))
++                body.addView(button(context, sr(R.string.sg_settings_layout_restore)) { restoreUnsupported() }, row(10))
++                return
++            }
++            if (stale) body.addView(button(context, sr(R.string.sg_settings_layout_reload)) { reload() }, row(8))
++
++            body.addView(heading(context, R.string.sg_settings_layout_spacing), row(22))
++            body.addView(densityButton, row(8))
++            body.addView(text(context, sr(R.string.sg_settings_layout_spacing_note), 14f), row(6))
++            body.addView(preview, row(8))
++
++            body.addView(heading(context, R.string.sg_settings_layout_groups), row(22))
++            body.addView(text(context, sr(R.string.sg_settings_layout_groups_note), 14f), row(6))
++            body.addView(group(context).apply {
++                for (section in listOf(Group.CHAT_TOOLS, Group.OTHER).filter { it.canCollapse }) {
++                    val title = when (section) {
++                        Group.CHAT_TOOLS -> R.string.sg_settings_layout_chat_tools
++                        Group.OTHER -> R.string.sg_settings_layout_other
++                        else -> error("Only secondary sections are adjustable")
++                    }
++                    addView(toggle(context, sr(title), current.visible(section)) {
++                        draft?.setGroupVisible(section, it)
++                        redrawPreview()
++                    }, row())
++                }
++            }, row(8))
++
++            body.addView(heading(context, R.string.sg_settings_layout_favorites), row(22))
++            body.addView(text(context, sr(R.string.sg_settings_layout_favorites_note), 14f), row(6))
++            body.addView(group(context).apply {
++                addView(toggle(context, sr(R.string.sg_settings_layout_show_favorites), current.showFavorites) {
++                    draft?.setShowFavorites(it)
++                    favoriteOptions.visibility = if (it) View.VISIBLE else View.GONE
++                    redrawPreview()
++                }, row())
++                favoriteOptions.removeAllViews()
++                if (pins.isEmpty()) favoriteOptions.addView(text(context, sr(R.string.sg_settings_layout_no_favorites)), row(4))
++                pins.forEach { route ->
++                    favoriteOptions.addView(toggle(context, routeName(route), route !in current.hiddenFavorites) {
++                        draft?.setFavoriteVisible(route, it)
++                        redrawPreview()
++                    }, row())
++                }
++                favoriteOptions.visibility = if (current.showFavorites) View.VISIBLE else View.GONE
++                addView(favoriteOptions, row())
++                addView(button(context, sr(R.string.sg_settings_layout_manage_pins)) {
++                    presentFragment(SettingsShortcutsActivity())
++                }, row(6))
++            }, row(8))
++
++            body.addView(saveButton, row(22))
++            body.addView(button(context, sr(R.string.sg_settings_layout_reset_draft)) {
++                draft?.resetDraft()
++                message = sr(R.string.sg_settings_layout_draft_defaults)
++                render()
++            }, row(8))
++            redrawPreview()
++        }
++
++        private fun pickDensity() {
++            val working = draft ?: return
++            if (!working.snapshot().editable) return
++            val modes = Density.values()
++            showDialog(AlertDialog.Builder(context, resourceProvider)
++                .setTitle(sr(R.string.sg_settings_layout_spacing))
++                .setItems(modes.map(::densityName).toTypedArray()) { _, selected ->
++                    modes.getOrNull(selected)?.let {
++                        working.setDensity(it)
++                        redrawPreview()
++                    }
++                }.create())
++        }
++
++        private fun redrawPreview() {
++            val working = draft ?: return
++            val config = working.snapshot()
++            densityButton.text = sf(R.string.sg_settings_layout_density, densityName(config.density))
++            preview.removeAllViews()
++            preview.addView(group(context).apply {
++                addView(heading(context, R.string.sg_settings_layout_preview), row(2))
++                addView(text(context, sr(R.string.sg_settings_layout_preview_main), 16f).apply {
++                    minHeight = dp(config.density.minRowDp)
++                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
++                }, row())
++                addView(column(context).apply {
++                    minimumHeight = dp(config.density.minSubtitleDp)
++                    gravity = Gravity.CENTER_VERTICAL
++                    addView(text(context, sr(R.string.sg_settings_layout_preview_with_subtitle), 16f), row())
++                    addView(text(context, sr(R.string.sg_settings_layout_preview_subtitle), 13f), row(2))
++                }, row())
++                if (config.visible(Group.CHAT_TOOLS)) addView(previewRow(sr(R.string.sg_settings_layout_chat_tools), config.density), row())
++                if (config.visible(Group.OTHER)) addView(previewRow(sr(R.string.sg_settings_layout_other), config.density), row())
++                val favorites = config.homeFavorites(pins)
++                if (favorites.isNotEmpty()) {
++                    addView(heading(context, R.string.sg_settings_layout_favorites), row(6))
++                    for (route in favorites) addView(previewRow(routeName(route), config.density), row())
++                }
++            }, row())
++            saveButton.isEnabled = working.dirty() && config.editable && !stale
++        }
++
++        private fun previewRow(caption: String, density: Density) = text(context, caption, 16f).apply {
++            minHeight = dp(density.minRowDp)
++            gravity = Gravity.START or Gravity.CENTER_VERTICAL
++        }
++    }
++
++    private fun densityName(mode: Density): String = sr(when (mode) {
++        Density.COMPACT -> R.string.sg_settings_layout_compact
++        Density.COMFORTABLE -> R.string.sg_settings_layout_comfortable
++    })
++
++    private fun routeName(route: Route) = sr(when (route) {
++        Route.APPEARANCE -> R.string.safegram_shortcuts_route_appearance
++        Route.COMFORT -> R.string.safegram_comfort_title
++        Route.FOLDER_STYLE -> R.string.sg_folders_title
++        Route.APPEARANCE_PROFILES -> R.string.safegram_shortcuts_route_profiles
++        Route.ACCESSIBILITY_PREVIEW -> R.string.safegram_accessibility_preview_title
++        Route.PLUGIN_CENTER -> R.string.safegram_shortcuts_route_plugins
++        Route.PLUGIN_CATALOG -> R.string.safegram_shortcuts_route_catalog
++        Route.CAPABILITY_EXPLORER -> R.string.safegram_shortcuts_route_capabilities
++        Route.PERMISSION_HISTORY -> R.string.safegram_shortcuts_route_history
++        Route.RECIPE_EDITOR -> R.string.safegram_shortcuts_route_recipes
++    })
++
++    private fun toggle(context: Context, caption: String, chosen: Boolean, change: (Boolean) -> Unit) =
++        Switch(context).apply {
++            text = caption
++            textSize = 15f
++            minHeight = dp(52)
++            switchPadding = dp(8)
++            setTextColor(theme(Theme.key_windowBackgroundWhiteBlackText))
++            setPaddingRelative(0, dp(8), 0, dp(8))
++            isChecked = chosen
++            setOnCheckedChangeListener { _, enabled -> change(enabled) }
++        }
++
++    private fun button(context: Context, caption: String, click: () -> Unit) = Button(context).apply {
++        text = caption
++        textSize = 15f
++        isAllCaps = false
++        setSingleLine(false)
++        maxLines = Int.MAX_VALUE
++        minimumHeight = dp(52)
++        setPaddingRelative(dp(12), dp(8), dp(12), dp(8))
++        setOnClickListener { click() }
++        styleButton(this)
++    }
++
++    private fun styleButton(view: Button) {
++        view.setTextColor(ColorStateList(
++            arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
++            intArrayOf(theme(Theme.key_windowBackgroundWhiteGrayText), theme(Theme.key_windowBackgroundWhiteBlueText4)),
++        ))
++        view.background = RippleDrawable(ColorStateList.valueOf(theme(Theme.key_listSelector)),
++            rounded(theme(Theme.key_windowBackgroundWhite), 16), null)
++    }
++
++    private fun group(context: Context) = column(context).apply {
++        background = rounded(theme(Theme.key_windowBackgroundWhite), 20)
++        setPaddingRelative(dp(12), dp(8), dp(12), dp(8))
++    }
++
++    private fun heading(context: Context, title: Int) = text(context, sr(title), 17f).apply {
++        setTypeface(typeface, Typeface.BOLD)
++        ViewCompat.setAccessibilityHeading(this, true)
++    }
++
++    private fun text(context: Context, caption: String, size: Float = 15f) = TextView(context).apply {
++        text = caption
++        textSize = size
++        gravity = Gravity.START
++        setTextColor(theme(Theme.key_windowBackgroundWhiteBlackText))
++    }
++
++    private fun row(top: Int = 0) = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
++        LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(top) }
++    private fun dp(value: Int) = AndroidUtilities.dp(value.toFloat())
++    private fun column(context: Context) = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
++    private fun theme(key: Int) = getThemedColor(key)
++    private fun rounded(fill: Int, radius: Int) = GradientDrawable().apply { setColor(fill); cornerRadius = dp(radius).toFloat() }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_settings_layout.xml
+@@ -0,0 +1,35 @@
++<resources>
++    <string name="sg_settings_layout_title">Settings layout</string>
++    <string name="sg_settings_layout_summary">Choose spacing, secondary sections and which pinned shortcuts appear on Settings home.</string>
++    <string name="sg_settings_layout_intro">This changes only the Settings landing page. Your theme, existing settings and pinned shortcuts stay as they were. Changes are previewed until saved.</string>
++    <string name="sg_settings_layout_save">Save settings layout</string>
++    <string name="sg_settings_layout_saved">Settings layout saved.</string>
++    <string name="sg_settings_layout_no_change">The layout didn’t change.</string>
++    <string name="sg_settings_layout_stale">The layout changed elsewhere. Your draft wasn’t saved. Reload the current layout before trying again.</string>
++    <string name="sg_settings_layout_reload">Reload current layout</string>
++    <string name="sg_settings_layout_reloaded">Current layout loaded.</string>
++    <string name="sg_settings_layout_unsupported">This version can’t edit the saved layout. It won’t replace it unless you explicitly restore the default layout.</string>
++    <string name="sg_settings_layout_restore">Restore default layout</string>
++    <string name="sg_settings_layout_restore_detail">Remove only the custom Settings layout? Your theme, other settings and pinned shortcuts stay unchanged.</string>
++    <string name="sg_settings_layout_cancel">Cancel</string>
++    <string name="sg_settings_layout_spacing">Row spacing</string>
++    <string name="sg_settings_layout_density">Spacing: %1$s</string>
++    <string name="sg_settings_layout_compact">Compact</string>
++    <string name="sg_settings_layout_comfortable">Comfortable</string>
++    <string name="sg_settings_layout_spacing_note">Compact uses less space. Long labels and larger system text can still wrap.</string>
++    <string name="sg_settings_layout_groups">Secondary sections</string>
++    <string name="sg_settings_layout_groups_note">Hidden sections remain available under All sections. Privacy, support, accessibility and information cannot be hidden here.</string>
++    <string name="sg_settings_layout_chat_tools">Chats and tools</string>
++    <string name="sg_settings_layout_other">Other</string>
++    <string name="sg_settings_layout_favorites">Pinned shortcuts</string>
++    <string name="sg_settings_layout_favorites_note">Only already-pinned shortcuts can be placed on Settings home. Changing visibility here does not unpin them.</string>
++    <string name="sg_settings_layout_show_favorites">Show pins on Settings home</string>
++    <string name="sg_settings_layout_no_favorites">No pinned shortcuts yet. Pin one in Quick settings.</string>
++    <string name="sg_settings_layout_manage_pins">Open Quick settings</string>
++    <string name="sg_settings_layout_preview">Layout preview</string>
++    <string name="sg_settings_layout_preview_main">General</string>
++    <string name="sg_settings_layout_preview_with_subtitle">Protection</string>
++    <string name="sg_settings_layout_preview_subtitle">Plugins and permissions</string>
++    <string name="sg_settings_layout_reset_draft">Preview the defaults</string>
++    <string name="sg_settings_layout_draft_defaults">Default layout previewed. Save to use it.</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_settings_layout.xml
+@@ -0,0 +1,35 @@
++<resources>
++    <string name="sg_settings_layout_title">Вид настроек</string>
++    <string name="sg_settings_layout_summary">Выберите плотность, дополнительные разделы и закреплённые ярлыки на главном экране настроек.</string>
++    <string name="sg_settings_layout_intro">Меняется только главный экран настроек. Тема, действующие параметры и закреплённые ярлыки останутся как есть. До сохранения действует только предпросмотр.</string>
++    <string name="sg_settings_layout_save">Сохранить вид настроек</string>
++    <string name="sg_settings_layout_saved">Вид настроек сохранён.</string>
++    <string name="sg_settings_layout_no_change">Вид настроек не изменился.</string>
++    <string name="sg_settings_layout_stale">Вид настроек изменился в другом месте. Черновик не сохранён. Сначала загрузите текущий вид.</string>
++    <string name="sg_settings_layout_reload">Загрузить текущий вид</string>
++    <string name="sg_settings_layout_reloaded">Текущий вид загружен.</string>
++    <string name="sg_settings_layout_unsupported">Эта версия не может изменить сохранённый вид. Он не будет заменён, пока вы явно не восстановите стандартный вид.</string>
++    <string name="sg_settings_layout_restore">Восстановить стандартный вид</string>
++    <string name="sg_settings_layout_restore_detail">Удалить только пользовательский вид настроек? Тема, остальные параметры и закреплённые ярлыки не изменятся.</string>
++    <string name="sg_settings_layout_cancel">Отмена</string>
++    <string name="sg_settings_layout_spacing">Плотность строк</string>
++    <string name="sg_settings_layout_density">Плотность: %1$s</string>
++    <string name="sg_settings_layout_compact">Компактная</string>
++    <string name="sg_settings_layout_comfortable">Свободная</string>
++    <string name="sg_settings_layout_spacing_note">Компактный режим занимает меньше места. Длинные подписи и крупный системный текст всё равно переносятся.</string>
++    <string name="sg_settings_layout_groups">Дополнительные разделы</string>
++    <string name="sg_settings_layout_groups_note">Скрытые разделы останутся в пункте «Все разделы». Защиту, поддержку, доступность и информацию здесь скрыть нельзя.</string>
++    <string name="sg_settings_layout_chat_tools">Чаты и инструменты</string>
++    <string name="sg_settings_layout_other">Другое</string>
++    <string name="sg_settings_layout_favorites">Закреплённые ярлыки</string>
++    <string name="sg_settings_layout_favorites_note">На главном экране можно показать только уже закреплённые ярлыки. Скрытие здесь не открепляет их.</string>
++    <string name="sg_settings_layout_show_favorites">Показывать ярлыки в настройках</string>
++    <string name="sg_settings_layout_no_favorites">Закреплённых ярлыков пока нет. Добавьте их в быстрых настройках.</string>
++    <string name="sg_settings_layout_manage_pins">Открыть быстрые настройки</string>
++    <string name="sg_settings_layout_preview">Предпросмотр</string>
++    <string name="sg_settings_layout_preview_main">Основные</string>
++    <string name="sg_settings_layout_preview_with_subtitle">Защита</string>
++    <string name="sg_settings_layout_preview_subtitle">Плагины и разрешения</string>
++    <string name="sg_settings_layout_reset_draft">Посмотреть стандартный вид</string>
++    <string name="sg_settings_layout_draft_defaults">Показан стандартный вид. Чтобы применить его, сохраните настройки.</string>
++</resources>
+--- /dev/null
++++ b/Tools/safegram-tests/SettingsLayoutPreviewTest.kt
+@@ -0,0 +1,30 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package com.exteragram.messenger.preferences
++
++import io.safegram.navigation.SettingsLayout
++import io.safegram.navigation.SettingsLayout.Density
++import io.safegram.navigation.SettingsLayout.Group
++import io.safegram.navigation.SettingsShortcuts.Route
++
++fun main() {
++    var persisted: String? = null
++    val store = SettingsLayout(object : SettingsLayout.Backend {
++        override fun read(): String? = persisted
++        override fun write(value: String?) { persisted = value }
++    })
++    val draft = store.draft()
++    val pins = listOf(Route.COMFORT, Route.APPEARANCE, Route.PLUGIN_CENTER)
++    check(draft.snapshot().density == Density.COMFORTABLE)
++    check(draft.snapshot().homeFavorites(pins).isEmpty())
++    check(draft.setDensity(Density.COMPACT))
++    check(Density.COMPACT.minRowDp == 48 && Density.COMFORTABLE.minRowDp == 56)
++    check(Density.COMPACT.minSubtitleDp == 64 && Density.COMFORTABLE.minSubtitleDp == 72)
++    check(draft.setShowFavorites(true) && draft.setFavoriteVisible(Route.APPEARANCE, false))
++    check(draft.snapshot().homeFavorites(pins) == listOf(Route.COMFORT, Route.PLUGIN_CENTER))
++    check(draft.setGroupVisible(Group.CHAT_TOOLS, false))
++    check(!draft.snapshot().visible(Group.CHAT_TOOLS) && draft.snapshot().visible(Group.PROTECTION))
++    check(!draft.setGroupVisible(Group.COMFORT, false))
++    check(persisted == null && store.snapshot().density == Density.COMFORTABLE)
++    check(store.save(draft) == SettingsLayout.Result.SAVED && persisted != null)
++    println("PASS: 12 actual draft/preview checks for density, hidden groups, existing pins and explicit save")
++}
