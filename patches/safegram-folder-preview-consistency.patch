@@ -1,0 +1,220 @@
+--- a/TMessagesProj/src/main/java/io/safegram/appearance/FolderStyleDraft.java
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/FolderStyleDraft.java
+@@ -49,9 +49,23 @@
+         return new Style(newLabels ? labels : live.labels, newCounts ? counts : live.counts);
+     }
+ 
+-    /** All inputs are fixed sample values from this dialog, not actual unread counts. */
++    /** One fixed set of example badges for the editor and the read-only appearance preview. */
++    public static int previewCount(Counts mode, int visibleIndex) {
++        return switch (visibleIndex) {
++            case 0 -> sampleCount(mode, 12, 3);
++            case 1 -> sampleCount(mode, 5, 0);
++            case 3 -> sampleCount(mode, 3, 1);
++            default -> 0;
++        };
++    }
++
++    /** All inputs are example values, never actual unread counts. */
+     public int sampleCount(int all, int unmuted) {
++        return sampleCount(counts, all, unmuted);
++    }
++
++    private static int sampleCount(Counts mode, int all, int unmuted) {
+         if (all < 0 || unmuted < 0 || unmuted > all) throw new IllegalArgumentException("sample");
+-        return counts == Counts.ALL ? all : counts == Counts.UNMUTED ? unmuted : 0;
++        return mode == Counts.ALL ? all : mode == Counts.UNMUTED ? unmuted : 0;
+     }
+ }
+--- a/TMessagesProj/src/main/java/io/safegram/appearance/FolderStyleDialog.java
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/FolderStyleDialog.java
+@@ -158,14 +158,14 @@
+ 
+     private void render() {
+         tabs.removeAllViews();
+-        sampleTab(0, R.string.sg_folders_personal, R.drawable.msg_folders_private, 12, 3);
+-        sampleTab(1, R.string.sg_folders_groups, R.drawable.msg_folders_groups, 5, 0);
++        sampleTab(0, R.string.sg_folders_personal, R.drawable.msg_folders_private);
++        sampleTab(1, R.string.sg_folders_groups, R.drawable.msg_folders_groups);
+         updateSave();
+     }
+ 
+-    private void sampleTab(int index, int nameId, int drawable, int all, int unmuted) {
++    private void sampleTab(int index, int nameId, int drawable) {
+         String name = s(nameId);
+-        int count = draft.sampleCount(all, unmuted);
++        int count = FolderStyleDraft.previewCount(draft.counts(), index);
+         boolean selected = sampleSelected == index;
+         LinearLayout tab = new LinearLayout(context);
+         tab.setGravity(Gravity.CENTER);
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/components/FilterTabsPreviewCell.java
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/components/FilterTabsPreviewCell.java
+@@ -25,7 +25,6 @@
+ import androidx.annotation.Nullable;
+ 
+ import com.exteragram.messenger.ExteraConfig;
+-import com.exteragram.messenger.TabCounterMode;
+ import com.exteragram.messenger.preferences.components.CustomPreferenceCell;
+ 
+ import org.telegram.messenger.LocaleController;
+@@ -33,7 +32,6 @@
+ import org.telegram.messenger.NotificationCenter;
+ import org.telegram.messenger.R;
+ import org.telegram.messenger.UserConfig;
+-import org.telegram.messenger.Utilities;
+ import org.telegram.ui.ActionBar.Theme;
+ import org.telegram.ui.Components.FilterTabsView;
+ import org.telegram.ui.Components.LayoutHelper;
+@@ -42,6 +40,8 @@
+ import org.telegram.ui.Components.blur3.drawable.color.impl.BlurredBackgroundProviderImpl;
+ import org.telegram.utils.glass.source.GlassSourceColor;
+ 
++import io.safegram.appearance.FolderStyleDraft;
++
+ import java.util.ArrayList;
+ import java.util.HashMap;
+ import java.util.Map;
+@@ -51,7 +51,7 @@
+ 
+     private final FilterTabsView filterTabsView;
+     private final Map<Integer, Integer> idsWithCounters = new HashMap<>();
+-    private final int COUNTER_SEED = 20 + Utilities.random.nextInt(40);
++    private FolderStyleDraft.Counts shownCountMode;
+ 
+     public FilterTabsPreviewCell(Context context) {
+         super(context);
+@@ -88,10 +88,7 @@
+ 
+             @Override
+             public int getTabCounter(int tabId) {
+-                if (ExteraConfig.getTabCounterMode() == TabCounterMode.HIDDEN) {
+-                    return 0;
+-                }
+-                return idsWithCounters.computeIfAbsent(tabId, k -> 0);
++                return idsWithCounters.getOrDefault(tabId, 0);
+             }
+ 
+             @Override
+@@ -129,6 +126,7 @@
+         filterTabsView.resetTabId();
+         filterTabsView.removeTabs();
+         idsWithCounters.clear();
++        shownCountMode = countMode();
+ 
+         int currentAccount = UserConfig.selectedAccount;
+         ArrayList<MessagesController.DialogFilter> filters = MessagesController.getInstance(currentAccount).getDialogFilters();
+@@ -143,9 +141,7 @@
+                 continue;
+             }
+ 
+-            if (a == 0 || a == 1 || a == 3) {
+-                idsWithCounters.put(filter.id, COUNTER_SEED / (a + 1));
+-            }
++            idsWithCounters.put(filter.id, FolderStyleDraft.previewCount(shownCountMode, visualIndex));
+ 
+             if (idToSelect == -1) {
+                 idToSelect = filter.id;
+@@ -161,7 +157,7 @@
+         }
+ 
+         if (visualIndex < 6) {
+-            int[] fakeIds = {100, 101, 102, 103};
++            int nextExampleId = 100;
+             String[] fakeTitles = {
+                     LocaleController.getString(R.string.FilterContacts),
+                     LocaleController.getString(R.string.FilterGroups),
+@@ -170,19 +166,18 @@
+             };
+             String[] fakeIcons = {"\uD83D\uDC64", "\uD83D\uDC65", "\uD83D\uDCE2", "\uD83E\uDD16"};
+ 
+-            for (int i = 0; i < fakeIds.length; i++) {
++            for (int i = 0; i < fakeTitles.length; i++) {
+                 if (visualIndex >= 6) break;
+ 
+-                int absoluteIndex = filters.size() + i;
+-                if (absoluteIndex == 0 || absoluteIndex == 1 || absoluteIndex == 3) {
+-                    idsWithCounters.put(fakeIds[i], COUNTER_SEED / (absoluteIndex + 1));
+-                }
++                while (idsWithCounters.containsKey(nextExampleId)) nextExampleId++;
++                int exampleId = nextExampleId++;
++                idsWithCounters.put(exampleId, FolderStyleDraft.previewCount(shownCountMode, visualIndex));
+ 
+                 if (idToSelect == -1) {
+-                    idToSelect = fakeIds[i];
++                    idToSelect = exampleId;
+                 }
+ 
+-                filterTabsView.addTab(fakeIds[i], fakeIds[i], fakeTitles[i], fakeIcons[i], null, false, false, false);
++                filterTabsView.addTab(exampleId, exampleId, fakeTitles[i], fakeIcons[i], null, false, false, false);
+                 visualIndex++;
+             }
+         }
+@@ -200,10 +195,19 @@
+         }
+     }
+ 
++    private static FolderStyleDraft.Counts countMode() {
++        return switch (ExteraConfig.getTabCounterMode()) {
++            case ALL -> FolderStyleDraft.Counts.ALL;
++            case UNMUTED -> FolderStyleDraft.Counts.UNMUTED;
++            case HIDDEN -> FolderStyleDraft.Counts.HIDDEN;
++        };
++    }
++
+     @Override
+     protected void onAttachedToWindow() {
+         super.onAttachedToWindow();
+         NotificationCenter.getInstance(UserConfig.selectedAccount).addObserver(this, NotificationCenter.dialogFiltersUpdated);
++        if (shownCountMode != countMode()) updateTabs(false);
+     }
+ 
+     @Override
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AppearancePreferencesActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AppearancePreferencesActivity.kt
+@@ -229,7 +229,8 @@
+         items.add(uButton(AppearanceItem.TAB_TITLE, getString(R.string.TabTitleStyle), value = tabIconsOptions[TabIconsMode.entries.indexOf(tabIcons)], linkAlias = "tabTitleStyle"))
+         items.add(uButton(AppearanceItem.TAB_COUNTER, getString(R.string.TabCounter), value = tabCounterModes[tabCounterMode.ordinal], linkAlias = "tabCounter"))
+         items.add(uCheck(AppearanceItem.HIDE_ALL_CHATS, LocaleController.formatString(R.string.HideAllChats, getString(R.string.FilterAllChats)), hideAllChats, linkAlias = "hideAllChats"))
+-        items.add(UItem.asShadow(getString(R.string.FoldersInfo)))
++        items.add(UItem.asShadow(getString(R.string.FoldersInfo) + "\n" +
++            safeString(R.string.sg_folders_preview_counts)))
+ 
+         items.add(uButton(AppearanceItem.APP_NAVIGATION_SETTINGS, getString(R.string.AppNavigation), R.drawable.msg_newphone, subtext = getString(R.string.AppNavigationInfo), linkAlias = "appNavigationSettings"))
+         items.add(uButton(AppearanceItem.ICON_PACKS, getString(R.string.IconPacks), R.drawable.msg_sticker, subtext = getString(R.string.IconPacksInfo), linkAlias = "iconPacks"))
+--- a/TMessagesProj/src/main/res/values/safegram_folder_style.xml
++++ b/TMessagesProj/src/main/res/values/safegram_folder_style.xml
+@@ -18,4 +18,5 @@
+     <string name="sg_folders_personal">Personal</string>
+     <string name="sg_folders_groups">Groups</string>
+     <string name="sg_folders_accessible_count">%1$s, unread: %2$d</string>
++    <string name="sg_folders_preview_counts">Unread counts in the preview are examples.</string>
+ </resources>
+--- a/TMessagesProj/src/main/res/values-ru/safegram_folder_style.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_folder_style.xml
+@@ -18,4 +18,5 @@
+     <string name="sg_folders_personal">Личные</string>
+     <string name="sg_folders_groups">Группы</string>
+     <string name="sg_folders_accessible_count">%1$s, непрочитанных: %2$d</string>
++    <string name="sg_folders_preview_counts">Числа непрочитанных в предпросмотре условные.</string>
+ </resources>
+--- a/Tools/safegram/FolderStyleDraftTest.java
++++ b/Tools/safegram/FolderStyleDraftTest.java
+@@ -34,10 +34,17 @@
+                 }
+             }
+         }
++        int[][] expectedBadges = {{12, 5, 0, 3}, {3, 0, 0, 1}, {0, 0, 0, 0}};
++        for (Counts mode : Counts.values()) {
++            for (int i = -1; i < 51; i++) {
++                int expected = i < 0 || i >= expectedBadges[0].length ? 0 : expectedBadges[mode.ordinal()][i];
++                check(FolderStyleDraft.previewCount(mode, i) == expected);
++            }
++        }
+         var draft = new FolderStyleDraft(new Style(Labels.TITLES_ONLY, Counts.ALL));
+         try { draft.sampleCount(2, 4); throw new AssertionError("invalid sample"); }
+         catch (IllegalArgumentException expected) { }
+-        System.out.println("FolderStyleDraft: " + scenarios + " three-way merge scenarios, reset, and sample counts passed");
++        System.out.println("FolderStyleDraft: " + scenarios + " three-way merge scenarios, reset, and 156 preview mode/slot checks passed");
+     }
+     static void check(boolean condition) { if (!condition) throw new AssertionError(); }
+ }

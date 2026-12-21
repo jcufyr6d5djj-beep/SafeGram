@@ -1,0 +1,126 @@
+--- a/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceProfileStore.java
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceProfileStore.java
+@@ -18,7 +18,15 @@
+         void write(String content);
+     }
+     public enum Result { SAVED, UNCHANGED, EXISTS, LIMIT, STALE }
+-    public enum NameConflict { KEEP_EXISTING, REPLACE_EXISTING }
++    public enum NameConflict {
++        KEEP_EXISTING(true, false), REPLACE_EXISTING(true, true), REPLACE_MATCHING_ONLY(false, true);
++
++        private final boolean addNew, replace;
++        NameConflict(boolean addNew, boolean replace) {
++            this.addNew = addNew;
++            this.replace = replace;
++        }
++    }
+     private static final Object LOCK = new Object();
+ 
+     public static final class ImportPreview {
+@@ -107,13 +115,13 @@
+         synchronized (LOCK) {
+             List<AppearanceProfile> live = load();
+             if (!live.equals(preview.original)) return Result.STALE;
+-            if (preview.exceedsLimit()) return Result.LIMIT;
+-            if (preview.newProfiles.isEmpty()
+-                    && (policy == NameConflict.KEEP_EXISTING || preview.conflicts.isEmpty())) return Result.UNCHANGED;
++            if (policy.addNew && preview.exceedsLimit()) return Result.LIMIT;
++            if ((!policy.addNew || preview.newProfiles.isEmpty())
++                    && (!policy.replace || preview.conflicts.isEmpty())) return Result.UNCHANGED;
+             Map<String, AppearanceProfile> existing = index(live);
+             for (AppearanceProfile p : preview.incoming) {
+                 String key = AppearanceProfile.key(p.name);
+-                if (policy == NameConflict.REPLACE_EXISTING || !existing.containsKey(key)) existing.put(key, p);
++                if (existing.containsKey(key) ? policy.replace : policy.addNew) existing.put(key, p);
+             }
+             persist(existing);
+             return Result.SAVED;
+--- a/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceProfilesActivity.java
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceProfilesActivity.java
+@@ -307,14 +307,24 @@
+     }
+ 
+     private void reviewImport(AppearanceProfileStore.ImportPreview preview) {
+-        if (preview.exceedsLimit()) { notice(R.string.sg_profiles_limit); return; }
++        final boolean overLimit = preview.exceedsLimit();
++        if (overLimit && preview.conflicts.isEmpty()) {
++            notice(R.string.sg_profiles_limit);
++            return;
++        }
+         if (preview.newProfiles.isEmpty() && preview.conflicts.isEmpty()) {
+             notice(R.string.sg_profiles_no_import_changes);
+             return;
+         }
+-        StringBuilder message = new StringBuilder(text(R.string.sg_profiles_import_detail));
++        StringBuilder message = new StringBuilder(overLimit
++            ? SafeGramStrings.format(R.string.sg_profiles_matching_only_detail, AppearanceProfileCodec.MAX_PROFILES)
++            : text(R.string.sg_profiles_import_detail));
+         for (AppearanceProfile profile : preview.incoming) {
+             AppearanceProfile previous = preview.previous(profile);
++            if (overLimit && previous == null) {
++                message.append("\n\n").append(profile.name).append(" · ").append(text(R.string.sg_profiles_skipped_new));
++                continue;
++            }
+             final String category = text(previous == null ? R.string.sg_profiles_new
+                 : previous.equals(profile) ? R.string.sg_profiles_unchanged : R.string.sg_profiles_conflict);
+             message.append("\n\n").append(profile.name).append(" · ").append(category);
+@@ -330,16 +340,22 @@
+         }
+         AlertDialog.Builder choices = dialog().setTitle(text(R.string.sg_profiles_review_import))
+             .setMessage(message).setNegativeButton(text(R.string.sg_folders_cancel), null);
+-        if (!preview.newProfiles.isEmpty()) choices.setPositiveButton(text(R.string.sg_profiles_import_new),
+-            (d, w) -> importConfirmed(preview, AppearanceProfileStore.NameConflict.KEEP_EXISTING));
+-        if (!preview.conflicts.isEmpty()) {
+-            choices.forceVerticalButtons().setNeutralButton(text(R.string.sg_profiles_replace),
+-                (d, w) -> importConfirmed(preview, AppearanceProfileStore.NameConflict.REPLACE_EXISTING));
++        if (overLimit) {
++            choices.forceVerticalButtons().setPositiveButton(text(R.string.sg_profiles_replace_matching_only),
++                (d, w) -> importConfirmed(preview, AppearanceProfileStore.NameConflict.REPLACE_MATCHING_ONLY));
++        } else {
++            if (!preview.newProfiles.isEmpty()) choices.setPositiveButton(text(R.string.sg_profiles_import_new),
++                (d, w) -> importConfirmed(preview, AppearanceProfileStore.NameConflict.KEEP_EXISTING));
++            if (!preview.conflicts.isEmpty()) {
++                choices.forceVerticalButtons().setNeutralButton(text(R.string.sg_profiles_replace),
++                    (d, w) -> importConfirmed(preview, AppearanceProfileStore.NameConflict.REPLACE_EXISTING));
++            }
+         }
+         showDialog(choices.create());
+     }
+ 
+     private void importConfirmed(AppearanceProfileStore.ImportPreview preview, AppearanceProfileStore.NameConflict rule) {
++        if (isFinished || getParentActivity() == null) return;
+         final AppearanceProfileStore.Result result;
+         try { result = store.confirmImport(preview, rule); }
+         catch (RuntimeException ex) { afterDialog(R.string.sg_profiles_storage_problem); return; }
+@@ -347,7 +363,8 @@
+         else if (result == AppearanceProfileStore.Result.LIMIT) afterDialog(R.string.sg_profiles_limit);
+         else if (result == AppearanceProfileStore.Result.SAVED) {
+             render();
+-            afterDialog(R.string.sg_profiles_import_done);
++            afterDialog(rule == AppearanceProfileStore.NameConflict.REPLACE_MATCHING_ONLY
++                ? R.string.sg_profiles_matching_only_done : R.string.sg_profiles_import_done);
+         }
+     }
+ 
+--- a/TMessagesProj/src/main/res/values/safegram_appearance_profiles.xml
++++ b/TMessagesProj/src/main/res/values/safegram_appearance_profiles.xml
+@@ -44,4 +44,8 @@
+     <string name="sg_profiles_on">on</string>
+     <string name="sg_profiles_off">off</string>
+     <string name="sg_profiles_ok">OK</string>
++    <string name="sg_profiles_matching_only_detail">Adding every new profile would exceed the limit of %1$d. You can replace profiles with matching names and skip all new names. Your current appearance won’t change.</string>
++    <string name="sg_profiles_skipped_new">new profile, will be skipped</string>
++    <string name="sg_profiles_replace_matching_only">Replace matching profiles only</string>
++    <string name="sg_profiles_matching_only_done">Matching profiles were updated. New names were skipped. Your current appearance did not change.</string>
+ </resources>
+--- a/TMessagesProj/src/main/res/values-ru/safegram_appearance_profiles.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_appearance_profiles.xml
+@@ -44,4 +44,8 @@
+     <string name="sg_profiles_on">вкл.</string>
+     <string name="sg_profiles_off">выкл.</string>
+     <string name="sg_profiles_ok">Понятно</string>
++    <string name="sg_profiles_matching_only_detail">Все новые профили не помещаются: предел — %1$d. Можно заменить профили с совпадающими именами и пропустить все новые. Текущее оформление не изменится.</string>
++    <string name="sg_profiles_skipped_new">новый профиль, будет пропущен</string>
++    <string name="sg_profiles_replace_matching_only">Заменить только совпадающие</string>
++    <string name="sg_profiles_matching_only_done">Совпадающие профили обновлены. Новые пропущены. Текущее оформление не изменилось.</string>
+ </resources>

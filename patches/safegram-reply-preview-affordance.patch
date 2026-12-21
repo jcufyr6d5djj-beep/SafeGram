@@ -1,0 +1,170 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
+@@ -12964,6 +12964,23 @@
+         return (int) height;
+     }
+ 
++    boolean isForwardedReplyPanel() {
++        return replyPanelIsForward;
++    }
++
++    boolean getReplyPreviewAccessibilityBounds(Rect bounds) {
++        if (currentMessageObject == null || replyNameLayout == null || getReplyForwardAlpha() <= 0f) {
++            bounds.setEmpty();
++            return false;
++        }
++        if (isWidePostsMediaProfileHeader()) {
++            replySelectorRect.roundOut(bounds);
++        } else {
++            bounds.set(replyStartX, replyStartY, replyStartX + Math.max(replyNameWidth, replyTextWidth), replyStartY + (int) replyHeight);
++        }
++        return !bounds.isEmpty();
++    }
++
+     float getReplyForwardAlpha() {
+         if (!isRoundVideo || hasLinkPreview) {
+             return 1f;
+@@ -25139,13 +25156,13 @@
+         if (event.getAction() == MotionEvent.ACTION_HOVER_ENTER || event.getAction() == MotionEvent.ACTION_HOVER_MOVE) {
+             for (int i = 0; i < accessibilityVirtualViewBounds.size(); i++) {
+                 int id = accessibilityVirtualViewBounds.keyAt(i);
+-                if (id == ChatMessageAccessibilityNodeProvider.REPLY && (replyNameLayout == null || getReplyForwardAlpha() <= 0f)) {
++                Rect rect = accessibilityVirtualViewBounds.valueAt(i);
++                if (id == ChatMessageAccessibilityNodeProvider.REPLY && !getReplyPreviewAccessibilityBounds(rect)) {
+                     if (currentFocusedVirtualView == id) {
+                         currentFocusedVirtualView = 0;
+                     }
+                     continue;
+                 }
+-                Rect rect = accessibilityVirtualViewBounds.valueAt(i);
+                 if (rect.contains(x, y)) {
+                     if (id != currentFocusedVirtualView) {
+                         currentFocusedVirtualView = id;
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageAccessibilityNodeProvider.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageAccessibilityNodeProvider.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageAccessibilityNodeProvider.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageAccessibilityNodeProvider.java
+@@ -548,8 +548,10 @@
+             if (cell.drawSideButton == 1 || cell.drawSideButton == 2) {
+                 info.addChild(cell, SHARE);
+             }
+-            if (cell.replyNameLayout != null && cell.getReplyForwardAlpha() > 0f) {
++            if (cell.getReplyPreviewAccessibilityBounds(rect)) {
+                 info.addChild(cell, REPLY);
++            } else {
++                cell.accessibilityVirtualViewBounds.remove(REPLY);
+             }
+             if (cell.currentMessageObject != null && cell.currentMessageObject.richLayout != null) {
+                 final RichMessageLayout richLayout = cell.currentMessageObject.richLayout;
+@@ -881,35 +883,25 @@
+                 info.setBoundsInScreen(rect);
+                 info.setClickable(true);
+             } else if (virtualViewId == REPLY) {
+-                if (cell.getReplyForwardAlpha() <= 0f) {
++                if (!cell.getReplyPreviewAccessibilityBounds(rect)) {
++                    cell.accessibilityVirtualViewBounds.remove(REPLY);
+                     return null;
+                 }
+-                info.setEnabled(true);
+-                StringBuilder sb = new StringBuilder();
+-                sb.append(getString("Reply", R.string.Reply));
+-                sb.append(", ");
+-                if (cell.replyNameLayout != null) {
+-                    sb.append(cell.replyNameLayout.getText());
+-                    sb.append(", ");
+-                }
+-                if (cell.replyTextLayout != null) {
+-                    sb.append(cell.replyTextLayout.getText());
+-                }
+-                info.setContentDescription(sb.toString());
+-                info.addAction(AccessibilityNodeInfo.ACTION_CLICK);
+-
+-                if (cell.isWidePostsMediaProfileHeader()) {
+-                    cell.replySelectorRect.roundOut(rect);
+-                } else {
+-                    rect.set(cell.replyStartX, cell.replyStartY, cell.replyStartX + Math.max(cell.replyNameWidth, cell.replyTextWidth), cell.replyStartY + (int) cell.replyHeight);
+-                }
++                final boolean canOpen = canOpenReplyPreview();
++                info.setEnabled(true);
++                info.setClassName(canOpen ? "android.widget.Button" : "android.widget.TextView");
++                info.setContentDescription(replyPreviewAccessibilityLabel());
++                info.setClickable(canOpen);
++                if (canOpen) {
++                    info.addAction(new AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, getString(R.string.AccDescrGoToMessage)));
++                }
++
+                 info.setBoundsInParent(rect);
+                 if (cell.accessibilityVirtualViewBounds.get(virtualViewId) == null || !cell.accessibilityVirtualViewBounds.get(virtualViewId).equals(rect)) {
+                     cell.accessibilityVirtualViewBounds.put(virtualViewId, new Rect(rect));
+                 }
+                 rect.offset(pos[0], pos[1]);
+                 info.setBoundsInScreen(rect);
+-                info.setClickable(true);
+             } else if (virtualViewId == FORWARD) {
+                 info.setEnabled(true);
+                 StringBuilder sb = new StringBuilder();
+@@ -976,10 +968,51 @@
+         }
+     }
+ 
++    private CharSequence replyPreviewAccessibilityLabel() {
++        StringBuilder label = new StringBuilder(getString(cell.isForwardedReplyPanel()
++                ? R.string.ForwardedFrom : R.string.AccDescrReplying));
++        final CharSequence name = cell.replyNameLayout.getText();
++        final CharSequence preview = cell.replyTextLayout == null ? null : cell.replyTextLayout.getText();
++        if (!TextUtils.isEmpty(name)) {
++            label.append(", ").append(name);
++        }
++        if (!TextUtils.isEmpty(preview)) {
++            label.append(", ").append(preview);
++        }
++        return label;
++    }
++
++    private boolean canOpenReplyPreview() {
++        final MessageObject message = cell.currentMessageObject;
++        if (message == null || cell.isForwardedReplyPanel() || cell.delegate == null
++                || !cell.delegate.canPerformReply() || !cell.delegate.canPerformActions()) {
++            return false;
++        }
++        return (!cell.isThreadChat || cell.isMonoForum || message.getReplyTopMsgId() != 0)
++                && (message.hasValidReplyMessageObject() || cell.hasReplyQuote || message.messageOwner != null
++                && message.messageOwner.reply_to != null && message.messageOwner.reply_to.reply_from != null);
++    }
++
++    private boolean performReplyPreviewAction(int action) {
++        if (!cell.getReplyPreviewAccessibilityBounds(rect)) {
++            cell.accessibilityVirtualViewBounds.remove(REPLY);
++            return false;
++        }
++        if (action == AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS) {
++            cell.sendAccessibilityEventForVirtualView(REPLY, AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED);
++            return true;
++        }
++        if (action != AccessibilityNodeInfo.ACTION_CLICK || !canOpenReplyPreview()) {
++            return false;
++        }
++        cell.delegate.didPressReplyMessage(cell, cell.currentMessageObject.getReplyMsgId(), 0, 0, false);
++        return true;
++    }
++
+     @Override
+     public boolean performAction(int virtualViewId, int action, Bundle arguments) {
+-        if (virtualViewId == REPLY && (cell.replyNameLayout == null || cell.getReplyForwardAlpha() <= 0f)) {
+-            return false;
++        if (virtualViewId == REPLY) {
++            return performReplyPreviewAction(action);
+         }
+         if (virtualViewId == HOST_VIEW_ID) {
+             cell.performAccessibilityAction(action, arguments);
+@@ -1068,10 +1101,6 @@
+                     if (cell.delegate != null) {
+                         cell.delegate.didPressSideButton(cell);
+                     }
+-                } else if (virtualViewId == REPLY) {
+-                    if (cell.delegate != null && (!cell.isThreadChat || cell.isMonoForum || cell.currentMessageObject.getReplyTopMsgId() != 0) && (cell.currentMessageObject.hasValidReplyMessageObject() || cell.hasReplyQuote || cell.currentMessageObject.messageOwner != null && cell.currentMessageObject.messageOwner.reply_to != null && cell.currentMessageObject.messageOwner.reply_to.reply_from != null)) {
+-                        cell.delegate.didPressReplyMessage(cell, cell.currentMessageObject.getReplyMsgId(), 0, 0, false);
+-                    }
+                 } else if (virtualViewId == FORWARD) {
+                     if (cell.delegate != null) {
+                         if (cell.currentForwardChannel != null) {

@@ -1,0 +1,253 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeAuditActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeAuditActivity.kt
+index 7c2ace79262931cd8dc35447a5c23f3cd5427f4f..acc988b86c740c92ee8c807eccb2408aff5b41f7 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeAuditActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeAuditActivity.kt
+@@ -22,9 +22,12 @@ import org.telegram.ui.ActionBar.AlertDialog
+ 
+ /** Shows declared settings and a schema-checked migration candidate as editable text only. */
+ class SafeGramRecipeAuditActivity : SafeGramRecipeShelfScreen() {
++    private data class RecipeRow(val id: String, val revision: Long, val title: String, val format: Format)
++
+     private var body: LinearLayout? = null
+     private var renderTicket: Any? = null
+     private var entry: SafeRecipeShelf.Entry? = null
++    private var sourceVerified = false
+     private var report: Report? = null
+     private var target: Format? = null
+     private val choices = linkedMapOf<String, String>()
+@@ -37,29 +40,52 @@ class SafeGramRecipeAuditActivity : SafeGramRecipeShelfScreen() {
+     override fun createView(context: Context): View = page(context, R.string.sg_recipe_audit_title) {
+         body = it
+         render()
++        recheckSource()
+     }
+ 
+     override fun onResume() {
+         super.onResume()
+         if (renderOnResume) render()
++        recheckSource()
+     }
+ 
+     override fun onPause() {
+-        if (busy) {
+-            pendingRead = null
+-            renderOnResume = true
++        pendingRead = null
++        if (entry != null) {
++            sourceVerified = false
++            render()
+         }
++        renderTicket = null
++        renderOnResume = true
+         super.onPause()
+     }
+ 
+     override fun clearViews() {
+         pendingRead = null
+         renderTicket = null
++        sourceVerified = false
+         body = null
+         dismissCurrentDialog()
+         super.clearViews()
+     }
+ 
++    override fun onFragmentDestroy() {
++        pendingRead = null
++        renderTicket = null
++        clearSource()
++        body = null
++        super.onFragmentDestroy()
++    }
++
++    private fun clearSource() {
++        sourceVerified = false
++        entry = null
++        report = null
++        target = null
++        choices.clear()
++        showOmitted = false
++    }
++
+     private fun active(): Boolean {
+         val activity = parentActivity ?: return false
+         return body != null && isLastFragment() && !isFinished && !isPaused() &&
+@@ -79,15 +105,17 @@ class SafeGramRecipeAuditActivity : SafeGramRecipeShelfScreen() {
+         renderTicket = ticket
+         renderOnResume = false
+         val context = root.context
++        val visibleSource = entry?.takeIf { sourceVerified }
+         root.removeAllViews()
+         root.addView(card(context).apply {
+             addView(label(context, sr(R.string.sg_recipe_audit_intro)))
+-            addView(button(context, entry?.let { sf(R.string.sg_recipe_audit_selected, it.title) }
++            addView(button(context, visibleSource?.let { sf(R.string.sg_recipe_audit_selected, it.title) }
+                 ?: sr(R.string.sg_recipe_audit_choose)) { chooseRecipe(ticket) }.apply { isEnabled = !busy })
+-            entry?.let { addView(label(context, sf(R.string.sg_recipe_audit_source, it.format.header, it.revision))) }
+-            val state = if (busy) sr(R.string.sg_recipe_audit_loading) else issue
++            visibleSource?.let { addView(label(context, sf(R.string.sg_recipe_audit_source, it.format.header, it.revision))) }
++            val state = if (busy || (entry != null && !sourceVerified)) sr(R.string.sg_recipe_audit_loading) else issue
+             if (state != null) addView(notice(context, state))
+         })
++        if (visibleSource == null) return
+         val result = report ?: return
+         if (!result.valid()) {
+             root.addView(card(context).apply {
+@@ -129,9 +157,8 @@ class SafeGramRecipeAuditActivity : SafeGramRecipeShelfScreen() {
+             }
+         })
+         val version = target
+-        val source = entry
+-        if (version != null && source != null) {
+-            val conversion = RecipeConfigurationAudit.migrate(source.source, version, choices.toMap())
++        if (version != null) {
++            val conversion = RecipeConfigurationAudit.migrate(visibleSource.source, version, choices.toMap())
+             root.addView(migrationCard(context, conversion, ticket))
+         }
+     }
+@@ -142,7 +169,9 @@ class SafeGramRecipeAuditActivity : SafeGramRecipeShelfScreen() {
+         val request = Any()
+         pendingRead = request
+         render()
+-        SafeGramRecipeShelfAccess.run(context, { shelf -> shelf.load().entries }) { values, error ->
++        SafeGramRecipeShelfAccess.run(context, { shelf ->
++            shelf.load().entries.map { RecipeRow(it.id, it.revision, it.title, it.format) }
++        }) { values, error ->
+             if (pendingRead !== request) return@run
+             pendingRead = null
+             if (!active() || parentActivity !== context) {
+@@ -160,18 +189,94 @@ class SafeGramRecipeAuditActivity : SafeGramRecipeShelfScreen() {
+                 .setTitle(sr(R.string.sg_recipe_audit_choose))
+                 .setItems(values.map { it.title + " · " + it.format.header }.toTypedArray()) { dialog, index ->
+                     if (!currentDialog(reviewed, dialog)) return@setItems
+-                    values.getOrNull(index)?.let {
+-                        entry = it
+-                        report = RecipeConfigurationAudit.inspect(it.source)
+-                        target = null
+-                        choices.clear()
+-                        showOmitted = false
+-                        render()
++                    values.getOrNull(index)?.let { row ->
++                        readSource(row.id, row.revision) { fresh ->
++                            if (fresh.title != row.title || fresh.format != row.format) {
++                                sourceChanged()
++                            } else {
++                                clearSource()
++                                entry = fresh
++                                sourceVerified = true
++                                report = RecipeConfigurationAudit.inspect(fresh.source)
++                                issue = null
++                                render()
++                            }
++                        }
+                     }
+                 }.create())
+         }
+     }
+ 
++    private fun sourceChanged() {
++        clearSource()
++        issue = sr(R.string.sg_recipe_audit_source_changed)
++        render()
++    }
++
++    private fun sameSource(before: SafeRecipeShelf.Entry, now: SafeRecipeShelf.Entry): Boolean =
++        before.id == now.id && before.revision == now.revision && before.title == now.title &&
++            before.category == now.category && before.tags == now.tags && before.source == now.source
++
++    private fun readSource(id: String, revision: Long, use: (SafeRecipeShelf.Entry) -> Unit) {
++        val activity = parentActivity ?: return
++        if (busy || !active()) return
++        val request = Any()
++        pendingRead = request
++        render()
++        SafeGramRecipeShelfAccess.run(activity, { shelf ->
++            shelf.load().entries.filter { it.id == id && it.revision == revision }
++        }) { matches, error ->
++            val fresh = matches?.singleOrNull()
++            if (pendingRead !== request) return@run
++            pendingRead = null
++            if (!active() || parentActivity !== activity) {
++                renderOnResume = true
++                return@run
++            }
++            if (error != null) {
++                clearSource()
++                issue = SafeGramRecipeShelfAccess.message(error)
++                render()
++            } else if (fresh == null) {
++                sourceChanged()
++            } else use(fresh)
++        }
++    }
++
++    private fun recheckSource() {
++        val selected = entry ?: return
++        if (sourceVerified) return
++        readSource(selected.id, selected.revision) { fresh ->
++            if (!sameSource(selected, fresh)) {
++                sourceChanged()
++            } else {
++                entry = fresh
++                sourceVerified = true
++                issue = null
++                render()
++            }
++        }
++    }
++
++    private fun openMigrationCopy(ticket: Any) {
++        if (!canTap(ticket) || !sourceVerified) return
++        val selected = entry ?: return
++        val version = target ?: return
++        val reviewedChoices = choices.toMap()
++        sourceVerified = false
++        readSource(selected.id, selected.revision) { fresh ->
++            if (!sameSource(selected, fresh)) {
++                sourceChanged()
++            } else {
++                val candidate = RecipeConfigurationAudit.migrate(fresh.source, version, reviewedChoices).candidate
++                entry = fresh
++                sourceVerified = true
++                render()
++                if (candidate != null) presentFragment(SafeGramRecipeSnapshotDraftActivity(candidate))
++            }
++        }
++    }
++
+     private fun chooseTarget(ticket: Any, formats: List<Format>) {
+         val context = parentActivity ?: return
+         if (!canTap(ticket)) return
+@@ -225,11 +330,10 @@ class SafeGramRecipeAuditActivity : SafeGramRecipeShelfScreen() {
+                     }
+                 }
+             }
+-            val candidate = move.candidate
+-            if (candidate != null) {
++            if (move.candidate != null) {
+                 addView(label(context, sr(R.string.sg_recipe_audit_draft_note)))
+                 addView(button(context, sr(R.string.sg_recipe_audit_open_copy)) {
+-                    if (canTap(ticket)) presentFragment(SafeGramRecipeSnapshotDraftActivity(candidate))
++                    openMigrationCopy(ticket)
+                 }.apply { isEnabled = !busy })
+             }
+         }
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_recipe_audit_live.xml b/TMessagesProj/src/main/res/values-ru/safegram_recipe_audit_live.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..207574b19024fb20a17d4f9b05918c26e714ccf0
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_recipe_audit_live.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="sg_recipe_audit_source_changed">Исходный набор изменили или удалили. Выбери его заново.</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values/safegram_recipe_audit_live.xml b/TMessagesProj/src/main/res/values/safegram_recipe_audit_live.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..c941b50d0ab339d07725426b7f1ab13355484c5d
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_recipe_audit_live.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="sg_recipe_audit_source_changed">The source recipe was changed or removed. Select it again.</string>
++</resources>
