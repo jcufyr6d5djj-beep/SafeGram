@@ -22,3 +22,23 @@
          android:allowBackup="false"
          android:fullBackupContent="@xml/safegram_no_backup"
          android:dataExtractionRules="@xml/safegram_no_transfer"
+--- a/TMessagesProj/config/debug/AndroidManifest.xml
++++ b/TMessagesProj/config/debug/AndroidManifest.xml
+@@ -24,6 +24,6 @@
+     <application
+         android:icon="@drawable/safegram_mark"
+         android:roundIcon="@drawable/safegram_mark"
+-        android:label="@string/exteraAppName"
++        android:label="${safegramAppLabel}"
+         android:theme="@style/Theme.TMessages.Start"
+         android:name=".ApplicationLoader"
+--- a/TMessagesProj/config/release/AndroidManifest.xml
++++ b/TMessagesProj/config/release/AndroidManifest.xml
+@@ -24,6 +24,6 @@
+     <application
+         android:icon="@drawable/safegram_mark"
+         android:roundIcon="@drawable/safegram_mark"
+-        android:label="@string/exteraAppName"
++        android:label="${safegramAppLabel}"
+         android:theme="@style/Theme.TMessages.Start"
+         android:name=".ApplicationLoader"
