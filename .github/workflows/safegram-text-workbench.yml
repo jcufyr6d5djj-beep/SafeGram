@@ -56,7 +56,7 @@ jobs:
           java -ea -cp "$RUNNER_TEMP/safegram-check" AppearanceProfileTest
           bash Tools/safegram/support-summary-test/check.sh
           javac -encoding UTF-8 -cp "$RUNNER_TEMP/safegram-check" -d "$RUNNER_TEMP/safegram-check" \
-            TMessagesProj/src/main/java/io/safegram/plugins/recipe/{SafeRecipeShelf,RecipeShelfMetadata,RecipeShelfFile}.java \
+            TMessagesProj/src/main/java/io/safegram/plugins/recipe/{SafeRecipeShelf,RecipeShelfMetadata,RecipeShelfFile,SafeRecipeBackup}.java \
             Tools/safegram/SafeRecipeShelfTest.java \
             TMessagesProj/src/main/java/io/safegram/navigation/SettingsShortcuts.java Tools/safegram/SettingsShortcutsTest.java
           java -ea -cp "$RUNNER_TEMP/safegram-check" io.safegram.plugins.recipe.SafeRecipeShelfTest
