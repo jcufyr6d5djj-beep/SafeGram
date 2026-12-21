@@ -1,0 +1,331 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+@@ -8596,14 +8596,14 @@
+                 }
+             }
+         };
+-        chatActivityEnterView.addTopView(chatActivityEnterTopView, 48);
++        chatActivityEnterView.addTopView(chatActivityEnterTopView, ChatActivityEnterTopView.ROW_HEIGHT_DP);
+ 
+         if (chatMode == MODE_EDIT_BUSINESS_LINK) {
+             chatActivityEnterView.setEditingBusinessLink(businessLink);
+         }
+ 
+         replyLayout = new ChatReplyContainer(context, themeDelegate);
+-        chatActivityEnterTopView.addReplyView(replyLayout, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.NO_GRAVITY, 0, 0, 52, 0));
++        chatActivityEnterTopView.addReplyView(replyLayout, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.NO_GRAVITY, 0, 0, ChatActivityEnterTopView.CLOSE_WIDTH_DP, 0));
+ 
+         boolean[] byButtonPress = new boolean[1];
+         replyLayout.setOnClickListener(v -> {
+@@ -8673,7 +8673,7 @@
+         replyCloseImageView.setImageResource(R.drawable.input_clear);
+         replyCloseImageView.setScaleType(ImageView.ScaleType.CENTER);
+         ThemeBind.selectorBackground(replyCloseImageView, Theme.createSelectorDrawable(getThemedColor(Theme.key_listSelector), 1, AndroidUtilities.dp(19)), null, ThemeBind.of(Theme.key_listSelector), getResourceProvider());
+-        chatActivityEnterTopView.addView(replyCloseImageView, LayoutHelper.createFrame(52, 46, Gravity.RIGHT | Gravity.TOP, 0, 0.5f, 0, 0));
++        chatActivityEnterTopView.addView(replyCloseImageView, LayoutHelper.createFrame(ChatActivityEnterTopView.CLOSE_WIDTH_DP, ChatActivityEnterTopView.ROW_HEIGHT_DP, Gravity.RIGHT | Gravity.TOP));
+         replyCloseImageView.setOnClickListener(v -> {
+             messageSuggestionParams = null;
+             if (fieldPanelShown == 2) {
+@@ -8718,20 +8718,12 @@
+                 scrollToMessageId(editingMessageObject.getId(), 0, true, 0, true, 0);
+             }
+         });
+-        chatActivityEnterTopView.addEditView(editView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.NO_GRAVITY, 0, 0, 48, 0));
++        chatActivityEnterTopView.addEditView(editView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.NO_GRAVITY, 0, 0, ChatActivityEnterTopView.CLOSE_WIDTH_DP, 0));
+ 
+         for (int i = 0; i < 2; i++) {
+             final boolean firstButton = i == 0;
+ 
+             final ChatActivityEnterTopView.EditViewButton button = new ChatActivityEnterTopView.EditViewButton(context) {
+-                @Override
+-                public void setEditButton(boolean editButton) {
+-                    super.setEditButton(editButton);
+-                    if (firstButton) {
+-                        getTextView().setMaxWidth(editButton ? AndroidUtilities.dp(116) : Integer.MAX_VALUE);
+-                    }
+-                }
+-
+                 private Drawable appliedBackground;
+                 private int appliedColor;
+ 
+@@ -8771,7 +8763,7 @@
+             final TextView textView = new TextView(context);
+             textView.setMaxLines(1);
+             textView.setSingleLine(true);
+-            textView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
++            textView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+             textView.setTypeface(AndroidUtilities.bold());
+             textView.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
+             textView.setEllipsize(TextUtils.TruncateAt.END);
+@@ -16304,8 +16296,8 @@
+ //                openKeyboard = true;
+ //            }
+ 
+-            chatActivityEnterTopView.getReplyView().setLayoutParams(LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.NO_GRAVITY, 0, 0, 52, 0));
+-            chatActivityEnterTopView.getEditView().setLayoutParams(LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.NO_GRAVITY, 0, 0, 48, 0));
++            chatActivityEnterTopView.getReplyView().setLayoutParams(LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.NO_GRAVITY, 0, 0, ChatActivityEnterTopView.CLOSE_WIDTH_DP, 0));
++            chatActivityEnterTopView.getEditView().setLayoutParams(LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.NO_GRAVITY, 0, 0, ChatActivityEnterTopView.CLOSE_WIDTH_DP, 0));
+             chatActivityEnterTopView.setEditSuggestionMode(false);
+             chatActivityEnterTopView.setEditMode(false);
+             messageSuggestionParams = null;
+@@ -16364,11 +16356,12 @@
+                     }
+                     final ChatActivityEnterTopView.EditViewButton[] buttons = chatActivityEnterTopView.getEditView().getButtons();
+                     buttons[0].setEditButton(editButtonText != null);
+-                    buttons[0].getTextView().setText(editButtonText != null ? editButtonText : replaceButtonText);
++                    buttons[0].setActionLabel(editButtonText != null ? editButtonText : replaceButtonText,
++                            LocaleController.getString(editButtonText != null ? R.string.Edit : R.string.Replace));
+                     buttons[0].getImageView().setImageResource(editButtonText != null ? R.drawable.msg_photoeditor : R.drawable.msg_replace);
+                     buttons[1].setVisibility(editButtonText != null ? View.VISIBLE : View.GONE);
+                     if (editButtonText != null) {
+-                        buttons[1].getTextView().setText(replaceButtonText);
++                        buttons[1].setActionLabel(replaceButtonText, LocaleController.getString(R.string.Replace));
+                     }
+                     chatActivityEnterTopView.setEditMode(true);
+                 } else {
+@@ -16423,17 +16416,20 @@
+ 
+                     if (chatActivityEnterTopView.isEditMode()) {
+                         chatActivityEnterTopView.setEditSuggestionMode(true);
+-                        chatActivityEnterTopView.getReplyView().setLayoutParams(LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.NO_GRAVITY, 0, 0, 52 + 48 * 2, 0));
+-                        chatActivityEnterTopView.getEditView().setLayoutParams(LayoutHelper.createFrame(48 * 2, LayoutHelper.MATCH_PARENT, Gravity.RIGHT, 0, 0, 48, 0));
+-                    } else {
+-                        chatActivityEnterTopView.getReplyView().setLayoutParams(LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.NO_GRAVITY, 0, 0, 52 + 48, 0));
+-                        chatActivityEnterTopView.getEditView().setLayoutParams(LayoutHelper.createFrame(48, LayoutHelper.MATCH_PARENT, Gravity.RIGHT, 0, 0, 48, 0));
++                        final int actionWidth = ChatActivityEnterTopView.ACTION_WIDTH_DP * 2;
++                        chatActivityEnterTopView.getReplyView().setLayoutParams(LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.NO_GRAVITY, 0, 0, ChatActivityEnterTopView.CLOSE_WIDTH_DP + actionWidth, 0));
++                        chatActivityEnterTopView.getEditView().setLayoutParams(LayoutHelper.createFrame(actionWidth, LayoutHelper.MATCH_PARENT, Gravity.RIGHT, 0, 0, ChatActivityEnterTopView.CLOSE_WIDTH_DP, 0));
++                    } else {
++                        final int actionWidth = ChatActivityEnterTopView.ACTION_WIDTH_DP;
++                        chatActivityEnterTopView.getReplyView().setLayoutParams(LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.NO_GRAVITY, 0, 0, ChatActivityEnterTopView.CLOSE_WIDTH_DP + actionWidth, 0));
++                        chatActivityEnterTopView.getEditView().setLayoutParams(LayoutHelper.createFrame(actionWidth, LayoutHelper.MATCH_PARENT, Gravity.RIGHT, 0, 0, ChatActivityEnterTopView.CLOSE_WIDTH_DP, 0));
+ 
+                         chatActivityEnterTopView.setEditSuggestionMode(true);
+ 
+                         final ChatActivityEnterTopView.EditViewButton[] buttons = chatActivityEnterTopView.getEditView().getButtons();
+                         buttons[0].getImageView().setImageResource(R.drawable.nav_edit_attach);
+                         buttons[0].setEditButton(false);
++                        buttons[0].setActionLabel(LocaleController.getString(R.string.EditMessageMedia), LocaleController.getString(R.string.Edit));
+                         buttons[1].setVisibility(View.GONE);
+                     }
+                 }
+@@ -16864,6 +16860,8 @@
+                 final SimpleTextView replyObjectHintTextView = replyLayout.current().objHint;
+ 
+                 replyIconImageView.setImageResource(R.drawable.filled_link);
++                replyIconImageView.setContentDescription(LocaleController.getString(R.string.LinkPreview));
++                replyCloseImageView.setContentDescription(io.safegram.SafeGramStrings.text(R.string.SafeGramCloseLinkPreview));
+                 if (messagePreviewParams == null) {
+                     messagePreviewParams = new MessagePreviewParams(currentEncryptedChat != null, isPeerNoForwards(), ChatObject.isMonoForum(currentChat));
+                     messagePreviewParams.attach(forwardingPreviewView);
+@@ -16921,6 +16919,8 @@
+                 replyImageLocationObject = null;
+ 
+                 replyIconImageView.setImageResource(R.drawable.filled_paid_suggest_24);
++                replyIconImageView.setContentDescription(LocaleController.getString(R.string.SuggestAPostBelow));
++                replyCloseImageView.setContentDescription(io.safegram.SafeGramStrings.text(R.string.SafeGramClosePostSuggestion));
+                 replyNameTextView.setText(LocaleController.getString(R.string.SuggestAPostBelow));
+ 
+ 
+@@ -17028,7 +17028,7 @@
+             }
+             replyNameTextView.setLayoutParams(layoutParams1);
+             replyObjectTextView.setLayoutParams(layoutParams2);
+-            replyObjectTextView.setLayoutParams(layoutParams3);
++            replyObjectHintTextView.setLayoutParams(layoutParams3);
+             chatActivityEnterView.showTopView(true, openKeyboard);
+         } else {
+             fieldPanelShown = 0;
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterTopView.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterTopView.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterTopView.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterTopView.java
+@@ -1,6 +1,11 @@
+ package org.telegram.ui.Components;
+ 
++import static org.telegram.messenger.AndroidUtilities.dp;
++
+ import android.content.Context;
++import android.graphics.Paint;
++import android.os.Build;
++import android.text.TextUtils;
+ import android.view.View;
+ import android.widget.FrameLayout;
+ import android.widget.ImageView;
+@@ -10,6 +15,12 @@
+ 
+ public class ChatActivityEnterTopView extends FrameLayout {
+ 
++    public static final int ROW_HEIGHT_DP = 48;
++    public static final int CLOSE_WIDTH_DP = 52;
++    public static final int ACTION_WIDTH_DP = 48;
++
++    private static final int FULL = 0, SHORT = 1, ICON = 2;
++
+     private View replyView;
+     private EditView editView;
+     private boolean editMode;
+@@ -78,6 +89,33 @@
+             return buttons;
+         }
+ 
++        @Override
++        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
++            final int width = MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED
++                    ? Integer.MAX_VALUE : Math.max(0, MeasureSpec.getSize(widthMeasureSpec) - getPaddingLeft() - getPaddingRight());
++            final int height = MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED
++                    ? dp(ROW_HEIGHT_DP) : Math.max(0, MeasureSpec.getSize(heightMeasureSpec) - getPaddingTop() - getPaddingBottom());
++            int presentation = FULL;
++            if (!fits(FULL, width, height)) {
++                presentation = fits(SHORT, width, height) ? SHORT : ICON;
++            }
++            for (EditViewButton button : buttons) {
++                if (button != null && button.getVisibility() != GONE) button.applyPresentation(presentation);
++            }
++            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
++        }
++
++        private boolean fits(int presentation, int width, int height) {
++            int remaining = width;
++            for (EditViewButton button : buttons) {
++                if (button == null || button.getVisibility() == GONE) continue;
++                if (!button.labelFitsHeight(presentation, height)) return false;
++                remaining -= button.widthFor(presentation);
++                if (remaining < 0) return false;
++            }
++            return true;
++        }
++
+         public void updateColors() {
+             for (EditViewButton button : buttons) {
+                 if (button != null) {
+@@ -93,13 +131,20 @@
+         private TextView textView;
+         private Space space;
+         private boolean editButton;
++        private boolean forceIcon;
++        private CharSequence fullLabel;
++        private CharSequence shortLabel;
+ 
+         public EditViewButton(Context context) {
+             super(context);
++            setMinimumWidth(dp(ACTION_WIDTH_DP));
++            setMinimumHeight(dp(ROW_HEIGHT_DP));
++            setFocusable(true);
+         }
+ 
+         public void addImageView(ImageView imageView, LayoutParams layoutParams) {
+             if (this.imageView == null) {
++                imageView.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+                 addView(this.imageView = imageView, layoutParams);
+             }
+         }
+@@ -112,6 +157,7 @@
+ 
+         public void addTextView(TextView textView, LayoutParams layoutParams) {
+             if (this.textView == null) {
++                textView.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+                 addView(this.textView = textView, layoutParams);
+             }
+         }
+@@ -133,12 +179,51 @@
+         }
+ 
+         public void setOnlyIconMode(boolean onlyIconMode) {
+-            if (textView != null) {
+-                textView.setVisibility(onlyIconMode ? GONE : VISIBLE);
++            if (forceIcon == onlyIconMode) return;
++            forceIcon = onlyIconMode;
++            requestLayout();
++        }
++
++        public void setActionLabel(CharSequence fullLabel, CharSequence shortLabel) {
++            if (TextUtils.equals(this.fullLabel, fullLabel) && TextUtils.equals(this.shortLabel, shortLabel)) return;
++            this.fullLabel = fullLabel;
++            this.shortLabel = shortLabel;
++            setContentDescription(fullLabel);
++            if (Build.VERSION.SDK_INT >= 26) setTooltipText(fullLabel);
++            requestLayout();
++        }
++
++        private CharSequence labelFor(int presentation) {
++            if (forceIcon || presentation == ICON) return null;
++            return presentation == SHORT && !TextUtils.isEmpty(shortLabel) ? shortLabel : fullLabel;
++        }
++
++        private int widthFor(int presentation) {
++            CharSequence label = labelFor(presentation);
++            int width = getPaddingLeft() + getPaddingRight();
++            if (imageView != null) width += imageView.getLayoutParams().width;
++            if (!TextUtils.isEmpty(label) && textView != null) {
++                if (space != null) width += space.getLayoutParams().width;
++                width += (int) Math.ceil(textView.getPaint().measureText(label, 0, label.length())) + dp(2);
+             }
+-            if (space != null) {
+-                space.setVisibility(onlyIconMode ? GONE : VISIBLE);
++            return Math.max(dp(ACTION_WIDTH_DP), width);
++        }
++
++        private boolean labelFitsHeight(int presentation, int height) {
++            if (TextUtils.isEmpty(labelFor(presentation)) || textView == null) return true;
++            Paint.FontMetricsInt metrics = textView.getPaint().getFontMetricsInt();
++            return metrics.bottom - metrics.top + textView.getPaddingTop() + textView.getPaddingBottom() <= height;
++        }
++
++        private void applyPresentation(int presentation) {
++            CharSequence label = labelFor(presentation);
++            int visibility = TextUtils.isEmpty(label) ? GONE : VISIBLE;
++            if (textView != null) {
++                final CharSequence text = visibility == GONE ? "" : label;
++                if (!TextUtils.equals(textView.getText(), text)) textView.setText(text);
++                if (textView.getVisibility() != visibility) textView.setVisibility(visibility);
+             }
++            if (space != null && space.getVisibility() != visibility) space.setVisibility(visibility);
+         }
+ 
+         public abstract void updateColors();
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatReplyContainer.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatReplyContainer.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatReplyContainer.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatReplyContainer.java
+@@ -124,18 +124,18 @@
+             name = new SimpleTextView(context);
+             name.setTextSize(14);
+             name.setTypeface(AndroidUtilities.bold());
+-            addView(name, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 18, Gravity.TOP | Gravity.LEFT, 52, 6, 0, 0));
++            addView(name, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 18, Gravity.TOP | Gravity.LEFT, 52, 6, 4, 0));
+ 
+             obj = new SimpleTextView(context);
+             obj.setTextSize(14);
+             NotificationCenter.listenEmojiLoading(obj);
+-            addView(obj, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 18, Gravity.TOP | Gravity.LEFT, 52, 24, 0, 0));
++            addView(obj, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 18, Gravity.TOP | Gravity.LEFT, 52, 24, 4, 0));
+ 
+             objHint = new SimpleTextView(context);
+             objHint.setTextSize(14);
+             objHint.setText(LocaleController.getString(R.string.TapForForwardingOptions));
+             objHint.setAlpha(0f);
+-            addView(objHint, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 18, Gravity.TOP | Gravity.LEFT, 52, 24, 0, 0));
++            addView(objHint, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 18, Gravity.TOP | Gravity.LEFT, 52, 24, 4, 0));
+ 
+             SpoilerEffect replySpoilerEffect = new SpoilerEffect();
+             image = new BackupImageView(context) {
+diff --git a/TMessagesProj/src/main/res/values/safegram_composer_header.xml b/TMessagesProj/src/main/res/values/safegram_composer_header.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_composer_header.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramCloseLinkPreview">Remove link preview</string>
++    <string name="SafeGramClosePostSuggestion">Remove post suggestion</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_composer_header.xml b/TMessagesProj/src/main/res/values-ru/safegram_composer_header.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_composer_header.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramCloseLinkPreview">Убрать предпросмотр ссылки</string>
++    <string name="SafeGramClosePostSuggestion">Убрать предложение публикации</string>
++</resources>

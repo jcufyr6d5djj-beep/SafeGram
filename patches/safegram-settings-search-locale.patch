@@ -1,0 +1,183 @@
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/utils/SettingsRegistry.java b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/utils/SettingsRegistry.java
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/utils/SettingsRegistry.java
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/utils/SettingsRegistry.java
+@@ -146,6 +146,7 @@
+         if (!isValidForSearch(item))
+             return;
+ 
++        resetSearchEntriesForLocaleIfNeeded();
+         var entry = Entry.fromUItem(fragment, item);
+         var guid = generateGUIDForUItem(fragment.getClass(), item);
+         if (!preparedEntries.containsKey(guid))
+@@ -274,25 +275,31 @@
+     }
+ 
+     public boolean isSearchIndexReady() {
+-        return entriesFetched && TextUtils.equals(entriesLangCode, getCurrentLangCode());
+-    }
+-
+-    private static String getCurrentLangCode() {
++        return entriesFetched && TextUtils.equals(entriesLangCode, getSearchLocaleKey());
++    }
++
++    public static String getSearchLocaleKey() {
+         var localeInfo = LocaleController.getInstance().getCurrentLocaleInfo();
+         return localeInfo == null ? "" : localeInfo.getKey();
+     }
+ 
++    private void resetSearchEntriesForLocaleIfNeeded() {
++        final String current = getSearchLocaleKey();
++        if (TextUtils.equals(entriesLangCode, current)) return;
++        // A visible settings page can register rows before search first warms up.
++        // Stamp those rows too, or putIfAbsent will keep the old localized title.
++        preparedEntries.clear();
++        entriesLangCode = current;
++        entriesFetched = false;
++    }
++
+     private void createEntriesIfNeeded() {
+-        var langCode = getCurrentLangCode();
+-        if (entriesFetched) {
+-            if (TextUtils.equals(entriesLangCode, langCode)) return;
+-            FileLog.d("[Extera] Language changed to " + langCode + ", rebuilding entries...");
+-            preparedEntries.clear();
+-        }
++        resetSearchEntriesForLocaleIfNeeded();
++        if (entriesFetched) return;
++
+         FileLog.d("[Extera] Initialising activities...");
+         categoriesIcons.keySet().forEach(this::initiateFragment);
+         entriesFetched = true;
+-        entriesLangCode = langCode;
+     }
+ 
+     private static int generateGUIDForUItem(Class<?> fragmentClass, UItem item) {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
+@@ -10081,6 +10081,9 @@
+             }
+         } else if (id == NotificationCenter.reloadInterface) {
+             updateListAnimated(false);
++            if (searchMode && searchAdapter != null && searchAdapter.hasSearchLocaleChanged()) {
++                searchAdapter.search(searchAdapter.lastSearchString);
++            }
+         } else if (id == NotificationCenter.newSuggestionsAvailable) {
+             final int prevRow1 = passwordSuggestionRow;
+             final int prevRow2 = phoneSuggestionRow;
+@@ -10095,9 +10098,7 @@
+             }
+         } else if (id == NotificationCenter.updateSearchSettings) {
+             if (searchAdapter != null) {
+-                searchAdapter.searchArray = searchAdapter.onCreateSearchArray(ProfileActivity.this);
+-                searchAdapter.recentSearches.clear();
+-                searchAdapter.updateSearchArray();
++                searchAdapter.refreshSearchArray(searchMode);
+                 searchAdapter.search(searchAdapter.lastSearchString);
+             }
+         } else if (id == NotificationCenter.reloadDialogPhotos) {
+@@ -15536,6 +15537,8 @@
+ 
+         private SearchResult[] searchArray;
+         private boolean exteraItemsIncluded;
++        private String searchLocaleKey;
++        private long searchGeneration;
+         private ArrayList<MessagesController.FaqSearchResult> faqSearchArray = new ArrayList<>();
+ 
+         private final BaseFragment fragment;
+@@ -15556,18 +15559,33 @@
+             this.fragment = fragment;
+             this.currentAccount = fragment.getCurrentAccount();
+             mContext = context;
+-            searchArray = onCreateSearchArray(fragment);
++            searchArray = onCreateSearchArray(fragment, false);
+             updateSearchArray();
+         }
+ 
+         public void prepareExteraItems() {
+-            if (exteraItemsIncluded) {
++            if (exteraItemsIncluded && !hasSearchLocaleChanged() && SettingsRegistry.getInstance().isSearchIndexReady()) {
+                 return;
+             }
+-            SettingsRegistry.getInstance().getSearchResults(this);
+-            searchArray = onCreateSearchArray(fragment);
++            refreshSearchArray(true);
++        }
++
++        private boolean hasSearchLocaleChanged() {
++            return !TextUtils.equals(searchLocaleKey, SettingsRegistry.getSearchLocaleKey());
++        }
++
++        private void refreshSearchArray(boolean prepareForkEntries) {
++            final boolean localeChanged = hasSearchLocaleChanged();
++            searchGeneration++;
++            searchArray = onCreateSearchArray(fragment, prepareForkEntries);
+             recentSearches.clear();
+             updateSearchArray();
++            if (localeChanged) {
++                searchResults.clear();
++                faqSearchResults.clear();
++                resultNames.clear();
++                notifyDataSetChanged();
++            }
+         }
+ 
+         private void updateSearchArray() {
+@@ -15623,11 +15641,14 @@
+             });
+         }
+ 
+-        private SearchResult[] onCreateSearchArray(final BaseFragment f) {
++        private SearchResult[] onCreateSearchArray(final BaseFragment f, boolean prepareForkEntries) {
+             final int currentAccount = f.getCurrentAccount();
+             final Theme.ResourcesProvider resourcesProvider = f.getResourceProvider();
+-            exteraItemsIncluded = SettingsRegistry.getInstance().isSearchIndexReady();
+-            var exteraItems = exteraItemsIncluded ? SettingsRegistry.getInstance().getSearchResults(SearchAdapter.this) : new SearchResult[0];
++            final SettingsRegistry registry = SettingsRegistry.getInstance();
++            final SearchResult[] exteraItems = (prepareForkEntries || registry.isSearchIndexReady()) ?
++                registry.getSearchResults(this) : new SearchResult[0];
++            exteraItemsIncluded = registry.isSearchIndexReady();
++            searchLocaleKey = SettingsRegistry.getSearchLocaleKey();
+             var telegramItems = new SearchResult[]{
+                     new SearchResult(500, getString(R.string.EditName), 0, () -> f.presentFragment(new ChangeNameActivity(resourcesProvider))),
+                     new SearchResult(501, getString(R.string.ChangePhoneNumber), 0, () -> f.presentFragment(new ActionIntroActivity(ActionIntroActivity.ACTION_TYPE_CHANGE_PHONE_NUMBER))).withLink("tg://settings/edit/change-number"),
+@@ -16165,6 +16186,10 @@
+                 Utilities.searchQueue.cancelRunnable(searchRunnable);
+                 searchRunnable = null;
+             }
++            if (hasSearchLocaleChanged()) {
++                refreshSearchArray(true);
++            }
++            final long generation = ++searchGeneration;
+             if (TextUtils.isEmpty(text)) {
+                 searchWas = false;
+                 searchResults.clear();
+@@ -16179,6 +16204,8 @@
+                 notifyDataSetChanged();
+                 return;
+             }
++            final SearchResult[] indexedResults = searchArray;
++            final String indexedLocale = searchLocaleKey;
+             Utilities.searchQueue.postRunnable(searchRunnable = () -> {
+                 ArrayList<SearchResult> results = new ArrayList<>();
+                 ArrayList<MessagesController.FaqSearchResult> faqResults = new ArrayList<>();
+@@ -16192,8 +16219,8 @@
+                     }
+                 }
+ 
+-                for (int a = 0; a < searchArray.length; a++) {
+-                    SearchResult result = searchArray[a];
++                for (int a = 0; a < indexedResults.length; a++) {
++                    SearchResult result = indexedResults[a];
+                     if (result == null) {
+                         continue;
+                     }
+@@ -16265,7 +16292,7 @@
+                 }
+ 
+                 AndroidUtilities.runOnUIThread(() -> {
+-                    if (!text.equals(lastSearchString)) {
++                    if (generation != searchGeneration || !TextUtils.equals(indexedLocale, SettingsRegistry.getSearchLocaleKey())) {
+                         return;
+                     }
+                     if (!searchWas) {

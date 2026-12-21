@@ -1,0 +1,368 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeSnapshotsActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeSnapshotsActivity.kt
+index 825f4cc..a12bace 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeSnapshotsActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeSnapshotsActivity.kt
+@@ -14,6 +14,7 @@ import org.telegram.messenger.AndroidUtilities
+ import org.telegram.messenger.LocaleController
+ import org.telegram.messenger.R
+ import org.telegram.ui.ActionBar.AlertDialog
++import org.telegram.ui.ActionBar.BaseFragment
+ import java.io.File
+ import java.text.DateFormat
+ import java.util.Date
+@@ -35,22 +36,31 @@ class SafeGramRecipeSnapshotsActivity : SafeGramRecipeShelfScreen() {
+     private var state: TextView? = null
+     private var orderButton: Button? = null
+     private var captureButton: Button? = null
++    private var pageRoot: LinearLayout? = null
++    private var lease = Any()
+ 
+     override fun createView(context: Context): View = page(context, R.string.sg_recipe_snapshots_title) { root ->
++        pageRoot = root
+         val header = card(context)
+         header.addView(label(context, sr(R.string.sg_recipe_snapshots_intro)))
+-        captureButton = button(context, sr(R.string.sg_recipe_snapshots_capture)) { chooseSource() }.also(header::addView)
++        captureButton = button(context, sr(R.string.sg_recipe_snapshots_capture)) { chooseSource(root) }.also(header::addView)
+         state = notice(context, "").also(header::addView)
+         field(header, R.string.sg_recipe_snapshots_search, query, SafeGramSnapshotQuery.MAX).addTextChangedListener(object : TextWatcher {
+             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+             override fun afterTextChanged(s: Editable?) {
++                if (pageRoot !== root) return
+                 query = s?.toString().orEmpty()
+                 render()
+             }
+         })
+-        header.addView(button(context, sr(R.string.sg_recipe_snapshots_retry)) { refresh() })
+-        orderButton = button(context, "") { newestFirst = !newestFirst; render() }.also(header::addView)
++        header.addView(button(context, sr(R.string.sg_recipe_snapshots_retry)) { retry(root) })
++        orderButton = button(context, "") {
++            if (canTap(root)) {
++                newestFirst = !newestFirst
++                render()
++            }
++        }.also(header::addView)
+         root.addView(header)
+         rows = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }.also(root::addView)
+         render()
+@@ -61,7 +71,15 @@ class SafeGramRecipeSnapshotsActivity : SafeGramRecipeShelfScreen() {
+         if (!busy) refresh()
+     }
+ 
++    override fun onPause() {
++        lease = Any()
++        super.onPause()
++    }
++
+     override fun clearViews() {
++        lease = Any()
++        pageRoot = null
++        dismissCurrentDialog()
+         rows = null
+         state = null
+         captureButton = null
+@@ -69,6 +87,18 @@ class SafeGramRecipeSnapshotsActivity : SafeGramRecipeShelfScreen() {
+         super.clearViews()
+     }
+ 
++    private fun active(root: LinearLayout) = pageRoot === root && snapshotHostActive(isFinishing())
++
++    private fun canTap(root: LinearLayout) = active(root) && !busy && !blocked && visibleDialog?.isShowing != true
++
++    private fun currentDialog(root: LinearLayout, expectedLease: Any, dialog: Any) =
++        lease === expectedLease && active(root) && !busy && !blocked &&
++            visibleDialog === dialog && visibleDialog?.isShowing == true
++
++    private fun retry(root: LinearLayout) {
++        if (active(root) && visibleDialog?.isShowing != true) refresh()
++    }
++
+     private fun refresh() {
+         if (blocked) status = null
+         work({ history, _ -> history.load() }) { value, error ->
+@@ -83,6 +113,7 @@ class SafeGramRecipeSnapshotsActivity : SafeGramRecipeShelfScreen() {
+     }
+ 
+     private fun render() {
++        val root = pageRoot ?: return
+         val target = rows ?: return
+         val context = target.context
+         val data = snapshot
+@@ -96,14 +127,14 @@ class SafeGramRecipeSnapshotsActivity : SafeGramRecipeShelfScreen() {
+         state?.visibility = if (busy || status != null) View.VISIBLE else View.GONE
+         if (busy) return
+         if (blocked || data == null) {
+-            target.addView(button(context, sr(R.string.sg_recipe_snapshots_retry)) { refresh() })
++            target.addView(button(context, sr(R.string.sg_recipe_snapshots_retry)) { retry(root) })
+             return
+         }
+         if (data.entries.isEmpty()) {
+             target.addView(card(context).apply { addView(label(context, sr(R.string.sg_recipe_snapshots_empty), true)) })
+             return
+         }
+-        target.addView(compareControls(context, data.entries))
++        target.addView(compareControls(context, root, data))
+         result?.let { target.addView(reportCard(context, it)) }
+         val dates = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT,
+             LocaleController.getInstance().currentLocale ?: Locale.getDefault())
+@@ -114,11 +145,14 @@ class SafeGramRecipeSnapshotsActivity : SafeGramRecipeShelfScreen() {
+         }
+         target.addView(label(context, sf(R.string.sg_recipe_snapshots_count, shown.size, data.entries.size), true))
+         if (shown.isEmpty()) target.addView(label(context, sr(R.string.sg_recipe_snapshots_no_matches)))
+-        shown.forEach { entry -> target.addView(snapshotCard(context, entry, dates.format(Date(entry.capturedAtMillis)))) }
+-        target.addView(button(context, sr(R.string.sg_recipe_snapshots_clear), true) { confirmClear(data) })
++        shown.forEach { entry -> target.addView(snapshotCard(context, root, data, entry, dates.format(Date(entry.capturedAtMillis)))) }
++        target.addView(button(context, sr(R.string.sg_recipe_snapshots_clear), true) { confirmClear(root, data) })
+     }
+ 
+-    private fun snapshotCard(context: Context, entry: SafeRecipeHistory.Entry, date: String): View = card(context).apply {
++    private fun snapshotCard(
++        context: Context, root: LinearLayout, data: SafeRecipeHistory.Snapshot,
++        entry: SafeRecipeHistory.Entry, date: String
++    ): View = card(context).apply {
+         val name = title(entry.id)
+         addView(label(context, name, true))
+         addView(label(context, sf(R.string.sg_recipe_snapshots_meta, date, entry.format.header, entry.shelfRevision)))
+@@ -129,23 +163,25 @@ class SafeGramRecipeSnapshotsActivity : SafeGramRecipeShelfScreen() {
+         }
+         if (selected != 0) addView(label(context, sr(selected)))
+         addView(button(context, sr(R.string.sg_recipe_snapshots_details)) {
+-            presentFragment(SafeGramRecipeSnapshotDetails(entry))
++            if (canTap(root) && snapshot === data) presentFragment(SafeGramRecipeSnapshotDetails(entry))
+         }.apply { contentDescription = sf(R.string.sg_recipe_snapshots_open_named, name) })
+     }
+ 
+-    private fun compareControls(context: Context, entries: List<SafeRecipeHistory.Entry>): View = card(context).apply {
++    private fun compareControls(context: Context, root: LinearLayout, data: SafeRecipeHistory.Snapshot): View = card(context).apply {
++        val entries = data.entries
+         addView(label(context, sr(R.string.sg_recipe_snapshots_compare), true))
+         addView(button(context, sf(R.string.sg_recipe_snapshots_before, beforeId?.let(::title) ?: sr(R.string.sg_recipe_snapshots_choose))) {
+-            selectForCompare(entries, true)
++            selectForCompare(root, data, true)
+         }.apply { isEnabled = entries.size >= 2 })
+         addView(button(context, sf(R.string.sg_recipe_snapshots_after, afterId?.let(::title) ?: sr(R.string.sg_recipe_snapshots_choose))) {
+-            selectForCompare(entries, false)
++            selectForCompare(root, data, false)
+         }.apply { isEnabled = entries.size >= 2 })
+         if (entries.size < 2) addView(label(context, sr(R.string.sg_recipe_snapshots_need_two)))
+-        addView(button(context, sr(R.string.sg_recipe_snapshots_compare_run)) { compare() }
++        addView(button(context, sr(R.string.sg_recipe_snapshots_compare_run)) { if (canTap(root) && snapshot === data) compare() }
+             .apply { isEnabled = beforeId != null && afterId != null && beforeId != afterId })
+         if (beforeId != null || afterId != null) {
+             addView(button(context, sr(R.string.sg_recipe_snapshots_reset_selection)) {
++                if (!canTap(root) || snapshot !== data) return@button
+                 beforeId = null
+                 afterId = null
+                 result = null
+@@ -154,13 +190,16 @@ class SafeGramRecipeSnapshotsActivity : SafeGramRecipeShelfScreen() {
+         }
+     }
+ 
+-    private fun selectForCompare(entries: List<SafeRecipeHistory.Entry>, before: Boolean) {
++    private fun selectForCompare(root: LinearLayout, data: SafeRecipeHistory.Snapshot, before: Boolean) {
+         val context = parentActivity ?: return
++        if (!canTap(root) || snapshot !== data) return
++        val expectedLease = lease
+         val unavailable = if (before) afterId else beforeId
+-        val choices = entries.filter { it.id != unavailable }
++        val choices = data.entries.filter { it.id != unavailable }
+         showDialog(AlertDialog.Builder(context, resourceProvider)
+             .setTitle(sr(if (before) R.string.sg_recipe_snapshots_pick_before else R.string.sg_recipe_snapshots_pick_after))
+-            .setItems(choices.map { title(it.id) + " · " + it.format.header }.toTypedArray()) { _, choice ->
++            .setItems(choices.map { title(it.id) + " · " + it.format.header }.toTypedArray()) { dialog, choice ->
++                if (!currentDialog(root, expectedLease, dialog) || snapshot !== data) return@setItems
+                 choices.getOrNull(choice)?.let {
+                     if (before) beforeId = it.id else afterId = it.id
+                     result = null
+@@ -199,32 +238,38 @@ class SafeGramRecipeSnapshotsActivity : SafeGramRecipeShelfScreen() {
+         if (top.size < diff.changes.size) addView(label(context, sf(R.string.sg_recipe_snapshots_truncated, top.size, diff.changes.size)))
+     }
+ 
+-    private fun chooseSource() {
++    private fun chooseSource(root: LinearLayout) {
++        val context = parentActivity ?: return
++        if (!canTap(root)) return
++        val expectedLease = lease
+         work({ _, shelf -> shelf.load().entries }) { sources, error ->
++            if (lease !== expectedLease || !canTap(root) || parentActivity !== context) return@work
+             status = error?.let(::problem)
+             if (error == null && sources.isNullOrEmpty()) status = sr(R.string.sg_recipe_snapshots_source_empty)
+             else if (error == null && sources != null) {
+-                val context = parentActivity
+-                if (context != null) {
+-                    showDialog(AlertDialog.Builder(context, resourceProvider)
+-                        .setTitle(sr(R.string.sg_recipe_snapshots_source))
+-                        .setItems(sources.map { it.title + " · " + it.format.header }.toTypedArray()) { _, item ->
+-                            sources.getOrNull(item)?.let { source ->
+-                                rows?.post { if (!isFinished) confirmCapture(source) }
+-                            }
+-                        }.create())
+-                }
++                showDialog(AlertDialog.Builder(context, resourceProvider)
++                    .setTitle(sr(R.string.sg_recipe_snapshots_source))
++                    .setItems(sources.map { it.title + " · " + it.format.header }.toTypedArray()) { dialog, item ->
++                        if (!currentDialog(root, expectedLease, dialog)) return@setItems
++                        sources.getOrNull(item)?.let { source ->
++                            dialog.dismiss()
++                            confirmCapture(root, expectedLease, source)
++                        }
++                    }.create())
+             }
+         }
+     }
+ 
+-    private fun confirmCapture(source: SafeRecipeShelf.Entry) {
++    private fun confirmCapture(root: LinearLayout, expectedLease: Any, source: SafeRecipeShelf.Entry) {
+         val context = parentActivity ?: return
++        if (lease !== expectedLease || !canTap(root)) return
+         showDialog(AlertDialog.Builder(context, resourceProvider)
+             .setTitle(sr(R.string.sg_recipe_snapshots_capture))
+             .setMessage(sf(R.string.sg_recipe_snapshots_capture_detail, source.title, source.revision))
+             .setNegativeButton(sr(R.string.sg_recipe_snapshots_cancel), null)
+-            .setPositiveButton(sr(R.string.sg_recipe_snapshots_save)) { _, _ ->
++            .setPositiveButton(sr(R.string.sg_recipe_snapshots_save)) { dialog, _ ->
++                if (!currentDialog(root, expectedLease, dialog)) return@setPositiveButton
++                dialog.dismiss()
+                 work({ history, shelf -> history.capture(shelf, source); history.load() }) { data, error ->
+                     if (data != null) snapshot = data
+                     status = error?.let(::problem) ?: sr(R.string.sg_recipe_snapshots_saved)
+@@ -232,13 +277,17 @@ class SafeGramRecipeSnapshotsActivity : SafeGramRecipeShelfScreen() {
+             }.create())
+     }
+ 
+-    private fun confirmClear(snapshotBefore: SafeRecipeHistory.Snapshot) {
++    private fun confirmClear(root: LinearLayout, snapshotBefore: SafeRecipeHistory.Snapshot) {
+         val context = parentActivity ?: return
++        if (!canTap(root) || snapshot !== snapshotBefore) return
++        val expectedLease = lease
+         showDialog(AlertDialog.Builder(context, resourceProvider)
+             .setTitle(sr(R.string.sg_recipe_snapshots_clear))
+             .setMessage(sf(R.string.sg_recipe_snapshots_clear_detail, snapshotBefore.entries.size))
+             .setNegativeButton(sr(R.string.sg_recipe_snapshots_cancel), null)
+-            .setPositiveButton(sr(R.string.sg_recipe_snapshots_clear)) { _, _ ->
++            .setPositiveButton(sr(R.string.sg_recipe_snapshots_clear)) { dialog, _ ->
++                if (!currentDialog(root, expectedLease, dialog) || snapshot !== snapshotBefore) return@setPositiveButton
++                dialog.dismiss()
+                 work({ history, _ -> history.clear(snapshotBefore.revision); history.load() }) { data, error ->
+                     if (data != null) {
+                         snapshot = data
+@@ -271,14 +320,22 @@ class SafeGramRecipeSnapshotsActivity : SafeGramRecipeShelfScreen() {
+ private class SafeGramRecipeSnapshotDetails(private val entry: SafeRecipeHistory.Entry) : SafeGramRecipeShelfScreen() {
+     private var locality: TextView? = null
+     private var loading = false
++    private var pageRoot: LinearLayout? = null
++    private var lease = Any()
++    private var deleted = false
+ 
+     override fun createView(context: Context): View = page(context, R.string.sg_recipe_snapshots_details) { root ->
++        pageRoot = root
++        if (deleted) {
++            showDeleted(root)
++            return@page
++        }
+         root.addView(card(context).apply {
+             addView(label(context, title(entry.id), true))
+             addView(label(context, sr(R.string.sg_recipe_snapshots_provenance)))
+             addView(label(context, sf(R.string.sg_recipe_snapshots_revision, entry.shelfRevision)))
+-            addView(button(context, sr(R.string.sg_recipe_snapshots_in_memory)) { openDraft() })
+-            addView(button(context, sr(R.string.sg_recipe_snapshots_delete), true) { confirmDelete() })
++            addView(button(context, sr(R.string.sg_recipe_snapshots_in_memory)) { openDraft(root) })
++            addView(button(context, sr(R.string.sg_recipe_snapshots_delete), true) { confirmDelete(root) })
+             locality = notice(context, "").also(::addView)
+         })
+         root.addView(card(context).apply {
+@@ -287,47 +344,83 @@ private class SafeGramRecipeSnapshotDetails(private val entry: SafeRecipeHistory
+         })
+     }
+ 
++    override fun onPause() {
++        lease = Any()
++        super.onPause()
++    }
++
+     override fun clearViews() {
++        lease = Any()
++        pageRoot = null
+         locality = null
++        dismissCurrentDialog()
+         super.clearViews()
+     }
+ 
+-    private fun openDraft() {
++    private fun active(root: LinearLayout, expectedLease: Any) =
++        pageRoot === root && lease === expectedLease && snapshotHostActive(isFinishing())
++
++    private fun canTap(root: LinearLayout) =
++        active(root, lease) && !loading && !deleted && visibleDialog?.isShowing != true
++
++    private fun showDeleted(root: LinearLayout) {
++        locality = null
++        root.removeAllViews()
++        root.addView(card(root.context).apply {
++            addView(notice(context, sr(R.string.sg_recipe_snapshots_stale)))
++        })
++    }
++
++    private fun openDraft(root: LinearLayout) {
+         val context = parentActivity ?: return
+-        if (loading || isFinished) return
++        if (!canTap(root)) return
++        val expectedLease = lease
+         loading = true
+         locality?.text = sr(R.string.sg_recipe_snapshots_loading)
+         SafeGramRecipeHistoryAccess.run(context, { history, _ -> history.readForEditor(entry.id) }) { source, error ->
+             loading = false
+-            if (!isFinished) {
++            locality?.text = ""
++            if (active(root, expectedLease)) {
+                 locality?.text = error?.let(::problem).orEmpty()
+                 if (source != null && error == null) presentFragment(SafeGramRecipeSnapshotDraftActivity(source))
+             }
+         }
+     }
+ 
+-    private fun confirmDelete() {
++    private fun confirmDelete(root: LinearLayout) {
+         val context = parentActivity ?: return
+-        if (loading || isFinished) return
++        if (!canTap(root)) return
++        val expectedLease = lease
+         showDialog(AlertDialog.Builder(context, resourceProvider)
+             .setTitle(sr(R.string.sg_recipe_snapshots_delete))
+             .setMessage(sf(R.string.sg_recipe_snapshots_delete_detail, title(entry.id)))
+             .setNegativeButton(sr(R.string.sg_recipe_snapshots_cancel), null)
+-            .setPositiveButton(sr(R.string.sg_recipe_snapshots_delete)) { _, _ ->
+-                if (loading || isFinished) return@setPositiveButton
++            .setPositiveButton(sr(R.string.sg_recipe_snapshots_delete)) { dialog, _ ->
++                if (loading || deleted || !active(root, expectedLease) ||
++                    visibleDialog !== dialog || !dialog.isShowing) return@setPositiveButton
++                dialog.dismiss()
+                 loading = true
+                 locality?.text = sr(R.string.sg_recipe_snapshots_loading)
+                 SafeGramRecipeHistoryAccess.run(context, { history, _ -> history.delete(entry.id); Unit }) { value, error ->
+                     loading = false
+-                    if (!isFinished) {
+-                        if (value != null && error == null) finishFragment()
+-                        else locality?.text = problem(error ?: ErrorCode.IO)
+-                    }
++                    if (value != null && error == null) {
++                        // Once explicitly confirmed, deletion completes even if the view is replaced.
++                        // Only the original active view may pop; do not expose the removed copy on a new view.
++                        deleted = true
++                        if (active(root, expectedLease)) finishFragment()
++                        else pageRoot?.let(::showDeleted)
++                    } else if (!isFinished) locality?.text = problem(error ?: ErrorCode.IO)
+                 }
+             }.create())
+     }
+ }
+ 
++private fun BaseFragment.snapshotHostActive(finishing: Boolean): Boolean {
++    val activity = parentActivity ?: return false
++    return isLastFragment() && !isFinished && !isPaused() && !finishing && !isRemovingFromStack &&
++        !activity.isFinishing && !activity.isDestroyed
++}
++
+ /** Serial local operations. Loading and comparison never create a snapshot. */
+ private object SafeGramRecipeHistoryAccess {
+     private val worker = Executors.newSingleThreadExecutor()

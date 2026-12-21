@@ -264,6 +264,18 @@ git -C "$dest" apply --check "$kit/patches/safegram-chat-wallpaper-message-previ
 git -C "$dest" apply "$kit/patches/safegram-chat-wallpaper-message-preview.patch"
 git -C "$dest" apply --check "$kit/patches/safegram-chat-local-transition-guard.patch"
 git -C "$dest" apply "$kit/patches/safegram-chat-local-transition-guard.patch"
+git -C "$dest" apply --check "$kit/patches/recipe-snapshots-manual-lifecycle.patch"
+git -C "$dest" apply "$kit/patches/recipe-snapshots-manual-lifecycle.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-app-icon-entry-focus.patch"
+git -C "$dest" apply "$kit/patches/safegram-app-icon-entry-focus.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-composer-header-qa.patch"
+git -C "$dest" apply "$kit/patches/safegram-composer-header-qa.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-search-selection-labels.patch"
+git -C "$dest" apply "$kit/patches/safegram-search-selection-labels.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-settings-export-minimization.patch"
+git -C "$dest" apply "$kit/patches/safegram-settings-export-minimization.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-settings-search-locale.patch"
+git -C "$dest" apply "$kit/patches/safegram-settings-search-locale.patch"
 # Built-in Kotlin can discover the existing full Java tree even after AGP is
 # pointed elsewhere. Remove the old plugin implementation from the reconstructed
 # checkout before installing only the shim plus SafeGram's guarded UI there.

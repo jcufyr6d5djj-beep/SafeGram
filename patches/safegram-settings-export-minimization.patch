@@ -1,0 +1,413 @@
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/backup/PreferencesUtils.java b/TMessagesProj/src/main/java/com/exteragram/messenger/backup/PreferencesUtils.java
+index 8adb90f..a13ede0 100644
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/backup/PreferencesUtils.java
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/backup/PreferencesUtils.java
+@@ -64,8 +64,8 @@ import java.io.OutputStreamWriter;
+ import java.math.BigDecimal;
+ import java.nio.charset.StandardCharsets;
+ import java.util.HashSet;
++import java.util.LinkedHashSet;
+ import java.util.Locale;
+-import java.util.Map;
+ import java.util.Set;
+ 
+ public class PreferencesUtils {
+@@ -156,6 +156,7 @@ public class PreferencesUtils {
+             CustomPillStore.CONFIG_NAME,
+             MAIN_CONFIG,
+     };
++    private static final Set<String> BACKUP_CONFIG_NAMES = Set.of(configs);
+     private static PreferencesUtils instance;
+     private final Gson gson = new GsonBuilder().setPrettyPrinting().create();
+ 
+@@ -274,8 +275,8 @@ public class PreferencesUtils {
+ 
+             Integer number = getExactInteger(element);
+             return number != null && isExpectedInteger(key, number);
+-        } catch (Exception e) {
+-            FileLog.e(e);
++        } catch (RuntimeException invalid) {
++            FileLog.e("SafeGram settings backup value validation failed.");
+             return false;
+         }
+     }
+@@ -505,44 +506,56 @@ public class PreferencesUtils {
+                     }
+                 }
+             });
+-        } catch (Exception e) {
+-            FileLog.e(e);
++        } catch (Exception unavailable) {
++            FileLog.e("SafeGram settings backup export failed.");
+         }
+     }
+ 
+     public String getBackup(boolean encrypt) {
+-        AiConfig.ensureConfigMigrated();
+         JsonObject jsonPrefs = new JsonObject();
+-
+         for (String config : configs) {
+-            JsonObject object = toJsonObject(config, getPreferences(config).getAll());
++            // Full network request definitions can contain user-provided credentials.
++            // Leave them in the app; older .extera files still use the local import path.
++            if (CustomPillStore.CONFIG_NAME.equals(config)) continue;
++            JsonObject object = readSettings(config, exportKeys(config));
+             if (!object.isEmpty()) {
+                 jsonPrefs.add(config, object);
+             }
+         }
+-
+         String backupData = gson.toJson(jsonPrefs);
++        return encrypt ? InvisibleEncryptor.encode(backupData) : backupData;
++    }
+ 
+-        if (encrypt) {
+-            return InvisibleEncryptor.encode(backupData);
+-        } else {
+-            return backupData;
++    private Set<String> exportKeys(String config) {
++        Set<String> keys = new LinkedHashSet<>();
++        BackupItem[] explicitKeys = switch (config) {
++            case ExteraConfig.CONFIG_NAME -> extraExteraKeys;
++            case AiConfig.CONFIG_NAME -> aiConfigKeys;
++            case PillStackConfig.CONFIG_NAME -> pillStackConfigKeys;
++            case MAIN_CONFIG -> mainConfigKeys;
++            default -> new BackupItem[0];
++        };
++        for (BackupItem item : explicitKeys) keys.add(item.key);
++        if (ExteraConfig.CONFIG_NAME.equals(config)) {
++            for (BackupItem item : ExteraConfig.getBackupKeys()) keys.add(item.key);
+         }
++        return keys;
+     }
+ 
+-    private JsonObject toJsonObject(String config, Map<String, ?> map) {
+-        JsonObject jsonObject = new JsonObject();
+-
+-        for (Map.Entry<String, ?> entry : map.entrySet()) {
+-            String key = entry.getKey();
+-            Object value = entry.getValue();
+-            if (isExpectedValue(config, key, value)) {
+-                JsonElement jsonValue = gson.toJsonTree(value);
+-                jsonObject.add(key, jsonValue);
++    private JsonObject readSettings(String config, Set<String> keys) {
++        JsonObject json = new JsonObject();
++        SharedPreferences prefs = getPreferences(config);
++        for (String key : keys) {
++            BackupItem item = findBackupItem(config, key);
++            if (item == null) continue;
++            Object value = SafeSettingsBackupRead.value(prefs, key, item.clazz);
++            if (AiConfig.CONFIG_NAME.equals(config) && "roles".equals(key) && !prefs.contains(key)) {
++                // Older versions stored roles here. Read only this field, without migrating services or history.
++                value = SafeSettingsBackupRead.value(getPreferences(PillStackConfig.CONFIG_NAME), key, item.clazz);
+             }
++            if (isExpectedValue(config, key, value)) json.add(key, gson.toJsonTree(value));
+         }
+-
+-        return jsonObject;
++        return json;
+     }
+ 
+     public void importSettings(File backupFile, Activity activity, INavigationLayout parentLayout) {
+@@ -633,8 +646,8 @@ public class PreferencesUtils {
+             if (data != null) {
+                 return gson.fromJson(data, JsonObject.class);
+             }
+-        } catch (Exception e) {
+-            FileLog.e(e);
++        } catch (Exception invalid) {
++            FileLog.e("SafeGram settings backup could not be read.");
+         }
+         return null;
+     }
+@@ -668,7 +681,7 @@ public class PreferencesUtils {
+                     if (isExpectedValue(config, key, value)) {
+                         return true;
+                     } else {
+-                        FileLog.e("Unexpected value: " + key + " " + value);
++                        FileLog.e("SafeGram settings backup contains an unsupported setting.");
+                     }
+                 }
+             }
+@@ -698,32 +711,20 @@ public class PreferencesUtils {
+             return 0;
+         }
+         int differenceCount = 0;
+-        JsonObject currentSettings = gson.fromJson(getBackup(false), JsonObject.class);
+-
+         for (String sourceConfigType : newSettings.keySet()) {
+             String configType = sourceConfigType.matches("^" + MAIN_CONFIG + "\\d+$")
+                     ? MAIN_CONFIG
+                     : sourceConfigType;
+-            if (!newSettings.get(sourceConfigType).isJsonObject()) {
++            if (!BACKUP_CONFIG_NAMES.contains(configType) || !newSettings.get(sourceConfigType).isJsonObject()) {
+                 continue;
+             }
+             JsonObject newConfig = newSettings.getAsJsonObject(sourceConfigType);
+-            if (currentSettings.has(configType)) {
+-                JsonObject currentConfig = currentSettings.getAsJsonObject(configType);
+-
+-                for (String key : newConfig.keySet()) {
+-                    Object v1 = newConfig.get(key), v2 = currentConfig.get(key);
+-                    if (!currentConfig.has(key) || !v1.equals(v2)) {
+-                        if (isExpectedValue(configType, key, v1)) {
+-                            differenceCount++;
+-                        }
+-                    }
+-                }
+-            } else {
+-                for (String key : newConfig.keySet()) {
+-                    if (isExpectedValue(configType, key, newConfig.get(key))) {
+-                        differenceCount++;
+-                    }
++            // A selected legacy import may have network cards; compare its keys locally only.
++            JsonObject currentConfig = readSettings(configType, newConfig.keySet());
++            for (String key : newConfig.keySet()) {
++                JsonElement value = newConfig.get(key);
++                if (isExpectedValue(configType, key, value) && !value.equals(currentConfig.get(key))) {
++                    differenceCount++;
+                 }
+             }
+         }
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/backup/SafeSettingsBackupRead.java b/TMessagesProj/src/main/java/com/exteragram/messenger/backup/SafeSettingsBackupRead.java
+new file mode 100644
+index 0000000..5ef73b9
+--- /dev/null
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/backup/SafeSettingsBackupRead.java
+@@ -0,0 +1,39 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package com.exteragram.messenger.backup;
++
++import android.content.SharedPreferences;
++import java.util.Set;
++
++/** Read one already-allowlisted setting, without collecting a preference file into a map. */
++final class SafeSettingsBackupRead {
++    private SafeSettingsBackupRead() {}
++
++    static Object value(SharedPreferences prefs, String key, Class<?> type) {
++        if (type == Long.class || !prefs.contains(key)) return null;
++        try {
++            if (type == Boolean.class) return prefs.getBoolean(key, false);
++            if (type == String.class) return prefs.getString(key, null);
++            if (type == Set.class) return prefs.getStringSet(key, null);
++        } catch (ClassCastException unexpectedStoredType) {
++            return null;
++        }
++        if (type == Integer.class) return integer(prefs, key);
++        if (type == Float.class) {
++            try { return prefs.getFloat(key, 0F); }
++            catch (ClassCastException legacyInteger) { return integer(prefs, key); }
++        }
++        return null;
++    }
++
++    // Keep numeric compatibility with prior backups; the existing validators enforce bounds and integral values.
++    private static Number integer(SharedPreferences prefs, String key) {
++        try { return prefs.getInt(key, 0); }
++        catch (ClassCastException legacyLong) {
++            try { return prefs.getLong(key, 0L); }
++            catch (ClassCastException legacyFloat) {
++                try { return prefs.getFloat(key, 0F); }
++                catch (ClassCastException nonNumeric) { return null; }
++            }
++        }
++    }
++}
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/OtherPreferencesActivity.kt b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/OtherPreferencesActivity.kt
+index 21e15c3..bda5be0 100644
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/OtherPreferencesActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/OtherPreferencesActivity.kt
+@@ -53,6 +53,7 @@ class OtherPreferencesActivity : BasePreferencesActivity() {
+     override fun fillItems(items: ArrayList<UItem>, adapter: UniversalAdapter) {
+         items.add(uButton(OtherItem.EXPORT_DATA.id, getString(R.string.ExportData), R.drawable.msg_archive, linkAlias = "exportData"))
+         items.add(uButton(OtherItem.EXPORT_SETTINGS.id, getString(R.string.ExportSettings), R.drawable.msg_settings, linkAlias = "exportSettings"))
++        items.add(UItem.asShadow(io.safegram.SafeGramStrings.text(R.string.SafeGramSharedSettingsExportScope)))
+         items.add(uButton(OtherItem.RESET_SETTINGS.id, getString(R.string.ResetSettings), R.drawable.msg_reset, linkAlias = "resetSettings"))
+         items.add(UItem.asShadow())
+         items.add(uButton(OtherItem.DELETE_ACCOUNT.id, getString(R.string.DeleteAccount), R.drawable.msg_clearcache, red = true, linkAlias = "deleteAccount"))
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_settings_export_scope.xml b/TMessagesProj/src/main/res/values-ru/safegram_settings_export_scope.xml
+new file mode 100644
+index 0000000..dbb7897
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_settings_export_scope.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramSharedSettingsExportScope">Настройки сетевых карточек и сохранённые ключи сервисов не экспортируются. Если вы вставляли ключи в инструкции для ИИ, они могут попасть в файл.</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values/safegram_settings_export_scope.xml b/TMessagesProj/src/main/res/values/safegram_settings_export_scope.xml
+new file mode 100644
+index 0000000..f3174f2
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_settings_export_scope.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramSharedSettingsExportScope">Network card settings and saved service keys are omitted. Secrets pasted into AI prompts can still be included.</string>
++</resources>
+diff --git a/Tools/safegram/settings-export-minimization-test/SettingsBackupReadTest.java b/Tools/safegram/settings-export-minimization-test/SettingsBackupReadTest.java
+new file mode 100644
+index 0000000..78b0bd7
+--- /dev/null
++++ b/Tools/safegram/settings-export-minimization-test/SettingsBackupReadTest.java
+@@ -0,0 +1,50 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package com.exteragram.messenger.backup;
++
++import android.content.SharedPreferences;
++import java.util.Map;
++import java.util.Set;
++
++public final class SettingsBackupReadTest {
++    private static int checks;
++
++    private static void check(boolean ok, String label) {
++        checks++;
++        if (!ok) throw new AssertionError(label);
++    }
++
++    private static final class Prefs implements SharedPreferences {
++        final Map<String, ?> values = Map.of("role", "fixture prompt", "bool", true, "legacyInt", 2,
++                "legacyLong", 3L, "legacyFloat", 4F, "plugins", Set.of("fixture"),
++                "ignore", "not for output");
++
++        private Object get(String key, Object fallback) {
++            return values.containsKey(key) ? values.get(key) : fallback;
++        }
++
++        @Override public boolean contains(String key) { return values.containsKey(key); }
++        @Override public boolean getBoolean(String key, boolean fallback) { return (Boolean) get(key, fallback); }
++        @Override public String getString(String key, String fallback) { return (String) get(key, fallback); }
++        @SuppressWarnings("unchecked")
++        @Override public Set<String> getStringSet(String key, Set<String> fallback) {
++            return (Set<String>) get(key, fallback);
++        }
++        @Override public int getInt(String key, int fallback) { return (Integer) get(key, fallback); }
++        @Override public long getLong(String key, long fallback) { return (Long) get(key, fallback); }
++        @Override public float getFloat(String key, float fallback) { return (Float) get(key, fallback); }
++    }
++
++    public static void main(String[] args) {
++        Prefs prefs = new Prefs();
++        check("fixture prompt".equals(SafeSettingsBackupRead.value(prefs, "role", String.class)), "read one string");
++        check(Boolean.TRUE.equals(SafeSettingsBackupRead.value(prefs, "bool", Boolean.class)), "read one boolean");
++        check(Set.of("fixture").equals(SafeSettingsBackupRead.value(prefs, "plugins", Set.class)), "read one set");
++        check(Integer.valueOf(2).equals(SafeSettingsBackupRead.value(prefs, "legacyInt", Float.class)), "legacy float-as-int");
++        check(Long.valueOf(3).equals(SafeSettingsBackupRead.value(prefs, "legacyLong", Integer.class)), "legacy int-as-long");
++        check(Float.valueOf(4).equals(SafeSettingsBackupRead.value(prefs, "legacyFloat", Integer.class)), "legacy int-as-float");
++        check(SafeSettingsBackupRead.value(prefs, "absent", Boolean.class) == null, "do not export defaults");
++        check(SafeSettingsBackupRead.value(prefs, "legacyInt", String.class) == null, "reject wrong type");
++        check(SafeSettingsBackupRead.value(prefs, "ignore", Long.class) == null, "no reads of excluded value type");
++        System.out.println("Settings backup typed read: " + checks + " checks passed");
++    }
++}
+diff --git a/Tools/safegram/settings-export-minimization-test/check-boundaries.py b/Tools/safegram/settings-export-minimization-test/check-boundaries.py
+new file mode 100644
+index 0000000..47e4bad
+--- /dev/null
++++ b/Tools/safegram/settings-export-minimization-test/check-boundaries.py
+@@ -0,0 +1,70 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-3.0-or-later
++"""Source checks only: never open an app, backup, setting value or URI."""
++from pathlib import Path
++import re
++import sys
++from xml.etree import ElementTree as ET
++
++root = Path(sys.argv[1]) / "TMessagesProj/src/main"
++src = (root / "java/com/exteragram/messenger/backup/PreferencesUtils.java").read_text(encoding="utf-8")
++
++
++def check(ok, label):
++    if not ok:
++        raise SystemExit(label)
++
++
++def section(start, stop):
++    return src.split(start, 1)[1].split(stop, 1)[0]
++
++
++export = section("public String getBackup", "private Set<String> exportKeys")
++check(export.index("CustomPillStore.CONFIG_NAME.equals(config)) continue") < export.index("readSettings(config"),
++      "Shared export must skip the entire network-card config before reading it.")
++check("InvisibleEncryptor.encode(backupData)" in export, "Keep the existing compatible encoding handoff.")
++read = section("private JsonObject readSettings", "public void importSettings")
++check(read.index("findBackupItem(config, key)") < read.index("SafeSettingsBackupRead.value"),
++      "Check existing key allowlist before any preference read.")
++check("getAll(" not in src and ".all" not in export,
++      "Legacy settings export must not take whole preference maps.")
++check("ensureConfigMigrated(" not in export, "Export must not trigger the legacy AI service/history migration.")
++check("CustomPillStore.CONFIG_NAME" in section("private BackupItem findBackupItem(String", "private BackupItem findBackupItem(BackupItem"),
++      "Keep old network-card import format accepted.")
++check("readSettings(configType, newConfig.keySet())" in src,
++      "Legacy diff must read only keys present in the selected import and keep data local.")
++logs = re.findall(r"FileLog\.e\(([^\n]*)\);", src)
++check(len(logs) == 4 and all(re.fullmatch(r'"SafeGram settings backup [^"]+\."', value) for value in logs),
++      "All backup diagnostics must be fixed messages, not parser excerpts or paths.")
++
++ANDROID = "{http://schemas.android.com/apk/res/android}"
++manifest = ET.parse(root / "AndroidManifest.xml")
++app = manifest.find("application")
++check(app is not None and app.get(ANDROID + "allowBackup") == "false"
++      and app.get(ANDROID + "fullBackupContent") == "@xml/safegram_no_backup"
++      and app.get(ANDROID + "dataExtractionRules") == "@xml/safegram_no_transfer",
++      "Manifest must keep backup restrictions for both Android formats.")
++base_domains = {"root", "file", "database", "sharedpref", "external"}
++device_domains = {"device_root", "device_file", "device_database", "device_sharedpref"}
++
++
++def excludes_only(node, expected):
++    return node is not None and all(item.tag == "exclude" and item.get("path") == "." for item in node) \
++        and {item.get("domain") for item in node} == expected
++
++
++check(excludes_only(ET.parse(root / "res/xml/safegram_no_backup.xml").getroot(), base_domains),
++      "Legacy backup XML must keep root exclusions for all legacy app domains.")
++rules = ET.parse(root / "res/xml/safegram_no_transfer.xml").getroot()
++for section_name in ("cloud-backup", "device-transfer"):
++    check(excludes_only(rules.find(section_name), base_domains | device_domains),
++          "Android 12+ rules must independently exclude all app and device-protected domains.")
++for source in (
++    "io/safegram/appearance/AppearanceProfilesActivity.java",
++    "io/safegram/plugins/recipe/SafeGramRecipeBackupActivity.kt",
++    "io/safegram/plugins/SafeVisualPluginClient.java",
++):
++    path = root / "java" / source
++    check("takePersistableUriPermission" not in path.read_text(encoding="utf-8"),
++          "Settings and plugin pickers must not persist document access.")
++print("Settings export source scope, fixed diagnostics, backup XML and transient URI checks passed")
+diff --git a/Tools/safegram/settings-export-minimization-test/check.sh b/Tools/safegram/settings-export-minimization-test/check.sh
+new file mode 100755
+index 0000000..51d7e21
+--- /dev/null
++++ b/Tools/safegram/settings-export-minimization-test/check.sh
+@@ -0,0 +1,27 @@
++#!/usr/bin/env bash
++# SPDX-License-Identifier: GPL-3.0-or-later
++set -euo pipefail
++here="$(cd -- "$(dirname -- "$0")" && pwd -P)"
++root="$(cd -- "$here/../../.." && pwd -P)"
++backup="$root/TMessagesProj/src/main/java/com/exteragram/messenger/backup"
++out="$(mktemp -d)"
++trap 'rm -rf -- "$out"' EXIT
++mkdir -p "$out/android/content"
++cat > "$out/android/content/SharedPreferences.java" <<'JAVA'
++package android.content;
++import java.util.Set;
++public interface SharedPreferences {
++    boolean contains(String name);
++    boolean getBoolean(String name, boolean fallback);
++    String getString(String name, String fallback);
++    Set<String> getStringSet(String name, Set<String> fallback);
++    int getInt(String name, int fallback);
++    long getLong(String name, long fallback);
++    float getFloat(String name, float fallback);
++}
++JAVA
++if command -v javac >/dev/null; then compiler=(javac); else compiler=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
++"${compiler[@]}" -encoding UTF-8 -d "$out" "$out/android/content/SharedPreferences.java" \
++    "$backup/SafeSettingsBackupRead.java" "$here/SettingsBackupReadTest.java"
++java -cp "$out" com.exteragram.messenger.backup.SettingsBackupReadTest
++python3 "$here/check-boundaries.py" "$root"

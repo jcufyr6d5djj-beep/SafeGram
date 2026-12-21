@@ -1,0 +1,216 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java
+@@ -22,6 +22,7 @@
+ import android.content.SharedPreferences;
+ import android.content.pm.PackageManager;
+ import android.graphics.Canvas;
++import android.graphics.Color;
+ import android.graphics.Paint;
+ import android.graphics.Rect;
+ import android.graphics.drawable.Drawable;
+@@ -49,6 +50,7 @@
+ import androidx.annotation.Keep;
+ import androidx.annotation.NonNull;
+ import androidx.core.content.FileProvider;
++import androidx.core.graphics.ColorUtils;
+ import androidx.recyclerview.widget.DefaultItemAnimator;
+ import androidx.recyclerview.widget.LinearLayoutManager;
+ import androidx.recyclerview.widget.RecyclerView;
+@@ -247,6 +249,7 @@
+ 
+     @Keep
+     private int appIconSelectorRow;
++    private boolean restoreAppIconKeyboardFocus;
+     private int appIconShadowRow;
+ 
+     private int rowCount;
+@@ -645,9 +648,94 @@
+     }
+ 
+     private void updateAppIconValueColor(View view) {
+-        if (view instanceof TextSettingsCell cell && cell.getValueImageView().getVisibility() == View.VISIBLE
++        if (view instanceof AppIconDisclosureCell cell && cell.getValueImageView().getVisibility() == View.VISIBLE
+                 && cell.getValueImageView().getDrawable() instanceof AppIconPreviewDrawable) {
+             cell.setTextValueColor(AppIconPreviewLoader.getAccentTextColor(AppIconController.getSelectedIcon(), Theme.key_windowBackgroundWhiteValueText, getResourceProvider()));
++            cell.updateFocusFeedback();
++        }
++    }
++
++    private boolean isActiveAppIconRow(View view) {
++        return view instanceof AppIconDisclosureCell && appIconSelectorRow >= 0
++                && listView != null && listView.getAdapter() == listAdapter
++                && listView.getChildAdapterPosition(view) == appIconSelectorRow
++                && !isFinished && !isPaused() && isLastFragment()
++                && view.isEnabled() && view.isAttachedToWindow() && view.isShown();
++    }
++
++    private void openAppIconSettings(View view) {
++        if (!isActiveAppIconRow(view)) return;
++        restoreAppIconKeyboardFocus = view.isFocused() && !view.isInTouchMode();
++        if (!presentFragment(new AppIconsActivity())) {
++            restoreAppIconKeyboardFocus = false;
++        }
++    }
++
++    private void restoreAppIconFocusIfNeeded() {
++        if (!restoreAppIconKeyboardFocus || listView == null) return;
++        restoreAppIconKeyboardFocus = false;
++        final RecyclerListView list = listView;
++        list.post(() -> {
++            if (list != listView || appIconSelectorRow < 0 || list.isInTouchMode()) return;
++            final View focus = fragmentView == null ? null : fragmentView.findFocus();
++            if (focus != null && focus != list && focus != fragmentView) return;
++            final RecyclerView.ViewHolder holder = list.findViewHolderForAdapterPosition(appIconSelectorRow);
++            if (holder != null && isActiveAppIconRow(holder.itemView)) {
++                holder.itemView.requestFocus();
++            }
++        });
++    }
++
++    /** This disclosure keeps the existing layout and label, but owns native activation. */
++    private final class AppIconDisclosureCell extends TextSettingsCell {
++        private final Paint focusStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
++
++        AppIconDisclosureCell(Context context) {
++            super(context, ThemeActivity.this.getResourceProvider());
++            setFocusable(true);
++            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
++            if (Build.VERSION.SDK_INT >= 26) setDefaultFocusHighlightEnabled(false);
++            getTextView().setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
++            getValueTextView().setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
++            getValueImageView().setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
++            focusStroke.setStyle(Paint.Style.STROKE);
++            focusStroke.setStrokeWidth(dp(2));
++            setOnClickListener(ThemeActivity.this::openAppIconSettings);
++            updateFocusFeedback();
++        }
++
++        private void updateFocusFeedback() {
++            final int surface = ColorUtils.compositeColors(getThemedColor(Theme.key_windowBackgroundWhite),
++                    ColorUtils.setAlphaComponent(getThemedColor(Theme.key_windowBackgroundGray), 255));
++            int ink = ColorUtils.compositeColors(getThemedColor(Theme.key_windowBackgroundWhiteBlackText), surface);
++            if (ColorUtils.calculateContrast(ink, surface) < 3d) {
++                ink = ColorUtils.calculateContrast(Color.BLACK, surface) >= ColorUtils.calculateContrast(Color.WHITE, surface)
++                        ? Color.BLACK : Color.WHITE;
++            }
++            focusStroke.setColor(ink);
++            setForeground(Theme.createSelectorDrawable(getThemedColor(Theme.key_listSelector), Theme.RIPPLE_MASK_ALL));
++            invalidate();
++        }
++
++        @Override
++        protected void drawableStateChanged() {
++            super.drawableStateChanged();
++            invalidate();
++        }
++
++        @Override
++        protected void dispatchDraw(Canvas canvas) {
++            super.dispatchDraw(canvas);
++            final float inset = dp(3);
++            if (isEnabled() && isFocused() && getWidth() > inset * 2 && getHeight() > inset * 2) {
++                canvas.drawRoundRect(inset, inset, getWidth() - inset, getHeight() - inset, dp(10), dp(10), focusStroke);
++            }
++        }
++
++        @Override
++        public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
++            super.onInitializeAccessibilityNodeInfo(info);
++            info.setClassName(Button.class.getName());
+         }
+     }
+ 
+@@ -1244,8 +1332,6 @@
+                 if (view instanceof TextCheckCell) {
+                     ((TextCheckCell) view).setChecked(!animations);
+                 }
+-            } else if (position == appIconSelectorRow) {
+-                presentFragment(new AppIconsActivity());
+             } else if (position == backgroundRow) {
+                 presentFragment(new WallpapersListActivity(WallpapersListActivity.TYPE_ALL));
+             } else if (position == browseThemesRow) {
+@@ -1679,6 +1765,7 @@
+         super.onResume();
+         if (listAdapter != null) {
+             updateRows(true);
++            restoreAppIconFocusIfNeeded();
+         }
+     }
+ 
+@@ -2259,6 +2346,7 @@
+         private final static int TYPE_DEFAULT_THEMES_PREVIEW = 17;
+         private final static int TYPE_SAVE_TO_GALLERY = 19;
+         private final static int TYPE_CHOOSE_COLOR = 21;
++        private final static int TYPE_APP_ICON_DISCLOSURE = 22;
+ 
+         private Context mContext;
+         private boolean first = true;
+@@ -2277,7 +2365,8 @@
+             int type = holder.getItemViewType();
+             return type == 0 || type == TYPE_TEXT_SETTING || type == TYPE_THEME_TYPE || type == TYPE_TEXT_CHECK ||
+                     type == TYPE_NIGHT_THEME || type == TYPE_THEME_LIST || type == TYPE_THEME_ACCENT_LIST ||
+-                    type == TYPE_TEXT_PREFERENCE || type == 18 || type == TYPE_CHOOSE_COLOR;
++                    type == TYPE_TEXT_PREFERENCE || type == 18 || type == TYPE_CHOOSE_COLOR
++                    || type == TYPE_APP_ICON_DISCLOSURE;
+         }
+ 
+         private void showOptionsForTheme(Theme.ThemeInfo themeInfo) {
+@@ -2427,6 +2516,9 @@
+             switch (viewType) {
+                 case TYPE_TEXT_SETTING:
+                     view = new TextSettingsCell(mContext);
++                    break;
++                case TYPE_APP_ICON_DISCLOSURE:
++                    view = new AppIconDisclosureCell(mContext);
+                     break;
+                 case TYPE_TEXT_INFO_PRIVACY:
+                     view = new TextInfoPrivacyCell(mContext);
+@@ -2665,19 +2757,22 @@
+         @Override
+         public void onBindViewHolder(RecyclerView.ViewHolder holder, int position) {
+             switch (holder.getItemViewType()) {
++                case TYPE_APP_ICON_DISCLOSURE: {
++                    AppIconDisclosureCell cell = (AppIconDisclosureCell) holder.itemView;
++                    final AppIcon appIcon = AppIconController.getSelectedIcon();
++                    cell.setTextAndValue(getString(R.string.AppIcon), appIcon.getTitle(), false);
++                    final ImageView valueImageView = cell.getValueImageView();
++                    valueImageView.setVisibility(View.VISIBLE);
++                    final AppIconPreviewDrawable preview = new AppIconPreviewDrawable(appIcon, AndroidUtilities.dp(30));
++                    preview.setOnPreviewReady(() -> updateAppIconValueColor(cell));
++                    valueImageView.setImageDrawable(preview);
++                    updateAppIconValueColor(cell);
++                    break;
++                }
+                 case TYPE_TEXT_SETTING: {
+                     TextSettingsCell cell = (TextSettingsCell) holder.itemView;
+                     cell.setTextValueColor(Theme.getColor(Theme.key_windowBackgroundWhiteValueText, getResourceProvider()));
+-                    if (position == appIconSelectorRow) {
+-                        final AppIcon appIcon = AppIconController.getSelectedIcon();
+-                        cell.setTextAndValue(getString(R.string.AppIcon), appIcon.getTitle(), false);
+-                        cell.setTextValueColor(AppIconPreviewLoader.getAccentTextColor(appIcon, Theme.key_windowBackgroundWhiteValueText, getResourceProvider()));
+-                        final ImageView valueImageView = cell.getValueImageView();
+-                        valueImageView.setVisibility(View.VISIBLE);
+-                        final AppIconPreviewDrawable preview = new AppIconPreviewDrawable(appIcon, AndroidUtilities.dp(30));
+-                        preview.setOnPreviewReady(() -> updateAppIconValueColor(cell));
+-                        valueImageView.setImageDrawable(preview);
+-                    } else if (position == nightThemeRow) {
++                    if (position == nightThemeRow) {
+                         if (Theme.selectedAutoNightType == Theme.AUTO_NIGHT_TYPE_NONE || Theme.getCurrentNightTheme() == null) {
+                             cell.setTextAndValue(getString(R.string.AutoNightTheme), getString(R.string.AutoNightThemeOff), false);
+                         } else {
+@@ -2936,10 +3031,12 @@
+ 
+         @Override
+         public int getItemViewType(int position) {
+-            if (position == scheduleFromRow || position == distanceRow ||
++            if (position == appIconSelectorRow) {
++                return TYPE_APP_ICON_DISCLOSURE;
++            } else if (position == scheduleFromRow || position == distanceRow ||
+                     position == scheduleToRow || position == scheduleUpdateLocationRow ||
+                     position == contactsReimportRow || position == contactsSortRow ||
+-                    position == bluetoothScoRow || position == searchEngineRow || position == appIconSelectorRow) {
++                    position == bluetoothScoRow || position == searchEngineRow) {
+                 return TYPE_TEXT_SETTING;
+             } else if (position == automaticBrightnessInfoRow || position == scheduleLocationInfoRow || position == swipeGestureInfoRow || position == stickersInfoRow || position == liteModeInfoRow) {
+                 return TYPE_TEXT_INFO_PRIVACY;
