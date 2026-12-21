@@ -169,7 +169,13 @@ def run_extera(source):
         for node in tree.body:
             tick()
             if isinstance(node, ast.ImportFrom) and not node.level:
-                allowed = {"BasePlugin"} if node.module == "base_plugin" else constructors if node.module == "ui.settings" else set()
+                # Type hints are syntax only in this preview. Do not import or evaluate them.
+                allowed = (
+                    {"BasePlugin"} if node.module == "base_plugin"
+                    else constructors if node.module == "ui.settings"
+                    else {"Any", "List"} if node.module == "typing"
+                    else set()
+                )
                 if not allowed or any(alias.asname or alias.name not in allowed for alias in node.names):
                     raise _Unsupported("запрещённый импорт")
                 if node.module == "base_plugin":
@@ -194,7 +200,12 @@ def run_extera(source):
             if not isinstance(node, ast.FunctionDef) or node.name not in {"on_plugin_load", "on_plugin_unload", "create_settings"} or node.name in methods:
                 raise _Unsupported("неподдерживаемый метод")
             args = node.args
-            if (node.decorator_list or node.returns or args.posonlyargs or args.vararg or args.kwarg or args.kwonlyargs
+            annotation = node.returns
+            static_list_hint = (node.name == "create_settings" and isinstance(annotation, ast.Subscript)
+                    and isinstance(annotation.value, ast.Name) and annotation.value.id in {"List", "list"}
+                    and isinstance(annotation.slice, ast.Name) and annotation.slice.id == "Any")
+            if (node.decorator_list or (annotation is not None and not static_list_hint)
+                    or args.posonlyargs or args.vararg or args.kwarg or args.kwonlyargs
                     or args.defaults or len(args.args) != 1 or args.args[0].arg != "self" or args.args[0].annotation):
                 raise _Unsupported("неподдерживаемая сигнатура")
             methods[node.name] = node
@@ -211,5 +222,9 @@ def run_extera(source):
         return output.text
     except _Unsupported as exc:
         return "Плагин не применён: " + str(exc) + "."
-    except (SyntaxError, ValueError, TypeError, RecursionError, MemoryError):
+    except SyntaxError as exc:
+        if isinstance(exc.lineno, int) and 0 < exc.lineno <= 131072:
+            return f"Плагин не применён: ошибка синтаксиса, строка {exc.lineno}."
+        return "Плагин не применён: ошибка синтаксиса."
+    except (ValueError, TypeError, RecursionError, MemoryError):
         return "Плагин не применён: неверный или слишком сложный синтаксис."

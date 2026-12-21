@@ -49,6 +49,10 @@ public final class PluginLauncher implements ServiceConnection {
     }
 
     public static void confirm(BaseFragment fragment, PluginProgram program, long review, Runnable save) {
+        confirm(fragment, program, review, save, false);
+    }
+
+    public static void confirm(BaseFragment fragment, PluginProgram program, long review, Runnable save, boolean fromPinnedChannel) {
         Activity activity = fragment.getParentActivity();
         if (activity == null || Build.VERSION.SDK_INT < 28 || active != null) return;
         if (!canLaunch(program, review)) return;
@@ -60,12 +64,18 @@ public final class PluginLauncher implements ServiceConnection {
             warning += "\n\n" + text(R.string.SafeGramRunSensitive);
         }
         String details = SafeGramStrings.format(R.string.SafeGramRunFile, program.name, program.fingerprint);
+        final boolean extera = program.engine == PluginProgram.EXTERA;
+        final boolean officialOrigin = extera && fromPinnedChannel;
+        if (officialOrigin) warning = text(R.string.SafeGramChannelBadge) + "\n\n" + warning;
         AlertDialog.Builder builder = new AlertDialog.Builder(activity)
-                .setTitle(program.engine == PluginProgram.EXTERA ? "exteraGram" : program.engine == PluginProgram.PYTHON ? "Python" : "DEX")
+                .setTitle(extera ? text(R.string.SafeGramExteraReviewTitle) : program.engine == PluginProgram.PYTHON ? "Python" : "DEX")
                 .setMessage(warning + "\n\n" + details)
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                .setPositiveButton(text(program.client ? R.string.SafeGramRunClient : R.string.SafeGramRunOnce),
+                .setPositiveButton(text(extera ? R.string.SafeGramExteraPreview : program.client ? R.string.SafeGramRunClient : R.string.SafeGramRunOnce),
                         (dialog, which) -> run.start());
+        if (officialOrigin) {
+            builder.setView(io.safegram.SafeGramBadgeView.create(activity, text(R.string.SafeGramChannelBadge)));
+        }
         if (save != null) {
             builder.setNeutralButton(text(R.string.SafeGramPluginSaveOnly), (dialog, which) -> {
                 if (run.current()) save.run();

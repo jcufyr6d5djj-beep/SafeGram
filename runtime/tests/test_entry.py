@@ -46,6 +46,21 @@ class ScriptTests(unittest.TestCase):
             self.assertTrue(run_extera(source).startswith("Плагин не применён"), source)
         self.assertTrue(run_extera("a" * 131073).startswith("Файл слишком большой"))
 
+    def test_extera_static_settings_annotation(self):
+        example = (root.parent / "examples/Local-Settings.plugin").read_text(encoding="utf-8")
+        typed = "from typing import List, Any\n" + example.replace(
+            "def create_settings(self):", "def create_settings(self) -> List[Any]:")
+        self.assertIn("Включено · вкл", run_extera(typed))
+        self.assertTrue(run_extera(typed.replace("List[Any]", "List[callback()]"))
+                        .startswith("Плагин не применён"))
+        self.assertTrue(run_extera(typed.replace("List, Any", "List, cast"))
+                        .startswith("Плагин не применён"))
+
+    def test_extera_reports_syntax_line_without_source(self):
+        for ending in ("\n", "\r\n"):
+            self.assertEqual(run_extera(ending.join(("x = 1", "PRIVATE_EXAMPLE = )", ""))),
+                "Плагин не применён: ошибка синтаксиса, строка 2.")
+
     def test_failure(self):
         saved = sys.stdout, sys.stderr
         with self.assertRaises(SyntaxError):

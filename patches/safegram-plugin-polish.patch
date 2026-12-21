@@ -1,0 +1,231 @@
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -69,7 +69,7 @@
+     enum class PreferenceItem {
+         STYLE, INVENTORY, IMPORT, REMOVE_HOOKS, GRANT_HOOKS, REVOKE_HOOKS, SCREENS, DRAFTS, VISUAL,
+         REMOVE_DRAFTS, REMOVE_VISUAL, CHECK_LOCAL, CHECK_PYTHON, CHECK_DEX, REMOVE_RUNTIME,
+-        DEVELOPER, DIAGNOSTICS, WALLPAPER_PICK, WALLPAPER_REMOVE;
++        DEVELOPER, DIAGNOSTICS, WALLPAPER_PICK, WALLPAPER_REMOVE, REVOKE_DRAFTS, REVOKE_VISUAL;
+         val id: Int get() = ordinal + 1
+     }
+ 
+@@ -184,6 +184,11 @@
+                             value?.let { choiceLabel(it) } ?: ""))
+                     }
+                 }
++                if (!developer && granted != 0L) {
++                    val revoke = if (group == Group.DRAFT) PreferenceItem.REVOKE_DRAFTS else PreferenceItem.REVOKE_VISUAL
++                    items.add(uButton(revoke, safeString(R.string.SafeGramPermissionRevokePack),
++                        R.drawable.outline_shield_check, searchable = false))
++                }
+                 val remove = if (group == Group.DRAFT) PreferenceItem.REMOVE_DRAFTS else PreferenceItem.REMOVE_VISUAL
+                 items.add(uButton(remove, safeString(R.string.SafeGramAbilityRemove), R.drawable.msg_delete, searchable = false))
+             }
+@@ -232,6 +237,12 @@
+             PreferenceItem.CHECK_LOCAL.id -> return runtimeCheck.prompt(Mode.LOCAL)
+             PreferenceItem.CHECK_PYTHON.id -> return runtimeCheck.prompt(Mode.PYTHON)
+             PreferenceItem.CHECK_DEX.id -> return runtimeCheck.prompt(Mode.DEX)
++            PreferenceItem.REVOKE_DRAFTS.id, PreferenceItem.REVOKE_VISUAL.id -> {
++                val group = if (item.id == PreferenceItem.REVOKE_DRAFTS.id) Group.DRAFT else Group.VISUAL
++                SafeAbilityGrants.revokePack(activity, group)
++                listView.adapter?.update(false)
++                return
++            }
+             PreferenceItem.REMOVE_DRAFTS.id, PreferenceItem.REMOVE_VISUAL.id -> {
+                 SafeAbilityGrants.remove(activity, if (item.id == PreferenceItem.REMOVE_DRAFTS.id) Group.DRAFT else Group.VISUAL)
+                 listView.adapter?.update(false)
+@@ -455,7 +466,7 @@
+             SafeVisualPluginClient.inspectVisualOrExtera(activity, file, name) { review, program ->
+                 if (!activity.isFinishing && fragment.parentActivity === activity) {
+                     if (program != null && PluginLauncher.canLaunch(program, review))
+-                        PluginLauncher.confirm(fragment, program, review, save)
++                        PluginLauncher.confirm(fragment, program, review, save, fromPinnedChannel)
+                     else showVisualReview(fragment, activity, review, fromPinnedChannel, inChat, save)
+                 }
+             }
+@@ -532,11 +543,18 @@
+             val builder = AlertDialog.Builder(activity, fragment.resourceProvider)
+                 .setTitle(safeString(title))
+                 .setMessage(report)
+-                .setPositiveButton(getString(R.string.OK), null)
++                .setPositiveButton(safeString(R.string.SafeGramPluginClose), null)
+             if (save != null) {
+                 builder.setNeutralButton(safeString(R.string.SafeGramPluginSaveOnly)) { _, _ -> save.run() }
+             }
+             fragment.showDialog(builder.create())
++        }
++
++        private fun importContext(activity: Activity, group: Group?, fromPinnedChannel: Boolean): String = buildString {
++            if (fromPinnedChannel) append("\n\n").append(safeString(R.string.SafeGramChannelBadge))
++            val hasOld = if (group == null) SafeHookUi.configured(activity) != 0L
++                else SafeAbilityGrants.configured(activity, group) != 0L
++            if (hasOld) append("\n\n").append(safeString(R.string.SafeGramPluginReplaceNote))
+         }
+ 
+         private fun showVisualReview(
+@@ -554,7 +572,7 @@
+                         group == Group.RUNTIME -> R.string.SafeGramRuntimeInfo
+                         developer -> R.string.SafeGramDeveloperImport
+                         else -> R.string.SafeGramAbilityImport
+-                    }) + "\n\n" + names)
++                    }) + importContext(activity, group, fromPinnedChannel) + "\n\n" + names)
+                     .setNegativeButton(getString(R.string.Cancel), null)
+                     .setPositiveButton(safeString(if (developer) R.string.SafeGramDeveloperImportButton
+                         else R.string.SafeGramHooksImportOff)) { _, _ ->
+@@ -581,7 +599,7 @@
+                 fragment.showDialog(AlertDialog.Builder(activity)
+                     .setTitle(safeString(R.string.SafeGramHooksTitle))
+                     .setMessage(safeString(if (developer) R.string.SafeGramDeveloperImport
+-                        else R.string.SafeGramHooksConfirm) + "\n\n" + names)
++                        else R.string.SafeGramHooksConfirm) + importContext(activity, null, fromPinnedChannel) + "\n\n" + names)
+                     .setNegativeButton(getString(R.string.Cancel), null)
+                     .setPositiveButton(safeString(if (developer) R.string.SafeGramDeveloperImportButton
+                         else R.string.SafeGramHooksImportOff)) { _, _ ->
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeAbilityGrants.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeAbilityGrants.java
+@@ -83,6 +83,12 @@
+                 ids(group, value ? before | bit : before & ~bit)).apply();
+     }
+ 
++    /** Revoke an active declarative pack without deleting its requested capability list. */
++    public static void revokePack(Context context, Group group) {
++        if (group == Group.RUNTIME || developerMode(context)) return;
++        prefs(context, group).edit().remove("enabled").apply();
++    }
++
+     public static void remove(Context context, Group group) {
+         if (group == Group.RUNTIME) runtimeInstallation = new Object();
+         prefs(context, group).edit().remove("configured").remove("enabled").apply();
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
+@@ -12521,6 +12521,7 @@
+                         if (getParentActivity() == null) return;
+                         showDialog(new AlertDialog.Builder(getParentActivity())
+                                 .setTitle(ownerLabel)
++                                .setView(io.safegram.SafeGramBadgeView.create(getParentActivity(), ownerLabel))
+                                 .setMessage(io.safegram.SafeGramStrings.text(R.string.SafeGramOwnerInfo))
+                                 .setPositiveButton(LocaleController.getString(R.string.OK), null).create());
+                     };
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAvatarContainer.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAvatarContainer.java
+@@ -1126,6 +1126,7 @@
+                 if (parentFragment.getParentActivity() == null) return;
+                 parentFragment.showDialog(new org.telegram.ui.ActionBar.AlertDialog.Builder(parentFragment.getParentActivity())
+                         .setTitle(ownerLabel)
++                        .setView(io.safegram.SafeGramBadgeView.create(parentFragment.getParentActivity(), ownerLabel))
+                         .setMessage(io.safegram.SafeGramStrings.text(R.string.SafeGramOwnerInfo))
+                         .setPositiveButton(LocaleController.getString(R.string.OK), null).create());
+             };
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/SafeGramBadgeView.java
+@@ -0,0 +1,43 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram;
++
++import android.animation.ValueAnimator;
++import android.content.Context;
++import android.os.Build;
++import android.view.Gravity;
++import android.view.View;
++import android.widget.FrameLayout;
++import android.widget.ImageView;
++import org.telegram.messenger.AndroidUtilities;
++import org.telegram.messenger.R;
++
++public final class SafeGramBadgeView {
++    private SafeGramBadgeView() {}
++
++    public static View create(Context context, CharSequence label) {
++        FrameLayout holder = new FrameLayout(context);
++        ImageView mark = new ImageView(context);
++        mark.setImageResource(R.drawable.safegram_owner_mark);
++        mark.setScaleType(ImageView.ScaleType.FIT_CENTER);
++        int iconSize = AndroidUtilities.dp(48);
++        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER);
++        lp.topMargin = lp.bottomMargin = AndroidUtilities.dp(8);
++        holder.addView(mark, lp);
++        mark.setContentDescription(label);
++        mark.setOnClickListener(v -> pulse(mark));
++        mark.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
++            @Override public void onViewAttachedToWindow(View view) { view.post(() -> pulse(mark)); }
++            @Override public void onViewDetachedFromWindow(View view) { view.animate().cancel(); }
++        });
++        return holder;
++    }
++
++    private static void pulse(ImageView mark) {
++        if (!mark.isAttachedToWindow()
++                || (Build.VERSION.SDK_INT >= 26 && !ValueAnimator.areAnimatorsEnabled())) return;
++        mark.animate().cancel();
++        mark.setScaleX(0.86f);
++        mark.setScaleY(0.86f);
++        mark.animate().scaleX(1f).scaleY(1f).setDuration(175).start();
++    }
++}
+--- a/TMessagesProj/src/main/res/values/safegram.xml
++++ b/TMessagesProj/src/main/res/values/safegram.xml
+@@ -56,7 +56,7 @@
+     <string name="SafeGramTitleStart">Title: aligned to the start</string>
+     <string name="SafeGramSectionsRound">Settings groups: rounded</string>
+     <string name="SafeGramSectionsCompact">Settings groups: compact</string>
+-    <string name="SafeGramChannelBadge">Verified file · from @SafeGramPlugin</string>
++    <string name="SafeGramChannelBadge">✓ From @SafeGramPlugin · confirms source, not safety</string>
+     <string name="SafeGramPresetActive">A SafeGram preset is active. It only changes appearance.</string>
+     <string name="SafeGramPresetVisualOnly">Some appearance options were set by a SafeGram preset.</string>
+     <string name="SafeGramImportPlugin">Open a plugin or pack</string>
+@@ -120,7 +120,7 @@
+     <string name="SafeGramHooksGrantBody">This applies only to the listed built-in actions. It does not grant access to your account or run external code.</string>
+     <string name="SafeGramHooksRevokeAll">Revoke all</string>
+     <string name="SafeGramHooksImportOff">Import disabled</string>
+-    <string name="SafeGramPluginSaveOnly">Save file</string>
++    <string name="SafeGramPluginSaveOnly">Save a copy</string>
+     <string name="SafeGramPluginSaveDetails">Save an ordinary copy to Downloads without installing it. No permission is granted.</string>
+     <string name="SafeGramPluginSaveUnavailable">This attachment cannot be saved from this chat.</string>
+     <string name="SafeGramHookLabelContacts">Контакты</string>
+@@ -287,4 +287,9 @@
+     <string name="SafeGramTabletWallpaperRemove">Remove local wallpaper</string>
+     <string name="SafeGramTabletWallpaperInfo">The image stays on this device and appears behind the tablet chat list. Maximum 8 MB.</string>
+     <string name="SafeGramTabletWallpaperFailed">Could not process the image. Choose another image up to 8 MB.</string>
++    <string name="SafeGramPluginClose">Close</string>
++    <string name="SafeGramPluginReplaceNote">Import replaces the current pack of this format and clears its saved permissions.</string>
++    <string name="SafeGramPermissionRevokePack">Revoke all pack permissions</string>
++    <string name="SafeGramExteraReviewTitle">SafeGram · exteraGram plugin</string>
++    <string name="SafeGramExteraPreview">Open preview</string>
+ </resources>
+--- a/TMessagesProj/src/main/res/values-ru/safegram.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram.xml
+@@ -56,7 +56,7 @@
+     <string name="SafeGramTitleStart">Заголовок: по краю</string>
+     <string name="SafeGramSectionsRound">Группы настроек: крупные скругления</string>
+     <string name="SafeGramSectionsCompact">Группы настроек: компактные скругления</string>
+-    <string name="SafeGramChannelBadge">Проверенный файл · из канала @SafeGramPlugin</string>
++    <string name="SafeGramChannelBadge">✓ Из @SafeGramPlugin · подтверждён источник, не безопасность файла</string>
+     <string name="SafeGramPresetActive">Применён пресет SafeGram. Он меняет только оформление.</string>
+     <string name="SafeGramPresetVisualOnly">Часть настроек оформления была изменена пресетом SafeGram.</string>
+     <string name="SafeGramImportPlugin">Открыть плагин или набор</string>
+@@ -120,7 +120,7 @@
+     <string name="SafeGramHooksGrantBody">Разрешаются только перечисленные встроенные действия. Это не даёт доступа к аккаунту и не запускает сторонний код.</string>
+     <string name="SafeGramHooksRevokeAll">Отозвать все разрешения</string>
+     <string name="SafeGramHooksImportOff">Импортировать выключенным</string>
+-    <string name="SafeGramPluginSaveOnly">Сохранить файл</string>
++    <string name="SafeGramPluginSaveOnly">Сохранить копию</string>
+     <string name="SafeGramPluginSaveDetails">Можно сохранить обычную копию в «Загрузки» без установки. Файл не получит разрешений.</string>
+     <string name="SafeGramPluginSaveUnavailable">Это вложение нельзя сохранить из текущего чата.</string>
+     <string name="SafeGramHookLabelContacts">Contacts</string>
+@@ -281,10 +281,15 @@
+     <string name="SafeGramRunOutput">Вывод плагина</string>
+     <string name="SafeGramExteraWarning">Файл exteraGram будет проверен и обработан один раз в изолированном процессе. Поддерживаются только статические настройки и простые локальные действия BasePlugin. Хуки методов, рефлексия, сеть, команды и доступ к сессии блокируются. Режим разработчика не меняет это ограничение.</string>
+     <string name="SafeGramOwnerLabel">Владелец SafeGram</string>
+-    <string name="SafeGramOwnerInfo">Отметка проекта SafeGram для заданного ID владельца. Это не верификация Telegram.</string>
++    <string name="SafeGramOwnerInfo">Это твой начальник нахуй. Это метка владельца SafeGram, не верификация Telegram.</string>
+     <string name="SafeGramTabletWallpaper">Обои планшетного режима</string>
+     <string name="SafeGramTabletWallpaperPick">Выбрать и размыть изображение</string>
+     <string name="SafeGramTabletWallpaperRemove">Удалить локальные обои</string>
+     <string name="SafeGramTabletWallpaperInfo">Картинка хранится только на устройстве и показывается под списком чатов в планшетном режиме. Макcимум 8 МБ.</string>
+     <string name="SafeGramTabletWallpaperFailed">Не удалось обработать изображение. Выбери другое изображение до 8 МБ.</string>
++    <string name="SafeGramPluginClose">Закрыть</string>
++    <string name="SafeGramPluginReplaceNote">Импорт заменит текущий набор этого формата. Сохранённые разрешения этого набора будут сброшены.</string>
++    <string name="SafeGramPermissionRevokePack">Отозвать все разрешения набора</string>
++    <string name="SafeGramExteraReviewTitle">SafeGram · плагин exteraGram</string>
++    <string name="SafeGramExteraPreview">Открыть предпросмотр</string>
+ </resources>
