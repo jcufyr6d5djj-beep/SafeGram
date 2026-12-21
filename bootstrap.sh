@@ -84,6 +84,9 @@ git -C "$dest" apply "$kit/patches/safegram-workshop-presets-palette.patch"
 git -C "$dest" apply --check "$kit/patches/safegram-builder-rights-comfort.patch"
 git -C "$dest" apply "$kit/patches/safegram-builder-rights-comfort.patch"
 
+git -C "$dest" apply --check "$kit/patches/safegram-outline-permissions-snapshots.patch"
+git -C "$dest" apply "$kit/patches/safegram-outline-permissions-snapshots.patch"
+
 # Install the workers and the bundled checks before mirroring the Full settings UI.
 # Never copy tests, examples, third-party programs, or local Gradle outputs into the APK.
 install_source() {

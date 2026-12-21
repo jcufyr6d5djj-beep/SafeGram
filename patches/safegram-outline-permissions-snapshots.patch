@@ -1,0 +1,3430 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/draft/DraftOutlineParser.java b/TMessagesProj/src/main/java/io/safegram/plugins/draft/DraftOutlineParser.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/draft/DraftOutlineParser.java
+@@ -0,0 +1,183 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.draft;
++
++import java.util.ArrayList;
++import java.util.List;
++
++import static io.safegram.plugins.draft.SafeDraftOutline.*;
++
++/** A small line classifier for navigation, not a Markdown renderer. Source characters are never rewritten. */
++final class DraftOutlineParser {
++    private DraftOutlineParser() {}
++
++    private static final class Row {
++        final Line line;
++        final Kind kind; // null is blank
++        final int indent, labelStart, labelEnd, level;
++        final char fence;
++
++        Row(Line line, Kind kind, int indent, int labelStart, int labelEnd, int level, char fence) {
++            this.line = line;
++            this.kind = kind;
++            this.indent = indent;
++            this.labelStart = labelStart;
++            this.labelEnd = labelEnd;
++            this.level = level;
++            this.fence = fence;
++        }
++    }
++
++    static List<Node> parse(Source source) {
++        List<Row> rows = new ArrayList<>(source.lines.size());
++        for (Line line : source.lines) rows.add(classify(source.text, line));
++        List<Node> nodes = new ArrayList<>();
++        int i = 0;
++        while (i < rows.size()) {
++            Row first = rows.get(i);
++            if (first.kind == null) { i++; continue; }
++            Kind kind = first.kind;
++            int end = i, level = first.level;
++            if (kind == Kind.CODE_BLOCK) {
++                for (int j = i + 1; j < rows.size(); j++) {
++                    end = j;
++                    Row candidate = rows.get(j);
++                    if (candidate.fence == first.fence && candidate.level >= first.level
++                            && skipSpace(source.text, candidate.labelStart, candidate.line.end) == candidate.line.end) break;
++                }
++                level = 0;
++            } else if (kind == Kind.QUOTE) {
++                while (end + 1 < rows.size() && rows.get(end + 1).kind == Kind.QUOTE) end++;
++            } else if (kind == Kind.LIST_ITEM) {
++                while (end + 1 < rows.size() && rows.get(end + 1).kind == Kind.PARAGRAPH
++                        && rows.get(end + 1).indent > first.indent && setextBelow(source.text, rows, end + 1) == 0) end++;
++            } else if (kind == Kind.PARAGRAPH) {
++                int underline = setextBelow(source.text, rows, i);
++                if (underline != 0) {
++                    kind = Kind.HEADING;
++                    level = underline;
++                    end++;
++                } else {
++                    while (end + 1 < rows.size() && rows.get(end + 1).kind == Kind.PARAGRAPH
++                            && setextBelow(source.text, rows, end + 1) == 0) end++;
++                }
++            }
++            String label = label(source.text, first.labelStart, first.labelEnd);
++            if (label.isEmpty()) label = label(source.text, first.line.start, first.line.end);
++            nodes.add(new Node(kind, label, nodes.size(), level, first.line.start, rows.get(end).line.end, i + 1, end + 1));
++            i = end + 1;
++        }
++        return nodes;
++    }
++
++    private static Row classify(String text, Line line) {
++        int i = line.start, indent = 0;
++        while (i < line.end) {
++            char ch = text.charAt(i);
++            if (ch == ' ') indent++;
++            else if (ch == '\t') indent += 4 - (indent & 3);
++            else break;
++            i++;
++        }
++        if (skipSpace(text, i, line.end) == line.end) return new Row(line, null, indent, i, i, 0, '\0');
++        char marker = text.charAt(i);
++        if (indent <= 3 && (marker == '`' || marker == '~')) {
++            int after = run(text, i, line.end, marker);
++            if (after - i >= 3) {
++                return new Row(line, Kind.CODE_BLOCK, indent, after, line.end, after - i, marker);
++            }
++        }
++        if (indent <= 3 && marker == '#') {
++            int after = run(text, i, line.end, '#');
++            if (after - i <= 6 && (after == line.end || space(text.charAt(after)))) {
++                int start = skipSpace(text, after, line.end);
++                return new Row(line, Kind.HEADING, indent, start, headingEnd(text, start, line.end), after - i, '\0');
++            }
++        }
++        if (indent <= 3 && marker == '>') {
++            int depth = 0, at = i;
++            while (at < line.end && text.charAt(at) == '>') {
++                depth++;
++                at = skipSpace(text, at + 1, line.end);
++            }
++            return new Row(line, Kind.QUOTE, indent, at, line.end, Math.min(depth, 8), '\0');
++        }
++        int after = listMarkerEnd(text, i, line.end);
++        if (after > i && after < line.end && space(text.charAt(after))) {
++            return new Row(line, Kind.LIST_ITEM, indent, skipSpace(text, after, line.end), line.end,
++                    Math.min(indent / 2 + 1, 8), '\0');
++        }
++        return new Row(line, Kind.PARAGRAPH, indent, i, line.end, 0, '\0');
++    }
++
++    private static int listMarkerEnd(String text, int start, int end) {
++        char ch = text.charAt(start);
++        if (ch == '-' || ch == '+' || ch == '*' || ch == '•') return start + 1;
++        int i = start;
++        while (i < end && i - start < 9 && text.charAt(i) >= '0' && text.charAt(i) <= '9') i++;
++        if (i > start && i < end && (text.charAt(i) == '.' || text.charAt(i) == ')')) return i + 1;
++        return start;
++    }
++
++    private static int headingEnd(String text, int start, int end) {
++        int at = end;
++        while (at > start && space(text.charAt(at - 1))) at--;
++        int hashes = at;
++        while (hashes > start && text.charAt(hashes - 1) == '#') hashes--;
++        return hashes < at && hashes > start && space(text.charAt(hashes - 1)) ? hashes - 1 : at;
++    }
++
++    private static int setextBelow(String text, List<Row> rows, int ordinal) {
++        if (ordinal + 1 >= rows.size() || rows.get(ordinal).indent > 3) return 0;
++        Row current = rows.get(ordinal), next = rows.get(ordinal + 1);
++        if (current.kind != Kind.PARAGRAPH || isUnderline(text, current) != 0) return 0;
++        return isUnderline(text, next);
++    }
++
++    private static int isUnderline(String text, Row row) {
++        if (row.kind != Kind.PARAGRAPH || row.indent > 3 || row.labelStart == row.line.end) return 0;
++        int start = row.labelStart;
++        char marker = text.charAt(start);
++        if (marker != '=' && marker != '-') return 0;
++        int stop = run(text, start, row.line.end, marker);
++        if (stop - start < 3 || skipSpace(text, stop, row.line.end) != row.line.end) return 0;
++        return marker == '=' ? 1 : 2;
++    }
++
++    private static int run(String text, int from, int end, char marker) {
++        int i = from;
++        while (i < end && text.charAt(i) == marker) i++;
++        return i;
++    }
++
++    private static int skipSpace(String text, int from, int end) {
++        int i = from;
++        while (i < end) {
++            int cp = text.codePointAt(i);
++            if (!space(cp)) break;
++            i += Character.charCount(cp);
++        }
++        return i;
++    }
++
++    /** Compact, single-line label; navigation/copy continues using the untouched original source. */
++    private static String label(String text, int start, int end) {
++        StringBuilder result = new StringBuilder();
++        int points = 0;
++        boolean pendingSpace = false;
++        for (int i = start; i < end;) {
++            int cp = text.codePointAt(i);
++            i += Character.charCount(cp);
++            if (space(cp)) {
++                pendingSpace = points > 0;
++                continue;
++            }
++            int kind = Character.getType(cp);
++            if (kind == Character.CONTROL || kind == Character.FORMAT) continue;
++            if (points + (pendingSpace ? 2 : 1) > MAX_LABEL_POINTS) return result.append('…').toString();
++            if (pendingSpace) { result.append(' '); points++; pendingSpace = false; }
++            result.appendCodePoint(cp);
++            points++;
++        }
++        return result.toString();
++    }
++}
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeDraftOutline.java b/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeDraftOutline.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeDraftOutline.java
+@@ -0,0 +1,309 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.draft;
++
++import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.Collections;
++import java.util.List;
++
++/** Local analysis and inert edits for explicitly entered text, with exact original UTF-16 coordinates. */
++public final class SafeDraftOutline {
++    public static final int MAX_INPUT = 8192;
++    public static final int MAX_LABEL_POINTS = 84;
++
++    public enum Status { READY, EMPTY, TOO_LONG, INVALID_CHARACTERS }
++    public enum Kind { HEADING, LIST_ITEM, PARAGRAPH, CODE_BLOCK, QUOTE }
++    public enum EditStatus { READY, INVALID_SOURCE, INVALID_RANGE, NOT_PARAGRAPH, NOT_ADJACENT, NOT_WORD_BOUNDARY, LIMIT }
++
++    public static final class Node {
++        public final Kind kind;
++        public final String label;
++        public final int index, level, start, end, startLine, endLine;
++
++        Node(Kind kind, String label, int index, int level, int start, int end, int startLine, int endLine) {
++            this.kind = kind;
++            this.label = label;
++            this.index = index;
++            this.level = level;
++            this.start = start;
++            this.end = end;
++            this.startLine = startLine;
++            this.endLine = endLine;
++        }
++    }
++
++    public static final class Metrics {
++        public final int utf16Units, codePoints, words, utf8Bytes, lines, paragraphs;
++
++        private Metrics(Source source, List<Node> nodes) {
++            utf16Units = source.text.length();
++            codePoints = source.pointsToUnits.length - 1;
++            words = words(source.text);
++            utf8Bytes = source.text.getBytes(StandardCharsets.UTF_8).length;
++            lines = source.lines.size();
++            int prose = 0;
++            for (Node node : nodes) if (node.kind == Kind.PARAGRAPH) prose++;
++            paragraphs = prose;
++        }
++    }
++
++    public static final class Selection {
++        public final EditStatus status;
++        public final String text;
++        public final int start, end;
++
++        private Selection(EditStatus status, String text, int start, int end) {
++            this.status = status;
++            this.text = text;
++            this.start = start;
++            this.end = end;
++        }
++    }
++
++    public static final class Edit {
++        public final EditStatus status;
++        public final String output;
++        public final int start, end;
++        private final String source;
++
++        private Edit(EditStatus status, String output, int start, int end, String source) {
++            this.status = status;
++            this.output = output;
++            this.start = start;
++            this.end = end;
++            this.source = source;
++        }
++
++        /** Never apply a preview to text that changed since it was analyzed. */
++        public boolean canApplyTo(String latest) { return status == EditStatus.READY && source.equals(latest); }
++    }
++
++    public static final class Document {
++        public final Status status;
++        public final Metrics metrics;
++        public final List<Node> nodes;
++        private final Source source;
++
++        private Document(Status status, Source source, List<Node> nodes) {
++            this.status = status;
++            this.source = source;
++            this.nodes = Collections.unmodifiableList(nodes);
++            this.metrics = new Metrics(source, nodes);
++        }
++
++        /** UTF-16 position for a zero-based code point boundary, or -1. */
++        public int offsetForCodePoint(int point) {
++            return usable() && point >= 0 && point < source.pointsToUnits.length ? source.pointsToUnits[point] : -1;
++        }
++
++        /** Zero-based code point boundary for an original valid UTF-16 position, or -1. */
++        public int codePointForOffset(int units) {
++            return usable() && units >= 0 && units < source.unitsToPoints.length ? source.unitsToPoints[units] : -1;
++        }
++
++        /** 1-based logical source line; line terminator belongs to the line it ends. */
++        public int lineForOffset(int units) {
++            return source.lines.isEmpty() || codePointForOffset(units) < 0 ? -1 : source.lineIndex(units) + 1;
++        }
++
++        public Selection previewSelection(int start, int end) {
++            if (status != Status.READY) return new Selection(EditStatus.INVALID_SOURCE, null, start, end);
++            if (start >= end || !selectionBoundary(start) || !selectionBoundary(end))
++                return new Selection(EditStatus.INVALID_RANGE, null, start, end);
++            return new Selection(EditStatus.READY, source.text.substring(start, end), start, end);
++        }
++
++        /** Merge exactly two adjacent prose nodes; markup on either side is never crossed. */
++        public Edit mergeParagraphs(int firstIndex, int secondIndex) {
++            if (status != Status.READY) return denied(EditStatus.INVALID_SOURCE);
++            if (!nodeIndex(firstIndex) || !nodeIndex(secondIndex)) return denied(EditStatus.INVALID_RANGE);
++            if (firstIndex + 1 != secondIndex) return denied(EditStatus.NOT_ADJACENT);
++            Node first = nodes.get(firstIndex), second = nodes.get(secondIndex);
++            if (first.kind != Kind.PARAGRAPH || second.kind != Kind.PARAGRAPH) return denied(EditStatus.NOT_PARAGRAPH);
++            int left = stripBack(first.end, first.start);
++            int right = stripForward(second.start, second.end);
++            return replace(left, right, " ");
++        }
++
++        /** Split a paragraph at an existing whitespace seam; never cut a word or a CRLF. */
++        public Edit splitParagraph(int caret) {
++            if (status != Status.READY) return denied(EditStatus.INVALID_SOURCE);
++            if (!selectionBoundary(caret)) return denied(EditStatus.INVALID_RANGE);
++            Node paragraph = null;
++            for (Node n : nodes) {
++                if (n.start <= caret && caret <= n.end) {
++                    if (n.kind != Kind.PARAGRAPH) return denied(EditStatus.NOT_PARAGRAPH);
++                    paragraph = n;
++                    break;
++                }
++            }
++            if (paragraph == null) return denied(EditStatus.NOT_PARAGRAPH);
++            int left = stripBack(caret, paragraph.start), right = stripForward(caret, paragraph.end);
++            if (left == right || left == paragraph.start || right == paragraph.end || attached(source.text.codePointAt(right)))
++                return denied(EditStatus.NOT_WORD_BOUNDARY);
++            // A pasted buffer may mix terminators. Use the local line ending, not the OS default.
++            String ending = source.endingForSplit(left, right, caret);
++            return replace(left, right, ending + ending);
++        }
++
++        private int stripBack(int offset, int bound) {
++            while (offset > bound) {
++                int cp = source.text.codePointBefore(offset);
++                if (!space(cp)) break;
++                offset -= Character.charCount(cp);
++            }
++            return offset;
++        }
++
++        private int stripForward(int offset, int bound) {
++            while (offset < bound) {
++                int cp = source.text.codePointAt(offset);
++                if (!space(cp)) break;
++                offset += Character.charCount(cp);
++            }
++            return offset;
++        }
++
++        private Edit replace(int start, int end, String inserted) {
++            if (source.text.length() - (end - start) + inserted.length() > MAX_INPUT) return denied(EditStatus.LIMIT);
++            String output = source.text.substring(0, start) + inserted + source.text.substring(end);
++            return new Edit(EditStatus.READY, output, start, end, source.text);
++        }
++
++        private Edit denied(EditStatus reason) { return new Edit(reason, null, -1, -1, null); }
++
++        private boolean selectionBoundary(int index) {
++            if (codePointForOffset(index) < 0) return false;
++            return index == 0 || index == source.text.length() ||
++                    source.text.charAt(index - 1) != '\r' || source.text.charAt(index) != '\n';
++        }
++
++        private boolean nodeIndex(int index) { return index >= 0 && index < nodes.size(); }
++
++        private boolean usable() { return status == Status.READY || status == Status.EMPTY; }
++    }
++
++    static final class Line {
++        final int start, end, next;
++        Line(int start, int end, int next) { this.start = start; this.end = end; this.next = next; }
++    }
++
++    static final class Source {
++        final String text;
++        final int[] pointsToUnits, unitsToPoints;
++        final List<Line> lines;
++
++        Source(String text) {
++            this.text = text;
++            int points = text.codePointCount(0, text.length());
++            pointsToUnits = new int[points + 1];
++            unitsToPoints = new int[text.length() + 1];
++            Arrays.fill(unitsToPoints, -1);
++            int offset = 0;
++            for (int p = 0; p <= points; p++) {
++                pointsToUnits[p] = offset;
++                unitsToPoints[offset] = p;
++                if (p < points) offset += Character.charCount(text.codePointAt(offset));
++            }
++            lines = new ArrayList<>();
++            if (!text.isEmpty()) {
++                int start = 0;
++                for (int i = 0; i < text.length(); i++) {
++                    char c = text.charAt(i);
++                    int width = c == '\r' && i + 1 < text.length() && text.charAt(i + 1) == '\n' ? 2
++                            : c == '\n' || c == '\r' || c == 0x85 || c == 0x2028 || c == 0x2029 ? 1 : 0;
++                    if (width == 0) continue;
++                    lines.add(new Line(start, i, i + width));
++                    start = i + width;
++                    i += width - 1;
++                }
++                lines.add(new Line(start, text.length(), text.length()));
++            }
++        }
++
++        int lineIndex(int offset) {
++            int lo = 0, hi = lines.size();
++            while (lo < hi) {
++                int mid = (lo + hi) >>> 1;
++                if (lines.get(mid).start <= offset) lo = mid + 1; else hi = mid;
++            }
++            return lo - 1;
++        }
++
++        String endingForSplit(int start, int end, int caret) {
++            int i = lineIndex(start);
++            if (i >= 0) {
++                Line containing = lines.get(i);
++                if (containing.next > containing.end && containing.end >= start && containing.next <= end)
++                    return text.substring(containing.end, containing.next);
++            }
++            return endingNear(caret);
++        }
++
++        private String endingNear(int offset) {
++            int i = lineIndex(offset);
++            if (i < 0) return "\n";
++            Line current = lines.get(i);
++            if (current.next > current.end) return text.substring(current.end, current.next);
++            if (i == 0) return "\n";
++            Line previous = lines.get(i - 1);
++            return text.substring(previous.end, previous.next);
++        }
++    }
++
++    private SafeDraftOutline() {}
++
++    public static Document analyze(String input) {
++        String text = input == null ? "" : input;
++        if (text.length() > MAX_INPUT) return empty(Status.TOO_LONG);
++        boolean blank = true;
++        for (int i = 0; i < text.length();) {
++            int cp = text.codePointAt(i);
++            if (cp == 0 || cp >= Character.MIN_SURROGATE && cp <= Character.MAX_SURROGATE)
++                return empty(Status.INVALID_CHARACTERS);
++            if (!space(cp)) blank = false;
++            i += Character.charCount(cp);
++        }
++        Source source = new Source(text);
++        return blank ? new Document(Status.EMPTY, source, Collections.emptyList())
++                : new Document(Status.READY, source, DraftOutlineParser.parse(source));
++    }
++
++    private static Document empty(Status status) { return new Document(status, new Source(""), Collections.emptyList()); }
++
++    static boolean space(int cp) {
++        return Character.isWhitespace(cp) || Character.isSpaceChar(cp) || cp == 0x85;
++    }
++
++    private static boolean attached(int cp) {
++        int kind = Character.getType(cp);
++        return kind == Character.NON_SPACING_MARK || kind == Character.COMBINING_SPACING_MARK
++                || kind == Character.ENCLOSING_MARK || cp == 0x200D || cp == 0x200C;
++    }
++
++    private static int words(String text) {
++        int count = 0;
++        boolean inside = false;
++        for (int i = 0; i < text.length();) {
++            int cp = text.codePointAt(i);
++            i += Character.charCount(cp);
++            if (wordBase(cp)) {
++                if (!inside) count++;
++                inside = true;
++            } else {
++                int kind = Character.getType(cp);
++                boolean mark = kind == Character.NON_SPACING_MARK || kind == Character.COMBINING_SPACING_MARK
++                        || kind == Character.ENCLOSING_MARK;
++                boolean apostrophe = (cp == '\'' || cp == '’') && i < text.length() && wordBase(text.codePointAt(i));
++                if (!mark && !apostrophe) inside = false;
++            }
++        }
++        return count;
++    }
++
++    private static boolean wordBase(int cp) {
++        int kind = Character.getType(cp);
++        return Character.isLetterOrDigit(cp) || kind == Character.LETTER_NUMBER || kind == Character.OTHER_NUMBER;
++    }
++}
+diff --git a/Tools/safegram/SafeDraftOutlineTest.java b/Tools/safegram/SafeDraftOutlineTest.java
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/SafeDraftOutlineTest.java
+@@ -0,0 +1,196 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.draft;
++
++import java.util.List;
++import java.util.Objects;
++
++import static io.safegram.plugins.draft.SafeDraftOutline.*;
++import static io.safegram.plugins.draft.SafeDraftOutline.Kind.*;
++
++public final class SafeDraftOutlineTest {
++    private static int checks;
++
++    private static void eq(Object want, Object actual) {
++        checks++;
++        if (!Objects.equals(want, actual)) throw new AssertionError("check " + checks + ": " + want + " != " + actual);
++    }
++
++    private static void outline(String source, Document doc, int i, Kind kind, String label, int first, int last, int level) {
++        Node node = doc.nodes.get(i);
++        eq(i, node.index);
++        eq(kind, node.kind);
++        eq(label, node.label);
++        eq(first, node.startLine);
++        eq(last, node.endLine);
++        eq(level, node.level);
++        eq(first, doc.lineForOffset(node.start));
++        Selection selection = doc.previewSelection(node.start, node.end);
++        eq(EditStatus.READY, selection.status);
++        eq(source.substring(node.start, node.end), selection.text);
++    }
++
++    private static void classified() {
++        String text = "# Глава ###\r\n\r\nТекст один\nтекст два\r\n\n- Чай\n  2) Кофе\n   с молоком\n"
++                + "> цитата\n> # не заголовок\n\n```kotlin\n# строка\n- строка\n```\nПодзаголовок\n---\nхвост";
++        Document doc = analyze(text);
++        eq(Status.READY, doc.status);
++        eq(18, doc.metrics.lines);
++        eq(8, doc.nodes.size());
++        eq(2, doc.metrics.paragraphs);
++        outline(text, doc, 0, HEADING, "Глава", 1, 1, 1);
++        outline(text, doc, 1, PARAGRAPH, "Текст один", 3, 4, 0);
++        outline(text, doc, 2, LIST_ITEM, "Чай", 6, 6, 1);
++        outline(text, doc, 3, LIST_ITEM, "Кофе", 7, 8, 2);
++        outline(text, doc, 4, QUOTE, "цитата", 9, 10, 1);
++        outline(text, doc, 5, CODE_BLOCK, "kotlin", 12, 15, 0);
++        outline(text, doc, 6, HEADING, "Подзаголовок", 16, 17, 2);
++        outline(text, doc, 7, PARAGRAPH, "хвост", 18, 18, 0);
++        eq(EditStatus.NOT_PARAGRAPH, doc.mergeParagraphs(0, 1).status);
++        eq(EditStatus.NOT_ADJACENT, doc.mergeParagraphs(1, 7).status);
++        eq(EditStatus.INVALID_RANGE, doc.mergeParagraphs(-1, 5).status);
++
++        String odd = "````text\n```\n# не заголовок\n\n- не список\n";
++        doc = analyze(odd);
++        eq(1, doc.nodes.size());
++        outline(odd, doc, 0, CODE_BLOCK, "text", 1, 6, 0);
++        doc = analyze("Параграф\n  #без пробела\n1234567890. длинный номер");
++        eq(1, doc.nodes.size());
++        eq(PARAGRAPH, doc.nodes.get(0).kind);
++        eq("#без пробела", analyze("#без пробела").nodes.get(0).label);
++        eq(PARAGRAPH, analyze("####### Не Markdown").nodes.get(0).kind);
++        eq(HEADING, analyze("      Видимый текст\n\nКнига\n====").nodes.get(1).kind);
++        eq(PARAGRAPH, analyze("---\n===" ).nodes.get(0).kind);
++        eq(3, analyze("\t• Вложенный").nodes.get(0).level); // a tab advances four columns
++    }
++
++    private static void unicodeAndRanges() {
++        String text = "а🟡\r\nбe\u0301\u2028c\n";
++        Document doc = analyze(text);
++        eq(11, doc.metrics.utf16Units);
++        eq(10, doc.metrics.codePoints);
++        eq(3, doc.metrics.words);
++        eq(18, doc.metrics.utf8Bytes);
++        eq(4, doc.metrics.lines);
++        eq(1, doc.metrics.paragraphs);
++        eq(1, doc.lineForOffset(3)); // CR
++        eq(1, doc.lineForOffset(4)); // LF of CRLF
++        eq(2, doc.lineForOffset(5));
++        eq(3, doc.lineForOffset(9));
++        eq(3, doc.lineForOffset(10));
++        eq(4, doc.lineForOffset(11));
++        eq(-1, doc.lineForOffset(2)); // inside emoji pair
++        eq(-1, doc.lineForOffset(-1));
++        for (int point = 0; point <= doc.metrics.codePoints; point++) {
++            int offset = doc.offsetForCodePoint(point);
++            eq(point, doc.codePointForOffset(offset));
++            eq(text.offsetByCodePoints(0, point), offset);
++        }
++        eq(-1, doc.offsetForCodePoint(-1));
++        eq(-1, doc.offsetForCodePoint(doc.metrics.codePoints + 1));
++        eq("🟡", doc.previewSelection(1, 3).text);
++        eq("\r\n", doc.previewSelection(3, 5).text);
++        eq(EditStatus.INVALID_RANGE, doc.previewSelection(1, 2).status);
++        eq(EditStatus.INVALID_RANGE, doc.previewSelection(4, 5).status);
++        eq(EditStatus.INVALID_RANGE, doc.previewSelection(3, 4).status);
++        eq(EditStatus.INVALID_RANGE, doc.previewSelection(3, 3).status);
++        eq(EditStatus.INVALID_RANGE, doc.previewSelection(6, 3).status);
++        eq(EditStatus.INVALID_RANGE, doc.previewSelection(0, Integer.MAX_VALUE).status);
++        eq("🟡", analyze("🟡   ").nodes.get(0).label);
++        eq(5, analyze("don't слово l’heure Ⅻ F٤").metrics.words);
++        eq(1, analyze("е\u0308").metrics.words);
++        eq(1, analyze("🇬🇧").nodes.size());
++        eq(2, analyze("🇬🇧").metrics.codePoints);
++        eq(0, analyze("🇬🇧").metrics.words);
++
++        String hidden = "# " + "ю".repeat(MAX_LABEL_POINTS + 5) + "\u202e\u0007";
++        String label = analyze(hidden).nodes.get(0).label;
++        eq("ю".repeat(MAX_LABEL_POINTS) + "…", label);
++        eq("аб в", analyze("# а\u202eб \t\u0007в").nodes.get(0).label);
++        eq("🟡".repeat(MAX_LABEL_POINTS) + "…",
++                analyze("- " + "🟡".repeat(MAX_LABEL_POINTS + 1)).nodes.get(0).label);
++    }
++
++    private static void editing() {
++        String text = "# План\r\n\r\nДом\u00a0  \r\n\t\r\n\tРабота.\n\n- заметка";
++        Document doc = analyze(text);
++        Edit edit = doc.mergeParagraphs(1, 2);
++        eq(EditStatus.READY, edit.status);
++        eq("# План\r\n\r\nДом Работа.\n\n- заметка", edit.output);
++        eq("   \r\n\t\r\n\t", text.substring(edit.start, edit.end));
++        eq(true, edit.canApplyTo(text));
++        eq(false, edit.canApplyTo(text + "x"));
++        eq(false, edit.canApplyTo(null));
++        eq(EditStatus.NOT_ADJACENT, doc.mergeParagraphs(2, 1).status);
++        eq(EditStatus.NOT_PARAGRAPH, doc.mergeParagraphs(2, 3).status);
++
++        String prose = "Один🟡\tдва\r\nи три";
++        Document para = analyze(prose);
++        eq(EditStatus.INVALID_RANGE, para.splitParagraph(5).status); // inside surrogate
++        eq(EditStatus.NOT_WORD_BOUNDARY, para.splitParagraph(1).status);
++        eq(EditStatus.NOT_WORD_BOUNDARY, para.splitParagraph(0).status);
++        eq(EditStatus.NOT_WORD_BOUNDARY, para.splitParagraph(prose.length()).status);
++        Edit split = para.splitParagraph(6);
++        eq(EditStatus.READY, split.status);
++        eq("Один🟡\r\n\r\nдва\r\nи три", split.output);
++        eq("\t", prose.substring(split.start, split.end));
++        eq("Один🟡\tдва\r\n\r\nи три", para.splitParagraph(prose.indexOf("и три")).output);
++
++        String mixed = "foo\r\nbar\nz";
++        eq("foo\r\n\r\nbar\nz", analyze(mixed).splitParagraph(5).output);
++        eq(EditStatus.INVALID_RANGE, analyze(mixed).splitParagraph(4).status);
++        eq(EditStatus.NOT_PARAGRAPH, analyze("# заголовок").splitParagraph(1).status);
++        eq(EditStatus.NOT_PARAGRAPH, analyze("- alpha beta").splitParagraph(7).status);
++        eq(EditStatus.NOT_PARAGRAPH, analyze("alpha\n\nbeta").splitParagraph(6).status);
++        eq(EditStatus.LIMIT, analyze("a " + "b".repeat(MAX_INPUT - 2)).splitParagraph(1).status);
++        eq(EditStatus.NOT_WORD_BOUNDARY, analyze("a \u0301b").splitParagraph(1).status);
++    }
++
++    private static void invalid() {
++        eq(Status.EMPTY, analyze(null).status);
++        eq(0, analyze("").metrics.lines);
++        eq(-1, analyze("").lineForOffset(0));
++        Document whitespace = analyze(" \r\n\t\u0085");
++        eq(Status.EMPTY, whitespace.status);
++        eq(3, whitespace.metrics.lines);
++        eq(0, whitespace.metrics.words);
++        eq(List.of(), whitespace.nodes);
++        eq(EditStatus.INVALID_SOURCE, whitespace.previewSelection(0, 1).status);
++        eq(EditStatus.INVALID_SOURCE, whitespace.splitParagraph(0).status);
++
++        for (String value : List.of("a\u0000b", "a\uD800b", "a\uDC00", "\uD800\uD800")) {
++            Document invalid = analyze(value);
++            eq(Status.INVALID_CHARACTERS, invalid.status);
++            eq(0, invalid.metrics.utf16Units);
++            eq(List.of(), invalid.nodes);
++            eq(-1, invalid.offsetForCodePoint(0));
++            eq(EditStatus.INVALID_SOURCE, invalid.mergeParagraphs(0, 1).status);
++            eq(EditStatus.INVALID_SOURCE, invalid.previewSelection(0, 1).status);
++        }
++        Document tooLong = analyze("🟡".repeat(MAX_INPUT / 2) + "!");
++        eq(Status.TOO_LONG, tooLong.status);
++        eq(List.of(), tooLong.nodes);
++        eq(0, tooLong.metrics.utf8Bytes);
++        eq(false, tooLong.splitParagraph(0).canApplyTo(""));
++        eq(MAX_INPUT, analyze("🟡".repeat(MAX_INPUT / 2)).metrics.utf16Units);
++
++        try {
++            analyze("a").nodes.clear();
++            throw new AssertionError("outline must be immutable");
++        } catch (UnsupportedOperationException expected) {
++            checks++;
++        }
++        int rows = MAX_INPUT / 4;
++        Document many = analyze("# x\n".repeat(rows));
++        eq(rows, many.nodes.size()); // no silent truncation or sentinel section
++        eq(rows - 1, many.nodes.get(rows - 1).index);
++        eq("x", many.nodes.get(rows - 1).label);
++    }
++
++    public static void main(String[] args) {
++        classified();
++        unicodeAndRanges();
++        editing();
++        invalid();
++        System.out.println("SafeDraftOutline: " + checks + " checks passed");
++    }
++}
+
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramDraftOutlineActivity.kt
+@@ -0,0 +1,457 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.draft
++
++import android.content.ClipData
++import android.content.ClipDescription
++import android.content.ClipboardManager
++import android.content.Context
++import android.content.res.ColorStateList
++import android.graphics.Typeface
++import android.graphics.drawable.GradientDrawable
++import android.graphics.drawable.RippleDrawable
++import android.os.Build
++import android.os.PersistableBundle
++import android.text.Editable
++import android.text.InputFilter
++import android.text.InputType
++import android.text.TextWatcher
++import android.util.TypedValue
++import android.view.Gravity
++import android.view.View
++import android.view.ViewGroup.LayoutParams.MATCH_PARENT
++import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
++import android.view.inputmethod.EditorInfo
++import android.widget.Button
++import android.widget.EditText
++import android.widget.FrameLayout
++import android.widget.LinearLayout
++import android.widget.ScrollView
++import android.widget.TextView
++import android.widget.Toast
++import androidx.core.view.ViewCompat
++import io.safegram.SafeGramStrings.format
++import io.safegram.SafeGramStrings.text
++import io.safegram.plugins.draft.SafeDraftOutline.Document
++import io.safegram.plugins.draft.SafeDraftOutline.EditStatus
++import io.safegram.plugins.draft.SafeDraftOutline.Kind
++import io.safegram.plugins.draft.SafeDraftOutline.Node
++import io.safegram.plugins.draft.SafeDraftOutline.Status
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.AndroidUtilities.dp
++import org.telegram.messenger.R
++import org.telegram.messenger.Utilities
++import org.telegram.ui.ActionBar.ActionBar
++import org.telegram.ui.ActionBar.AlertDialog
++import org.telegram.ui.ActionBar.BaseFragment
++import org.telegram.ui.ActionBar.Theme
++
++/** Inspect text manually entered on this screen. There is no chat, account, import, or send route. */
++class SafeGramDraftOutlineActivity : BaseFragment() {
++    private data class Preview(val revision: Long, val doc: Document)
++
++    private var source = ""
++    private var revision = 0L
++    private var pending: Long? = null
++    private var preview: Preview? = null
++    private var filter: Kind? = null
++    private var page = 0
++    private var input: EditText? = null
++    private var inputCount: TextView? = null
++    private var analyze: Button? = null
++    private var summary: LinearLayout? = null
++    private var excerptRows: LinearLayout? = null
++
++    override fun createView(context: Context): View {
++        actionBar.setTitle(text(R.string.SafeGramOutlineTitle))
++        actionBar.setBackButtonImage(R.drawable.ic_ab_back)
++        actionBar.setActionBarMenuOnItemClick(object : ActionBar.ActionBarMenuOnItemClick() {
++            override fun onItemClick(id: Int) {
++                if (id == -1 && onBackPressed(true)) finishFragment()
++            }
++        })
++        val body = column(context).apply {
++            isFocusableInTouchMode = true
++            setPaddingRelative(dp(14f), dp(10f), dp(14f), dp(24f))
++        }
++        val intro = card(body)
++        intro.addView(heading(context, text(R.string.SafeGramOutlineLocal)), width())
++        intro.addView(label(context, text(R.string.SafeGramOutlineIntro)), width())
++        val editor = card(body)
++        val title = heading(context, text(R.string.SafeGramOutlineInput))
++        editor.addView(title, width())
++        val field = EditText(context).apply {
++            id = View.generateViewId()
++            isSaveEnabled = false
++            isSaveFromParentEnabled = false
++            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
++                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
++            imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
++            gravity = Gravity.TOP or Gravity.START
++            minLines = 4
++            maxLines = 8
++            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
++            setTextColor(ink())
++            setHintTextColor(getThemedColor(Theme.key_windowBackgroundWhiteGrayText))
++            hint = text(R.string.SafeGramOutlineInputHint)
++            setPaddingRelative(dp(12f), dp(10f), dp(12f), dp(10f))
++            background = rounded(12f, getThemedColor(Theme.key_windowBackgroundGray))
++            setText(source)
++            filters = arrayOf(InputFilter { _, start, end, dest, first, last ->
++                if (dest.length.toLong() - (last - first) + (end - start) <= SafeDraftOutline.MAX_INPUT) null
++                else {
++                    Toast.makeText(context, format(R.string.SafeGramOutlineOverLimit, SafeDraftOutline.MAX_INPUT),
++                        Toast.LENGTH_SHORT).show()
++                    // Keep the previous selection instead of silently truncating a paste.
++                    dest.subSequence(first, last)
++                }
++            })
++            addTextChangedListener(object : TextWatcher {
++                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
++                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
++                    val next = s?.toString().orEmpty()
++                    if (next == source) return
++                    val hadPreview = preview != null || pending != null
++                    source = next
++                    revision++
++                    pending = null
++                    preview = null
++                    if (hadPreview) renderOutline()
++                    updateInput()
++                }
++                override fun afterTextChanged(s: Editable?) = Unit
++            })
++        }
++        title.labelFor = field.id
++        editor.addView(field, width().apply { topMargin = dp(7f) })
++        input = field
++        inputCount = label(context, "").also { editor.addView(it, width()) }
++        analyze = button(context, text(R.string.SafeGramOutlineAnalyze), primary = true) { requestOutline() }
++            .also { editor.addView(it, width()) }
++        summary = card(body)
++        excerptRows = card(body)
++        val screen = ScrollView(context).apply {
++            isFillViewport = true
++            setBackgroundColor(getThemedColor(Theme.key_windowBackgroundGray))
++            addView(body, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
++        }
++        fragmentView = screen
++        updateInput()
++        renderOutline()
++        return screen
++    }
++
++    private fun updateInput() {
++        inputCount?.text = format(R.string.SafeGramOutlineInputCount, source.length, SafeDraftOutline.MAX_INPUT)
++        analyze?.let {
++            it.isEnabled = source.isNotEmpty() && pending == null
++            it.alpha = if (it.isEnabled) 1f else .55f
++        }
++    }
++
++    private fun requestOutline() {
++        if (source.isEmpty() || pending != null || !active()) return
++        val owner = fragmentView as? ScrollView ?: return
++        val snapshot = source
++        val token = revision
++        pending = token
++        preview = null
++        page = 0
++        filter = null
++        updateInput()
++        renderOutline()
++        AndroidUtilities.hideKeyboard(input ?: owner)
++        Utilities.globalQueue.postRunnable {
++            val doc = SafeDraftOutline.analyze(snapshot)
++            AndroidUtilities.runOnUIThread {
++                if (fragmentView === owner && !isFinished && pending == token && revision == token) {
++                    pending = null
++                    preview = Preview(token, doc)
++                    updateInput()
++                    renderOutline()
++                    scrollToSummary()
++                }
++            }
++        }
++    }
++
++    private fun updateMessage() {
++        val box = summary ?: return
++        box.removeAllViews()
++        val waiting = pending != null
++        val ready = preview
++        box.addView(heading(box.context, text(R.string.SafeGramOutlineSummary)), width())
++        if (ready == null) {
++            box.addView(label(box.context, text(if (waiting) R.string.SafeGramOutlineWorking
++                else R.string.SafeGramOutlineAwaiting)).apply {
++                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
++            }, width())
++            return
++        }
++        if (ready.doc.status != Status.READY) {
++            val status = when (ready.doc.status) {
++                Status.EMPTY -> text(R.string.SafeGramOutlineBlank)
++                Status.TOO_LONG -> format(R.string.SafeGramOutlineOverLimit, SafeDraftOutline.MAX_INPUT)
++                Status.INVALID_CHARACTERS -> text(R.string.SafeGramOutlineInvalid)
++                Status.READY -> ""
++            }
++            box.addView(label(box.context, status), width())
++            return
++        }
++        val metrics = ready.doc.metrics
++        box.addView(label(box.context, format(R.string.SafeGramOutlineSummaryOne, ready.doc.nodes.size,
++            metrics.lines, metrics.paragraphs)), width())
++        box.addView(label(box.context, format(R.string.SafeGramOutlineSummaryTwo, metrics.words,
++            metrics.codePoints, metrics.utf8Bytes)), width())
++        if (ready.doc.nodes.isNotEmpty()) {
++            val copyLabel = if (ready.doc.nodes.size > COPY_LIMIT) format(R.string.SafeGramOutlineCopyFirst, COPY_LIMIT)
++                else text(R.string.SafeGramOutlineCopyAll)
++            box.addView(button(box.context, copyLabel, primary = true) { copyOutline(ready) }, width())
++        }
++    }
++
++    private fun renderOutline() {
++        updateMessage()
++        val box = excerptRows ?: return
++        box.removeAllViews()
++        val current = preview
++        if (current == null || current.doc.status != Status.READY) {
++            box.visibility = View.GONE
++            return
++        }
++        box.visibility = View.VISIBLE
++        val nodes = current.doc.nodes
++        box.addView(heading(box.context, text(R.string.SafeGramOutlineParts)), width())
++        box.addView(button(box.context, format(R.string.SafeGramOutlineFilterValue, kind(filter))) { selectKind(current) }, width())
++        val chosen = filter?.let { type -> nodes.filter { it.kind == type } } ?: nodes
++        if (chosen.isEmpty()) {
++            box.addView(label(box.context, text(R.string.SafeGramOutlineEmptyFilter)), width())
++            if (filter != null) box.addView(button(box.context, text(R.string.SafeGramOutlineResetFilter)) { setFilter(null) }, width())
++            return
++        }
++        val pages = (chosen.size + PAGE_SIZE - 1) / PAGE_SIZE
++        page = page.coerceIn(0, pages - 1)
++        val first = page * PAGE_SIZE
++        val last = minOf(first + PAGE_SIZE, chosen.size)
++        box.addView(label(box.context, format(R.string.SafeGramOutlinePageInfo, first + 1, last, chosen.size)), width())
++        for (node in chosen.subList(first, last)) {
++            val caption = marker(node)
++            box.addView(button(box.context, if (node.label.isBlank()) caption else "$caption\n${node.label}") {
++                showDetails(current, node)
++            }, width())
++        }
++        if (pages > 1) {
++            val navigation = LinearLayout(box.context).apply { orientation = LinearLayout.HORIZONTAL }
++            box.addView(navigation, width().apply { topMargin = dp(8f) })
++            navigation.addView(button(box.context, text(R.string.SafeGramOutlinePrevious), enabled = page > 0) {
++                changePage(current, -1, pages)
++            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(4f) })
++            navigation.addView(button(box.context, text(R.string.SafeGramOutlineNext), enabled = page + 1 < pages) {
++                changePage(current, 1, pages)
++            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(4f) })
++        }
++    }
++
++    private fun selectKind(current: Preview) {
++        val activity = parentActivity ?: return
++        if (!isCurrent(current)) return
++        val types = listOf<Kind?>(null) + Kind.values().toList()
++        val counts = current.doc.nodes.groupingBy { it.kind }.eachCount()
++        showDialog(AlertDialog.Builder(activity, resourceProvider).setTitle(text(R.string.SafeGramOutlineFilter))
++            .setItems(types.map { format(R.string.SafeGramOutlineKindCount, kind(it),
++                if (it == null) current.doc.nodes.size else counts[it] ?: 0) }.toTypedArray()) { _, position ->
++                if (isCurrent(current) && position in types.indices) setFilter(types[position])
++            }.setNegativeButton(text(R.string.SafeGramOutlineClose), null).create())
++    }
++
++    private fun setFilter(type: Kind?) {
++        filter = type
++        page = 0
++        renderOutline()
++        scrollToParts()
++    }
++
++    private fun changePage(current: Preview, delta: Int, pages: Int) {
++        if (!isCurrent(current)) return
++        page = (page + delta).coerceIn(0, pages - 1)
++        renderOutline()
++        scrollToParts()
++    }
++
++    private fun showDetails(current: Preview, node: Node) {
++        val activity = parentActivity ?: return
++        if (!isCurrent(current) || current.doc.nodes.getOrNull(node.index) !== node) return
++        val selection = current.doc.previewSelection(node.start, node.end)
++        val snippet = selection.text
++        if (selection.status != EditStatus.READY || snippet.isNullOrEmpty()) {
++            toast(text(R.string.SafeGramOutlineSelectionUnavailable))
++            return
++        }
++        val line = marker(node)
++        val note = if (node.kind == Kind.HEADING) {
++            format(R.string.SafeGramOutlineHeadingLevel, node.level) + "\n\n"
++        } else ""
++        showDialog(AlertDialog.Builder(activity, resourceProvider)
++            .setTitle(text(R.string.SafeGramOutlinePartPreview))
++            .setMessage("$line\n\n$note$snippet")
++            .forceVerticalButtons()
++            .setNegativeButton(text(R.string.SafeGramOutlineClose), null)
++            .setNeutralButton(text(R.string.SafeGramOutlineFind)) { _, _ -> jump(current, selection.start, selection.end) }
++            .setPositiveButton(text(R.string.SafeGramOutlineCopySnippet)) { _, _ ->
++                copy(current, snippet, R.string.SafeGramOutlineSnippetCopied)
++            }.create())
++    }
++
++    private fun jump(current: Preview, first: Int, last: Int) {
++        if (!isCurrent(current)) return
++        val field = input ?: return
++        if (first !in 0..field.length() || last !in first..field.length() || field.text.toString() != source) return
++        field.post {
++            if (isCurrent(current) && input === field && field.text.toString() == source) {
++                field.requestFocus()
++                field.setSelection(first, last)
++            }
++        }
++    }
++
++    private fun copyOutline(current: Preview) {
++        if (!isCurrent(current)) return
++        val output = buildString {
++            current.doc.nodes.take(COPY_LIMIT).forEach { node ->
++                append(marker(node))
++                if (node.label.isNotBlank()) append(" — ").append(node.label)
++                append('\n')
++            }
++            val remaining = current.doc.nodes.size - COPY_LIMIT
++            if (remaining > 0) append(format(R.string.SafeGramOutlineRemaining, remaining))
++        }
++        if (output.isNotBlank()) {
++            copy(current, output, if (current.doc.nodes.size > COPY_LIMIT)
++                R.string.SafeGramOutlinePartialCopied else R.string.SafeGramOutlineCopied)
++        }
++    }
++
++    private fun copy(current: Preview, value: String, success: Int) {
++        val activity = parentActivity ?: return
++        if (!isCurrent(current)) return
++        val copied = try {
++            val clipboard = activity.getSystemService(ClipboardManager::class.java)
++            if (clipboard == null) false else {
++                val clip = ClipData.newPlainText(text(R.string.SafeGramOutlineTitle), value)
++                if (Build.VERSION.SDK_INT >= 33) {
++                    clip.description.extras = PersistableBundle().apply {
++                        putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
++                    }
++                }
++                clipboard.setPrimaryClip(clip)
++                true
++            }
++        } catch (_: RuntimeException) { false }
++        toast(text(if (copied) success else R.string.SafeGramOutlineCopyFailed))
++    }
++
++    private fun marker(node: Node): String {
++        val location = if (node.startLine == node.endLine) format(R.string.SafeGramOutlineOneLine, node.startLine)
++            else format(R.string.SafeGramOutlineLineRange, node.startLine, node.endLine)
++        return format(R.string.SafeGramOutlineRow, node.index + 1, kind(node.kind), location)
++    }
++
++    private fun kind(type: Kind?): String = text(when (type) {
++        null -> R.string.SafeGramOutlineAllKinds
++        Kind.HEADING -> R.string.SafeGramOutlineHeading
++        Kind.LIST_ITEM -> R.string.SafeGramOutlineListItem
++        Kind.PARAGRAPH -> R.string.SafeGramOutlineParagraph
++        Kind.CODE_BLOCK -> R.string.SafeGramOutlineCode
++        Kind.QUOTE -> R.string.SafeGramOutlineQuote
++    })
++
++    private fun scrollToSummary() = scrollTo(summary)
++    private fun scrollToParts() = scrollTo(excerptRows)
++    private fun scrollTo(target: View?) {
++        val screen = fragmentView as? ScrollView ?: return
++        if (target != null) screen.post {
++            if (fragmentView === screen && target.isAttachedToWindow && active()) screen.smoothScrollTo(0, target.top)
++        }
++    }
++
++    private fun active(): Boolean {
++        val activity = parentActivity ?: return false
++        return !isFinished && !isPaused() && !activity.isFinishing && !activity.isDestroyed
++    }
++
++    private fun isCurrent(value: Preview) = active() && preview === value && revision == value.revision &&
++        value.doc.status == Status.READY
++
++    private fun toast(message: String) {
++        val activity = parentActivity ?: return
++        Toast.makeText(activity, message, Toast.LENGTH_SHORT).show()
++    }
++
++    private fun ink() = getThemedColor(Theme.key_windowBackgroundWhiteBlackText)
++    private fun width() = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
++    private fun column(context: Context) = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
++    private fun rounded(radius: Float, color: Int) = GradientDrawable().apply {
++        cornerRadius = dp(radius).toFloat()
++        setColor(color)
++    }
++
++    private fun card(parent: LinearLayout) = column(parent.context).apply {
++        setPaddingRelative(dp(15f), dp(12f), dp(15f), dp(12f))
++        background = rounded(18f, getThemedColor(Theme.key_windowBackgroundWhite))
++        parent.addView(this, width().apply { bottomMargin = dp(10f) })
++    }
++
++    private fun label(context: Context, value: String) = TextView(context).apply {
++        text = value
++        gravity = Gravity.START
++        setTextColor(ink())
++        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
++        setPaddingRelative(0, dp(4f), 0, dp(4f))
++    }
++
++    private fun heading(context: Context, value: String) = label(context, value).apply {
++        setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
++        setTypeface(typeface, Typeface.BOLD)
++        ViewCompat.setAccessibilityHeading(this, true)
++    }
++
++    private fun button(context: Context, title: String, enabled: Boolean = true, primary: Boolean = false,
++        action: () -> Unit) = Button(context).apply {
++        text = title
++        isAllCaps = false
++        setSingleLine(false)
++        minHeight = dp(48f)
++        gravity = Gravity.START or Gravity.CENTER_VERTICAL
++        setPaddingRelative(dp(12f), dp(8f), dp(12f), dp(8f))
++        setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
++        setTextColor(ink())
++        val shape = rounded(12f, getThemedColor(if (primary) Theme.key_windowBackgroundGray else Theme.key_windowBackgroundWhite))
++        if (primary) shape.setStroke(dp(1f), getThemedColor(Theme.key_windowBackgroundWhiteBlueText))
++        background = RippleDrawable(ColorStateList.valueOf(getThemedColor(Theme.key_listSelector)), shape, null)
++        isEnabled = enabled
++        alpha = if (enabled) 1f else .55f
++        setOnClickListener { action() }
++    }
++
++    override fun clearViews() {
++        input = null
++        inputCount = null
++        analyze = null
++        summary = null
++        excerptRows = null
++        pending = null
++        super.clearViews()
++    }
++
++    override fun onFragmentDestroy() {
++        pending = null
++        preview = null
++        source = ""
++        input = null
++        super.onFragmentDestroy()
++    }
++
++    private companion object {
++        const val PAGE_SIZE = 14
++        const val COPY_LIMIT = 256
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_draft_outline.xml
+@@ -0,0 +1,49 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramOutlineTitle">Text outline</string>
++    <string name="SafeGramOutlineLocal">On this device</string>
++    <string name="SafeGramOutlineIntro">Enter text by hand. The outline identifies headings, paragraphs, lists, quotes, and code blocks without reading chats or saving the text.</string>
++    <string name="SafeGramOutlineInput">Source text</string>
++    <string name="SafeGramOutlineInputHint">Type or paste text to analyze</string>
++    <string name="SafeGramOutlineInputCount">Length (UTF-16): %1$d / %2$d</string>
++    <string name="SafeGramOutlineOverLimit">This change exceeds the limit of %1$d UTF-16 units.</string>
++    <string name="SafeGramOutlineAnalyze">Analyze structure</string>
++    <string name="SafeGramOutlineSummary">Summary</string>
++    <string name="SafeGramOutlineWorking">Analyzing locally…</string>
++    <string name="SafeGramOutlineAwaiting">Run the analysis after you enter or edit the text.</string>
++    <string name="SafeGramOutlineBlank">Add text that is not blank.</string>
++    <string name="SafeGramOutlineInvalid">The text contains an unsupported character. Nothing was copied.</string>
++    <string name="SafeGramOutlineSummaryOne">Sections: %1$d · Lines: %2$d · Paragraphs: %3$d</string>
++    <string name="SafeGramOutlineSummaryTwo">Words: %1$d · Unicode characters: %2$d · UTF-8 bytes: %3$d</string>
++    <string name="SafeGramOutlineCopyAll">Copy outline</string>
++    <string name="SafeGramOutlineCopyFirst">Copy the first %1$d parts of the outline</string>
++    <string name="SafeGramOutlineParts">Parts of the text</string>
++    <string name="SafeGramOutlineFilter">Filter by type</string>
++    <string name="SafeGramOutlineFilterValue">Filter: %1$s</string>
++    <string name="SafeGramOutlineKindCount">%1$s · %2$d</string>
++    <string name="SafeGramOutlineEmptyFilter">No parts of this type. Try another filter.</string>
++    <string name="SafeGramOutlineResetFilter">Show all types</string>
++    <string name="SafeGramOutlinePageInfo">Showing %1$d–%2$d of %3$d</string>
++    <string name="SafeGramOutlinePrevious">Previous</string>
++    <string name="SafeGramOutlineNext">Next</string>
++    <string name="SafeGramOutlineAllKinds">All types</string>
++    <string name="SafeGramOutlineHeading">Heading</string>
++    <string name="SafeGramOutlineListItem">List item</string>
++    <string name="SafeGramOutlineParagraph">Paragraph</string>
++    <string name="SafeGramOutlineCode">Code block</string>
++    <string name="SafeGramOutlineQuote">Quote</string>
++    <string name="SafeGramOutlineOneLine">line %1$d</string>
++    <string name="SafeGramOutlineLineRange">lines %1$d–%2$d</string>
++    <string name="SafeGramOutlineRow">%1$d. %2$s · %3$s</string>
++    <string name="SafeGramOutlineSelectionUnavailable">This part is no longer available. Run the analysis again.</string>
++    <string name="SafeGramOutlineHeadingLevel">Heading level: %1$d</string>
++    <string name="SafeGramOutlinePartPreview">Part preview</string>
++    <string name="SafeGramOutlineFind">Find in text</string>
++    <string name="SafeGramOutlineClose">Close</string>
++    <string name="SafeGramOutlineCopySnippet">Copy this part</string>
++    <string name="SafeGramOutlineSnippetCopied">Part copied to clipboard</string>
++    <string name="SafeGramOutlineCopied">Outline copied to clipboard</string>
++    <string name="SafeGramOutlinePartialCopied">A shortened outline was copied to clipboard</string>
++    <string name="SafeGramOutlineRemaining">%1$d additional parts not included.</string>
++    <string name="SafeGramOutlineCopyFailed">Could not copy</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_draft_outline.xml
+@@ -0,0 +1,49 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramOutlineTitle">Структура текста</string>
++    <string name="SafeGramOutlineLocal">На этом устройстве</string>
++    <string name="SafeGramOutlineIntro">Вставь или введи свой текст. Структура выделит заголовки, абзацы, списки, цитаты и код, не читая чаты и не сохраняя текст.</string>
++    <string name="SafeGramOutlineInput">Исходный текст</string>
++    <string name="SafeGramOutlineInputHint">Введи или вставь текст для разбора</string>
++    <string name="SafeGramOutlineInputCount">Длина (UTF-16): %1$d / %2$d</string>
++    <string name="SafeGramOutlineOverLimit">Изменение превышает лимит в %1$d единиц UTF-16.</string>
++    <string name="SafeGramOutlineAnalyze">Разобрать структуру</string>
++    <string name="SafeGramOutlineSummary">Сводка</string>
++    <string name="SafeGramOutlineWorking">Идёт локальный разбор…</string>
++    <string name="SafeGramOutlineAwaiting">Запусти разбор после ввода или изменения текста.</string>
++    <string name="SafeGramOutlineBlank">Введи непустой текст.</string>
++    <string name="SafeGramOutlineInvalid">В тексте есть недопустимый символ. Ничего не скопировано.</string>
++    <string name="SafeGramOutlineSummaryOne">Частей: %1$d · Строк: %2$d · Абзацев: %3$d</string>
++    <string name="SafeGramOutlineSummaryTwo">Слов: %1$d · Символов Unicode: %2$d · Байт UTF-8: %3$d</string>
++    <string name="SafeGramOutlineCopyAll">Копировать структуру</string>
++    <string name="SafeGramOutlineCopyFirst">Копировать первые %1$d частей структуры</string>
++    <string name="SafeGramOutlineParts">Части текста</string>
++    <string name="SafeGramOutlineFilter">Фильтр по типу</string>
++    <string name="SafeGramOutlineFilterValue">Фильтр: %1$s</string>
++    <string name="SafeGramOutlineKindCount">%1$s · %2$d</string>
++    <string name="SafeGramOutlineEmptyFilter">Частей такого типа нет. Выбери другой фильтр.</string>
++    <string name="SafeGramOutlineResetFilter">Показать все типы</string>
++    <string name="SafeGramOutlinePageInfo">Показано %1$d–%2$d из %3$d</string>
++    <string name="SafeGramOutlinePrevious">Назад</string>
++    <string name="SafeGramOutlineNext">Далее</string>
++    <string name="SafeGramOutlineAllKinds">Все типы</string>
++    <string name="SafeGramOutlineHeading">Заголовок</string>
++    <string name="SafeGramOutlineListItem">Пункт списка</string>
++    <string name="SafeGramOutlineParagraph">Абзац</string>
++    <string name="SafeGramOutlineCode">Блок кода</string>
++    <string name="SafeGramOutlineQuote">Цитата</string>
++    <string name="SafeGramOutlineOneLine">строка %1$d</string>
++    <string name="SafeGramOutlineLineRange">строки %1$d–%2$d</string>
++    <string name="SafeGramOutlineRow">%1$d. %2$s · %3$s</string>
++    <string name="SafeGramOutlineSelectionUnavailable">Этот фрагмент недоступен. Запусти разбор заново.</string>
++    <string name="SafeGramOutlineHeadingLevel">Уровень заголовка: %1$d</string>
++    <string name="SafeGramOutlinePartPreview">Предпросмотр фрагмента</string>
++    <string name="SafeGramOutlineFind">Найти в тексте</string>
++    <string name="SafeGramOutlineClose">Закрыть</string>
++    <string name="SafeGramOutlineCopySnippet">Копировать фрагмент</string>
++    <string name="SafeGramOutlineSnippetCopied">Фрагмент скопирован в буфер обмена</string>
++    <string name="SafeGramOutlineCopied">Структура скопирована в буфер обмена</string>
++    <string name="SafeGramOutlinePartialCopied">Сокращённая структура скопирована в буфер обмена</string>
++    <string name="SafeGramOutlineRemaining">Не скопировано частей: %1$d.</string>
++    <string name="SafeGramOutlineCopyFailed">Не удалось скопировать</string>
++</resources>
+
+diff --git a/TMessagesProj/src/main/java/io/safegram/privacy/AndroidPermissionStatus.java b/TMessagesProj/src/main/java/io/safegram/privacy/AndroidPermissionStatus.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/privacy/AndroidPermissionStatus.java
+@@ -0,0 +1,108 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.privacy;
++
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.List;
++
++/** Read-only classification for a foreground snapshot of this app's Android permission flags. */
++public final class AndroidPermissionStatus {
++    public enum Kind {
++        MICROPHONE, CAMERA, NOTIFICATIONS, PHOTOS, VIDEOS, AUDIO, SELECTED_PHOTOS_VIDEOS, LEGACY_MEDIA
++    }
++
++    /** NOT_REQUESTED means absent from the installed manifest, not "no prompt was seen". */
++    public enum Status { GRANTED, DENIED, NOT_REQUESTED, UNKNOWN }
++
++    enum Declaration { PRESENT, ABSENT, UNKNOWN }
++    enum Access { GRANTED, DENIED, UNKNOWN }
++
++    // Package-private: callers never provide their own permission IDs or probe targets.
++    interface Source {
++        Declaration declared(Kind kind);
++        Access selfPermission(Kind kind);
++        Access appNotifications();
++    }
++
++    public static final class Row {
++        public final Kind kind;
++        public final Status status;
++        /** A granted visual-media flag is not proof of full library access on newer versions. */
++        public final boolean mayBeLimited;
++
++        private Row(Kind kind, Status status, boolean mayBeLimited) {
++            this.kind = kind;
++            this.status = status;
++            this.mayBeLimited = mayBeLimited;
++        }
++    }
++
++    public static final class Report {
++        public final int sdkInt;
++        public final List<Row> rows;
++
++        private Report(int sdkInt, List<Row> rows) {
++            this.sdkInt = sdkInt;
++            this.rows = Collections.unmodifiableList(rows);
++        }
++    }
++
++    private AndroidPermissionStatus() {}
++
++    static Report inspect(int sdk, int targetSdk, Source source) {
++        List<Row> rows = new ArrayList<>();
++        rows.add(row(Kind.MICROPHONE, permission(Kind.MICROPHONE, source), sdk));
++        rows.add(row(Kind.CAMERA, permission(Kind.CAMERA, source), sdk));
++        rows.add(row(Kind.NOTIFICATIONS, notifications(sdk, source), sdk));
++        if (sdk < 33 || (targetSdk > 0 && targetSdk < 33)) {
++            rows.add(row(Kind.LEGACY_MEDIA, permission(Kind.LEGACY_MEDIA, source), sdk));
++        } else {
++            // If target SDK could not be read, don't guess the applicable media permission path.
++            Source mediaSource = targetSdk > 0 ? source : null;
++            rows.add(row(Kind.PHOTOS, permission(Kind.PHOTOS, mediaSource), sdk));
++            rows.add(row(Kind.VIDEOS, permission(Kind.VIDEOS, mediaSource), sdk));
++            rows.add(row(Kind.AUDIO, permission(Kind.AUDIO, mediaSource), sdk));
++            if (sdk >= 34) {
++                rows.add(row(Kind.SELECTED_PHOTOS_VIDEOS, permission(Kind.SELECTED_PHOTOS_VIDEOS, mediaSource), sdk));
++            }
++        }
++        return new Report(sdk, rows);
++    }
++
++    private static Row row(Kind kind, Status status, int sdk) {
++        boolean compat = sdk >= 34 && status == Status.GRANTED
++                && (kind == Kind.PHOTOS || kind == Kind.VIDEOS || kind == Kind.LEGACY_MEDIA);
++        return new Row(kind, status, compat);
++    }
++
++    private static Status permission(Kind kind, Source source) {
++        if (source == null) return Status.UNKNOWN;
++        switch (source.declared(kind)) {
++            case ABSENT: return Status.NOT_REQUESTED;
++            case PRESENT: return status(source.selfPermission(kind));
++            default: return Status.UNKNOWN;
++        }
++    }
++
++    private static Status notifications(int sdk, Source source) {
++        if (source == null || sdk < 24) return Status.UNKNOWN;
++        if (sdk < 33) return status(source.appNotifications());
++
++        // POST_NOTIFICATIONS and the app's notification gate must both allow non-exempt posting.
++        Status declaredPermission = permission(Kind.NOTIFICATIONS, source);
++        if (declaredPermission == Status.NOT_REQUESTED || declaredPermission == Status.DENIED)
++            return declaredPermission;
++        Access enabled = source.appNotifications();
++        if (enabled == Access.DENIED) return Status.DENIED;
++        return enabled == Access.GRANTED && declaredPermission == Status.GRANTED
++                ? Status.GRANTED : Status.UNKNOWN;
++    }
++
++    private static Status status(Access access) {
++        switch (access) {
++            case GRANTED: return Status.GRANTED;
++            case DENIED: return Status.DENIED;
++            default: return Status.UNKNOWN;
++        }
++    }
++}
+diff --git a/TMessagesProj/src/main/java/io/safegram/privacy/SafeGramAndroidPermissions.java b/TMessagesProj/src/main/java/io/safegram/privacy/SafeGramAndroidPermissions.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/privacy/SafeGramAndroidPermissions.java
+@@ -0,0 +1,118 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.privacy;
++
++import android.Manifest;
++import android.app.NotificationManager;
++import android.content.Context;
++import android.content.pm.ApplicationInfo;
++import android.content.pm.PackageInfo;
++import android.content.pm.PackageManager;
++import android.os.Build;
++import android.os.Process;
++import io.safegram.privacy.AndroidPermissionStatus.Access;
++import io.safegram.privacy.AndroidPermissionStatus.Declaration;
++import io.safegram.privacy.AndroidPermissionStatus.Kind;
++import java.util.EnumSet;
++
++/** One explicit foreground read for the installed SafeGram app only. No requests or observers. */
++public final class SafeGramAndroidPermissions {
++    private SafeGramAndroidPermissions() {}
++
++    public static AndroidPermissionStatus.Report read(Context context) {
++        final int sdk = Build.VERSION.SDK_INT;
++        if (context == null || sdk < 24) return AndroidPermissionStatus.inspect(sdk, 0, null);
++        final Context app;
++        final ApplicationInfo appInfo;
++        try {
++            app = context.getApplicationContext();
++            if (app == null) return AndroidPermissionStatus.inspect(sdk, 0, null);
++            appInfo = app.getApplicationInfo();
++            if (appInfo == null || appInfo.uid != Process.myUid() || appInfo.packageName == null
++                    || !appInfo.packageName.equals(app.getPackageName())) {
++                return AndroidPermissionStatus.inspect(sdk, 0, null);
++            }
++        } catch (RuntimeException failure) {
++            return AndroidPermissionStatus.inspect(sdk, 0, null);
++        }
++        return AndroidPermissionStatus.inspect(sdk, appInfo.targetSdkVersion,
++                new AndroidSource(app, declaredPermissions(app, appInfo.packageName)));
++    }
++
++    private static EnumSet<Kind> declaredPermissions(Context app, String ownPackageName) {
++        try {
++            PackageManager manager = app.getPackageManager();
++            if (manager == null) return null;
++            PackageInfo info = readOwnPackage(manager, ownPackageName);
++            if (info == null || !ownPackageName.equals(info.packageName)) return null;
++            EnumSet<Kind> declared = EnumSet.noneOf(Kind.class);
++            // The documented null array means no permissions requested in the installed manifest.
++            if (info.requestedPermissions != null) {
++                for (String permission : info.requestedPermissions) {
++                    for (Kind kind : Kind.values()) {
++                        if (permissionName(kind).equals(permission)) declared.add(kind);
++                    }
++                }
++            }
++            return declared;
++        } catch (PackageManager.NameNotFoundException | RuntimeException failure) {
++            return null;
++        }
++    }
++
++    @SuppressWarnings("deprecation")
++    private static PackageInfo readOwnPackage(PackageManager manager, String ownPackageName)
++            throws PackageManager.NameNotFoundException {
++        // The original overload also works on current Android. Never enumerate other packages.
++        return manager.getPackageInfo(ownPackageName, PackageManager.GET_PERMISSIONS);
++    }
++
++    private static String permissionName(Kind kind) {
++        switch (kind) {
++            case MICROPHONE: return Manifest.permission.RECORD_AUDIO;
++            case CAMERA: return Manifest.permission.CAMERA;
++            case NOTIFICATIONS: return Manifest.permission.POST_NOTIFICATIONS;
++            case PHOTOS: return Manifest.permission.READ_MEDIA_IMAGES;
++            case VIDEOS: return Manifest.permission.READ_MEDIA_VIDEO;
++            case AUDIO: return Manifest.permission.READ_MEDIA_AUDIO;
++            case SELECTED_PHOTOS_VIDEOS: return Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED;
++            case LEGACY_MEDIA: return Manifest.permission.READ_EXTERNAL_STORAGE;
++            default: throw new AssertionError("permission not allowlisted");
++        }
++    }
++
++    private static final class AndroidSource implements AndroidPermissionStatus.Source {
++        private final Context app;
++        private final EnumSet<Kind> declarations;
++
++        private AndroidSource(Context app, EnumSet<Kind> declarations) {
++            this.app = app;
++            this.declarations = declarations;
++        }
++
++        @Override public Declaration declared(Kind kind) {
++            if (declarations == null) return Declaration.UNKNOWN;
++            return declarations.contains(kind) ? Declaration.PRESENT : Declaration.ABSENT;
++        }
++
++        @Override public Access selfPermission(Kind kind) {
++            try {
++                int flag = app.checkSelfPermission(permissionName(kind));
++                if (flag == PackageManager.PERMISSION_GRANTED) return Access.GRANTED;
++                if (flag == PackageManager.PERMISSION_DENIED) return Access.DENIED;
++                return Access.UNKNOWN;
++            } catch (RuntimeException failure) {
++                return Access.UNKNOWN;
++            }
++        }
++
++        @Override public Access appNotifications() {
++            try {
++                NotificationManager manager = app.getSystemService(NotificationManager.class);
++                if (manager == null) return Access.UNKNOWN;
++                return manager.areNotificationsEnabled() ? Access.GRANTED : Access.DENIED;
++            } catch (RuntimeException failure) {
++                return Access.UNKNOWN;
++            }
++        }
++    }
++}
+diff --git a/Tools/safegram/android-permission-status-test/SafeGramAndroidPermissionsTest.java b/Tools/safegram/android-permission-status-test/SafeGramAndroidPermissionsTest.java
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/android-permission-status-test/SafeGramAndroidPermissionsTest.java
+@@ -0,0 +1,206 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.privacy;
++
++import android.Manifest;
++import android.app.NotificationManager;
++import android.content.Context;
++import android.content.pm.ApplicationInfo;
++import android.content.pm.PackageInfo;
++import android.content.pm.PackageManager;
++import android.os.Build;
++import android.os.Process;
++import io.safegram.privacy.AndroidPermissionStatus.Kind;
++import io.safegram.privacy.AndroidPermissionStatus.Report;
++import io.safegram.privacy.AndroidPermissionStatus.Row;
++import io.safegram.privacy.AndroidPermissionStatus.Status;
++
++import java.util.ArrayList;
++import java.util.HashMap;
++import java.util.HashSet;
++import java.util.List;
++import java.util.Map;
++import java.util.Set;
++import java.util.stream.Collectors;
++
++public final class SafeGramAndroidPermissionsTest {
++    private static int checks;
++
++    private static void check(boolean ok, String message) {
++        checks++;
++        if (!ok) throw new AssertionError(message);
++    }
++
++    private static Row row(Report report, Kind kind) {
++        return report.rows.stream().filter(candidate -> candidate.kind == kind).findFirst().orElseThrow();
++    }
++
++    private static List<Kind> kinds(Report report) {
++        return report.rows.stream().map(row -> row.kind).collect(Collectors.toList());
++    }
++
++    private static final class App extends Context {
++        static final String PACKAGE = "io.safegram.fixture";
++        final ApplicationInfo app = new ApplicationInfo();
++        final Set<String> unreadable = new HashSet<>();
++        final Map<String, Integer> grants = new HashMap<>();
++        final List<String> checked = new ArrayList<>();
++        final List<String> queried = new ArrayList<>();
++        String[] manifest;
++        String theirPackageName = PACKAGE;
++        String resolvedPackage = PACKAGE;
++        boolean missingManifest, notificationUnavailable, notificationThrows, appNotifies = true;
++        int notificationChecks;
++
++        App(String... manifest) {
++            app.packageName = PACKAGE;
++            app.uid = Process.myUid();
++            app.targetSdkVersion = 36;
++            this.manifest = manifest;
++        }
++
++        @Override public Context getApplicationContext() { return this; }
++        @Override public ApplicationInfo getApplicationInfo() { return app; }
++        @Override public String getPackageName() { return theirPackageName; }
++
++        @Override public PackageManager getPackageManager() {
++            return new PackageManager() {
++                @Override public PackageInfo getPackageInfo(String pkg, int flags) throws NameNotFoundException {
++                    if (flags != PackageManager.GET_PERMISSIONS) throw new AssertionError("unexpected package metadata flags");
++                    queried.add(pkg);
++                    if (missingManifest) throw new NameNotFoundException();
++                    PackageInfo result = new PackageInfo();
++                    result.packageName = resolvedPackage;
++                    result.requestedPermissions = manifest;
++                    return result;
++                }
++            };
++        }
++
++        @Override public int checkSelfPermission(String permission) {
++            checked.add(permission);
++            if (unreadable.contains(permission)) throw new SecurityException();
++            return grants.getOrDefault(permission, PackageManager.PERMISSION_DENIED);
++        }
++
++        @Override public <T> T getSystemService(Class<T> type) {
++            if (type != NotificationManager.class) throw new AssertionError("non-notification service");
++            if (notificationUnavailable) return null;
++            return type.cast(new NotificationManager() {
++                @Override public boolean areNotificationsEnabled() {
++                    notificationChecks++;
++                    if (notificationThrows) throw new SecurityException();
++                    return appNotifies;
++                }
++            });
++        }
++    }
++
++    public static void main(String[] args) {
++        String mic = Manifest.permission.RECORD_AUDIO, camera = Manifest.permission.CAMERA;
++        String post = Manifest.permission.POST_NOTIFICATIONS, legacy = Manifest.permission.READ_EXTERNAL_STORAGE;
++        String photos = Manifest.permission.READ_MEDIA_IMAGES, videos = Manifest.permission.READ_MEDIA_VIDEO;
++        String audio = Manifest.permission.READ_MEDIA_AUDIO, selected = Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED;
++
++        App old = new App(mic, camera, photos, videos, audio, selected, legacy, post, "third.party.IGNORE");
++        old.grants.put(mic, 0);
++        old.grants.put(legacy, 0);
++        Build.VERSION.SDK_INT = 32;
++        Report legacyReport = SafeGramAndroidPermissions.read(old);
++        check(legacyReport.sdkInt == 32 && kinds(legacyReport).equals(List.of(
++                Kind.MICROPHONE, Kind.CAMERA, Kind.NOTIFICATIONS, Kind.LEGACY_MEDIA)), "legacy SDK rows");
++        check(row(legacyReport, Kind.MICROPHONE).status == Status.GRANTED
++                && row(legacyReport, Kind.CAMERA).status == Status.DENIED, "sensor permission flags only");
++        check(row(legacyReport, Kind.LEGACY_MEDIA).status == Status.GRANTED, "legacy storage flag");
++        check(row(legacyReport, Kind.NOTIFICATIONS).status == Status.GRANTED && old.notificationChecks == 1,
++                "notification service only on pre-runtime Android");
++        check(old.queried.equals(List.of(App.PACKAGE)) && old.checked.equals(List.of(mic, camera, legacy)),
++                "no third-party package or inapplicable permission queries");
++
++        Build.VERSION.SDK_INT = 33;
++        App modern = new App(mic, camera, photos, videos, audio, selected, legacy, post);
++        modern.grants.put(photos, 0);
++        modern.grants.put(post, 0);
++        modern.unreadable.add(audio);
++        Report sdk33 = SafeGramAndroidPermissions.read(modern);
++        check(kinds(sdk33).equals(List.of(Kind.MICROPHONE, Kind.CAMERA, Kind.NOTIFICATIONS, Kind.PHOTOS,
++                Kind.VIDEOS, Kind.AUDIO)), "api33 media categories");
++        check(row(sdk33, Kind.PHOTOS).status == Status.GRANTED && !row(sdk33, Kind.PHOTOS).mayBeLimited,
++                "api33 photo flag");
++        check(row(sdk33, Kind.AUDIO).status == Status.UNKNOWN, "permission read failure becomes unknown");
++        check(!modern.checked.contains(selected) && !modern.checked.contains(legacy), "no wrong-version permission calls");
++
++        Build.VERSION.SDK_INT = 34;
++        modern.grants.put(selected, 0);
++        Report sdk34 = SafeGramAndroidPermissions.read(modern);
++        check(row(sdk34, Kind.PHOTOS).mayBeLimited && row(sdk34, Kind.PHOTOS).status == Status.GRANTED,
++                "temporary media grant does not imply full access");
++        check(row(sdk34, Kind.SELECTED_PHOTOS_VIDEOS).status == Status.GRANTED, "partial media permission separate");
++        check(!row(sdk34, Kind.VIDEOS).mayBeLimited && row(sdk34, Kind.VIDEOS).status == Status.DENIED,
++                "denied broader scope");
++        check(!row(sdk34, Kind.CAMERA).mayBeLimited, "media qualification not applied to camera");
++
++        App olderTarget = new App(legacy, photos);
++        olderTarget.app.targetSdkVersion = 32;
++        check(kinds(SafeGramAndroidPermissions.read(olderTarget)).contains(Kind.LEGACY_MEDIA)
++                && olderTarget.checked.equals(List.of(legacy)), "newer OS running legacy-target app");
++
++        App noManifestPermissions = new App((String[]) null);
++        Report absent = SafeGramAndroidPermissions.read(noManifestPermissions);
++        check(absent.rows.stream().allMatch(row -> row.status == Status.NOT_REQUESTED)
++                && noManifestPermissions.checked.isEmpty() && noManifestPermissions.notificationChecks == 0,
++                "null requested permissions array is an empty manifest, not an OS grant");
++        App missingInfo = new App(mic);
++        missingInfo.missingManifest = true;
++        Report missing = SafeGramAndroidPermissions.read(missingInfo);
++        check(missing.rows.stream().allMatch(row -> row.status == Status.UNKNOWN)
++                && missingInfo.checked.isEmpty(), "package metadata lookup failure distinct from missing declaration");
++        App wrongDeclaredPackage = new App(mic);
++        wrongDeclaredPackage.resolvedPackage = "third.party.never-read";
++        check(row(SafeGramAndroidPermissions.read(wrongDeclaredPackage), Kind.MICROPHONE).status == Status.UNKNOWN
++                && wrongDeclaredPackage.checked.isEmpty(), "wrong package metadata not accepted");
++
++        App unknownTarget = new App(photos, videos);
++        unknownTarget.app.targetSdkVersion = 0;
++        check(row(SafeGramAndroidPermissions.read(unknownTarget), Kind.PHOTOS).status == Status.UNKNOWN
++                && unknownTarget.checked.isEmpty(), "unknown target does not guess media behavior");
++
++        App notification = new App(post);
++        check(row(SafeGramAndroidPermissions.read(notification), Kind.NOTIFICATIONS).status == Status.DENIED
++                && notification.notificationChecks == 0, "runtime denial conclusive");
++        notification.grants.put(post, 0);
++        notification.appNotifies = false;
++        check(row(SafeGramAndroidPermissions.read(notification), Kind.NOTIFICATIONS).status == Status.DENIED,
++                "grant flag alone not enough when service blocks");
++        notification.appNotifies = true;
++        check(row(SafeGramAndroidPermissions.read(notification), Kind.NOTIFICATIONS).status == Status.GRANTED,
++                "runtime and app-wide gate both permit");
++        notification.notificationUnavailable = true;
++        check(row(SafeGramAndroidPermissions.read(notification), Kind.NOTIFICATIONS).status == Status.UNKNOWN,
++                "missing service not fabricated true");
++        notification.notificationUnavailable = false;
++        notification.notificationThrows = true;
++        check(row(SafeGramAndroidPermissions.read(notification), Kind.NOTIFICATIONS).status == Status.UNKNOWN,
++                "service read failure not fabricated true");
++
++        App wrongUid = new App(mic);
++        wrongUid.app.uid += 1;
++        check(SafeGramAndroidPermissions.read(wrongUid).rows.stream().allMatch(row -> row.status == Status.UNKNOWN)
++                && wrongUid.queried.isEmpty() && wrongUid.checked.isEmpty(), "foreign context refuses before probing");
++        wrongUid.app.uid -= 1;
++        wrongUid.theirPackageName = "third.party.never-read";
++        check(SafeGramAndroidPermissions.read(wrongUid).rows.stream().allMatch(row -> row.status == Status.UNKNOWN)
++                && wrongUid.queried.isEmpty(), "package identity mismatch refuses");
++        check(SafeGramAndroidPermissions.read(null).rows.stream().allMatch(row -> row.status == Status.UNKNOWN),
++                "context not available");
++        try {
++            sdk34.rows.clear();
++            throw new AssertionError("report must be immutable");
++        } catch (UnsupportedOperationException expected) { checks++; }
++
++        Build.VERSION.SDK_INT = 23;
++        App unsupported = new App(mic);
++        check(SafeGramAndroidPermissions.read(unsupported).rows.stream().allMatch(row -> row.status == Status.UNKNOWN)
++                && unsupported.queried.isEmpty(), "below app min SDK unknown and no framework calls");
++        System.out.println("SafeGram Android permission snapshot: " + checks + " checks passed");
++    }
++}
+diff --git a/Tools/safegram/android-permission-status-test/check.sh b/Tools/safegram/android-permission-status-test/check.sh
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/android-permission-status-test/check.sh
+@@ -0,0 +1,15 @@
++#!/usr/bin/env bash
++# SPDX-License-Identifier: GPL-3.0-or-later
++set -eu
++here=$(cd "$(dirname "$0")" && pwd)
++root=$(cd "$here/../../.." && pwd)
++src="$root/TMessagesProj/src/main/java/io/safegram/privacy"
++out=$(mktemp -d)
++trap 'rm -rf -- "$out"' EXIT
++if command -v javac >/dev/null; then compiler=(javac); else compiler=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
++"${compiler[@]}" -encoding UTF-8 -d "$out" \
++    "$here/stubs/android/Manifest.java" "$here/stubs/android/app/NotificationManager.java" \
++    "$here/stubs/android/content/Context.java" "$here/stubs/android/content/pm/"*.java \
++    "$here/stubs/android/os/"*.java \
++    "$src/AndroidPermissionStatus.java" "$src/SafeGramAndroidPermissions.java" "$here/SafeGramAndroidPermissionsTest.java"
++java -cp "$out" io.safegram.privacy.SafeGramAndroidPermissionsTest
+diff --git a/Tools/safegram/android-permission-status-test/stubs/android/Manifest.java b/Tools/safegram/android-permission-status-test/stubs/android/Manifest.java
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/android-permission-status-test/stubs/android/Manifest.java
+@@ -0,0 +1,15 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package android;
++
++public final class Manifest {
++    public static final class permission {
++        public static final String RECORD_AUDIO = "android.permission.RECORD_AUDIO";
++        public static final String CAMERA = "android.permission.CAMERA";
++        public static final String POST_NOTIFICATIONS = "android.permission.POST_NOTIFICATIONS";
++        public static final String READ_MEDIA_IMAGES = "android.permission.READ_MEDIA_IMAGES";
++        public static final String READ_MEDIA_VIDEO = "android.permission.READ_MEDIA_VIDEO";
++        public static final String READ_MEDIA_AUDIO = "android.permission.READ_MEDIA_AUDIO";
++        public static final String READ_MEDIA_VISUAL_USER_SELECTED = "android.permission.READ_MEDIA_VISUAL_USER_SELECTED";
++        public static final String READ_EXTERNAL_STORAGE = "android.permission.READ_EXTERNAL_STORAGE";
++    }
++}
+diff --git a/Tools/safegram/android-permission-status-test/stubs/android/app/NotificationManager.java b/Tools/safegram/android-permission-status-test/stubs/android/app/NotificationManager.java
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/android-permission-status-test/stubs/android/app/NotificationManager.java
+@@ -0,0 +1,5 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package android.app;
++public abstract class NotificationManager {
++    public abstract boolean areNotificationsEnabled();
++}
+diff --git a/Tools/safegram/android-permission-status-test/stubs/android/content/Context.java b/Tools/safegram/android-permission-status-test/stubs/android/content/Context.java
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/android-permission-status-test/stubs/android/content/Context.java
+@@ -0,0 +1,12 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package android.content;
++import android.content.pm.ApplicationInfo;
++import android.content.pm.PackageManager;
++public abstract class Context {
++    public abstract Context getApplicationContext();
++    public abstract ApplicationInfo getApplicationInfo();
++    public abstract PackageManager getPackageManager();
++    public abstract String getPackageName();
++    public abstract int checkSelfPermission(String permission);
++    public abstract <T> T getSystemService(Class<T> type);
++}
+diff --git a/Tools/safegram/android-permission-status-test/stubs/android/content/pm/ApplicationInfo.java b/Tools/safegram/android-permission-status-test/stubs/android/content/pm/ApplicationInfo.java
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/android-permission-status-test/stubs/android/content/pm/ApplicationInfo.java
+@@ -0,0 +1,7 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package android.content.pm;
++public class ApplicationInfo {
++    public String packageName;
++    public int uid;
++    public int targetSdkVersion;
++}
+diff --git a/Tools/safegram/android-permission-status-test/stubs/android/content/pm/PackageInfo.java b/Tools/safegram/android-permission-status-test/stubs/android/content/pm/PackageInfo.java
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/android-permission-status-test/stubs/android/content/pm/PackageInfo.java
+@@ -0,0 +1,6 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package android.content.pm;
++public class PackageInfo {
++    public String packageName;
++    public String[] requestedPermissions;
++}
+diff --git a/Tools/safegram/android-permission-status-test/stubs/android/content/pm/PackageManager.java b/Tools/safegram/android-permission-status-test/stubs/android/content/pm/PackageManager.java
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/android-permission-status-test/stubs/android/content/pm/PackageManager.java
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package android.content.pm;
++public abstract class PackageManager {
++    public static final int GET_PERMISSIONS = 0x1000;
++    public static final int PERMISSION_GRANTED = 0;
++    public static final int PERMISSION_DENIED = -1;
++    public static class NameNotFoundException extends Exception {}
++    public abstract PackageInfo getPackageInfo(String packageName, int flags) throws NameNotFoundException;
++}
+diff --git a/Tools/safegram/android-permission-status-test/stubs/android/os/Build.java b/Tools/safegram/android-permission-status-test/stubs/android/os/Build.java
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/android-permission-status-test/stubs/android/os/Build.java
+@@ -0,0 +1,7 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package android.os;
++public final class Build {
++    public static final class VERSION {
++        public static int SDK_INT = 36;
++    }
++}
+diff --git a/Tools/safegram/android-permission-status-test/stubs/android/os/Process.java b/Tools/safegram/android-permission-status-test/stubs/android/os/Process.java
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/android-permission-status-test/stubs/android/os/Process.java
+@@ -0,0 +1,5 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package android.os;
++public final class Process {
++    public static int myUid() { return 12345; }
++}
+
+diff --git a/TMessagesProj/src/main/java/io/safegram/permissions/SafeGramAndroidPermissionsActivity.kt b/TMessagesProj/src/main/java/io/safegram/permissions/SafeGramAndroidPermissionsActivity.kt
+new file mode 100644
+index 0000000..09ec4dd
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/permissions/SafeGramAndroidPermissionsActivity.kt
+@@ -0,0 +1,243 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.permissions
++
++import android.content.ActivityNotFoundException
++import android.content.ComponentName
++import android.content.Context
++import android.content.Intent
++import android.content.pm.ActivityInfo
++import android.content.pm.ApplicationInfo
++import android.content.pm.PackageManager
++import android.content.res.ColorStateList
++import android.graphics.Typeface
++import android.graphics.drawable.GradientDrawable
++import android.graphics.drawable.RippleDrawable
++import android.net.Uri
++import android.provider.Settings
++import android.view.View
++import android.widget.Button
++import android.widget.FrameLayout
++import android.widget.LinearLayout
++import android.widget.ScrollView
++import android.widget.TextView
++import androidx.core.view.ViewCompat
++import io.safegram.SafeGramStrings.format
++import io.safegram.SafeGramStrings.text
++import io.safegram.privacy.AndroidPermissionStatus.Kind
++import io.safegram.privacy.AndroidPermissionStatus.Report
++import io.safegram.privacy.AndroidPermissionStatus.Status
++import io.safegram.privacy.SafeGramAndroidPermissions
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.ActionBar
++import org.telegram.ui.ActionBar.BaseFragment
++import org.telegram.ui.ActionBar.Theme
++
++/** Read-only snapshot of Android's own-app permissions. Does not issue permission requests. */
++class SafeGramAndroidPermissionsActivity : BaseFragment() {
++    private var list: LinearLayout? = null
++    private var feedback: TextView? = null
++    private var summary: TextView? = null
++
++    override fun createView(context: Context): View {
++        actionBar.setTitle(text(R.string.SafeGramAndroidPermissionsTitle))
++        actionBar.setBackButtonImage(R.drawable.ic_ab_back)
++        actionBar.setActionBarMenuOnItemClick(object : ActionBar.ActionBarMenuOnItemClick() {
++            override fun onItemClick(id: Int) {
++                if (id == -1 && onBackPressed(true)) finishFragment()
++            }
++        })
++        val body = LinearLayout(context).apply {
++            orientation = LinearLayout.VERTICAL
++            setPadding(dp(14), dp(12), dp(14), dp(24))
++            isFocusableInTouchMode = true
++        }
++        val intro = card(context)
++        intro.addView(heading(context, text(R.string.SafeGramAndroidPermissionsScope)))
++        intro.addView(label(context, text(R.string.SafeGramAndroidPermissionsScopeBody)))
++        intro.addView(button(context, R.string.SafeGramAndroidPermissionsSettings) { openOwnSettings() })
++        intro.addView(button(context, R.string.SafeGramAndroidPermissionsRefresh) { refresh() })
++        feedback = label(context, "").apply {
++            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
++            visibility = View.GONE
++        }.also { intro.addView(it) }
++        body.addView(intro)
++
++        val separate = card(context)
++        separate.addView(heading(context, text(R.string.SafeGramAndroidPermissionsLayers)))
++        separate.addView(label(context, text(R.string.SafeGramAndroidPermissionsLayerAndroid)))
++        separate.addView(label(context, text(R.string.SafeGramAndroidPermissionsLayerApp)))
++        separate.addView(label(context, text(R.string.SafeGramAndroidPermissionsLayerPlugin)))
++        body.addView(separate)
++
++        val overview = card(context)
++        overview.addView(heading(context, text(R.string.SafeGramAndroidPermissionsStatuses)))
++        summary = label(context, text(R.string.SafeGramAndroidPermissionsLoading)).apply {
++            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
++        }.also { overview.addView(it) }
++        body.addView(overview)
++        list = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }.also { body.addView(it) }
++        return ScrollView(context).apply {
++            isFillViewport = true
++            setBackgroundColor(getThemedColor(Theme.key_windowBackgroundGray))
++            addView(body, FrameLayout.LayoutParams(-1, -2))
++            fragmentView = this
++        }
++    }
++
++    override fun onResume() {
++        super.onResume()
++        refresh()
++    }
++
++    override fun clearViews() {
++        list = null
++        summary = null
++        feedback = null
++        super.clearViews()
++    }
++
++    private fun refresh() {
++        val app = parentActivity?.applicationContext ?: return
++        val rows = list ?: return
++        feedback?.visibility = View.GONE
++        val report = try {
++            SafeGramAndroidPermissions.read(app)
++        } catch (_: RuntimeException) {
++            null
++        }
++        rows.removeAllViews()
++        if (report == null || report.rows.isEmpty()) {
++            summary?.text = text(R.string.SafeGramAndroidPermissionsUnreadable)
++            return
++        }
++        renderReport(rows, report)
++    }
++
++    private fun renderReport(rows: LinearLayout, report: Report) {
++        summary?.text = format(R.string.SafeGramAndroidPermissionsSummary,
++            report.rows.count { it.status == Status.GRANTED },
++            report.rows.count { it.status == Status.DENIED },
++            report.rows.count { it.status == Status.NOT_REQUESTED },
++            report.rows.count { it.status == Status.UNKNOWN },
++        )
++        val context = rows.context
++        for (item in report.rows) {
++            val section = card(context)
++            section.addView(heading(context, text(titleFor(item.kind))))
++            val verdict = format(R.string.SafeGramAndroidPermissionsStatus, text(statusFor(item.status)))
++            section.addView(label(context, verdict).apply {
++                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
++            })
++            section.addView(label(context, text(detailFor(item.kind))))
++            if (item.mayBeLimited) {
++                section.addView(label(context, text(R.string.SafeGramAndroidPermissionsMayBeLimited)))
++            }
++            rows.addView(section)
++        }
++    }
++
++    /** Resolve and start only an exported, enabled system component: no implicit fallbacks. */
++    private fun openOwnSettings() {
++        val activity = parentActivity ?: return
++        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
++            Uri.fromParts("package", activity.applicationContext.packageName, null))
++        val flags = PackageManager.MATCH_DEFAULT_ONLY or PackageManager.MATCH_SYSTEM_ONLY
++        val started = try {
++            val manager = activity.packageManager
++            val candidates = manager.queryIntentActivities(intent, flags)
++                .mapNotNull { describe(it.activityInfo) }
++            val resolved = describe(manager.resolveActivity(intent, flags)?.activityInfo)
++            val chosen = SafeGramAndroidSettingsTarget.choose(candidates, resolved)
++            if (chosen == null) false else {
++                intent.component = ComponentName(chosen.packageName, chosen.className)
++                activity.startActivity(intent)
++                true
++            }
++        } catch (_: ActivityNotFoundException) {
++            false
++        } catch (_: SecurityException) {
++            false
++        }
++        feedback?.apply {
++            visibility = if (started) View.GONE else View.VISIBLE
++            text = text(R.string.SafeGramAndroidPermissionsSettingsUnavailable)
++        }
++    }
++
++    private fun describe(info: ActivityInfo?): SafeGramAndroidSettingsTarget.Candidate? {
++        val app = info?.applicationInfo ?: return null
++        return SafeGramAndroidSettingsTarget.Candidate(info.packageName, info.name,
++            (app.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0,
++            info.exported, app.enabled && info.enabled)
++    }
++
++    private fun titleFor(kind: Kind): Int = when (kind) {
++        Kind.MICROPHONE -> R.string.SafeGramAndroidPermissionsMicrophone
++        Kind.CAMERA -> R.string.SafeGramAndroidPermissionsCamera
++        Kind.NOTIFICATIONS -> R.string.SafeGramAndroidPermissionsNotifications
++        Kind.PHOTOS -> R.string.SafeGramAndroidPermissionsPhotos
++        Kind.VIDEOS -> R.string.SafeGramAndroidPermissionsVideos
++        Kind.AUDIO -> R.string.SafeGramAndroidPermissionsAudio
++        Kind.SELECTED_PHOTOS_VIDEOS -> R.string.SafeGramAndroidPermissionsSelected
++        Kind.LEGACY_MEDIA -> R.string.SafeGramAndroidPermissionsLegacy
++    }
++
++    private fun detailFor(kind: Kind): Int = when (kind) {
++        Kind.MICROPHONE -> R.string.SafeGramAndroidPermissionsMicrophoneBody
++        Kind.CAMERA -> R.string.SafeGramAndroidPermissionsCameraBody
++        Kind.NOTIFICATIONS -> R.string.SafeGramAndroidPermissionsNotificationsBody
++        Kind.PHOTOS -> R.string.SafeGramAndroidPermissionsPhotosBody
++        Kind.VIDEOS -> R.string.SafeGramAndroidPermissionsVideosBody
++        Kind.AUDIO -> R.string.SafeGramAndroidPermissionsAudioBody
++        Kind.SELECTED_PHOTOS_VIDEOS -> R.string.SafeGramAndroidPermissionsSelectedBody
++        Kind.LEGACY_MEDIA -> R.string.SafeGramAndroidPermissionsLegacyBody
++    }
++
++    private fun statusFor(status: Status): Int = when (status) {
++        Status.GRANTED -> R.string.SafeGramAndroidPermissionsGranted
++        Status.DENIED -> R.string.SafeGramAndroidPermissionsDenied
++        Status.NOT_REQUESTED -> R.string.SafeGramAndroidPermissionsUndeclared
++        Status.UNKNOWN -> R.string.SafeGramAndroidPermissionsUnknown
++    }
++
++    private fun dp(value: Int) = AndroidUtilities.dp(value.toFloat())
++
++    private fun surface(radius: Int, key: Int) = GradientDrawable().apply {
++        cornerRadius = dp(radius).toFloat()
++        setColor(getThemedColor(key))
++    }
++
++    private fun card(context: Context) = LinearLayout(context).apply {
++        orientation = LinearLayout.VERTICAL
++        setPadding(dp(14), dp(12), dp(14), dp(12))
++        background = surface(16, Theme.key_windowBackgroundWhite)
++        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) }
++    }
++
++    private fun label(context: Context, value: CharSequence) = TextView(context).apply {
++        text = value
++        setTextSize(16f)
++        setTextColor(getThemedColor(Theme.key_windowBackgroundWhiteBlackText))
++        setPadding(0, dp(5), 0, dp(5))
++    }
++
++    private fun heading(context: Context, value: CharSequence) = label(context, value).apply {
++        setTextSize(18f)
++        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
++        ViewCompat.setAccessibilityHeading(this, true)
++    }
++
++    private fun button(context: Context, string: Int, action: () -> Unit) = Button(context).apply {
++        text = text(string)
++        isAllCaps = false
++        minHeight = dp(48)
++        setTextSize(16f)
++        setTextColor(getThemedColor(Theme.key_windowBackgroundWhiteBlueText))
++        setPadding(dp(10), dp(8), dp(10), dp(8))
++        background = RippleDrawable(ColorStateList.valueOf(getThemedColor(Theme.key_listSelector)),
++            surface(12, Theme.key_windowBackgroundGray), null)
++        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) }
++        setOnClickListener { action() }
++    }
++}
+diff --git a/TMessagesProj/src/main/java/io/safegram/permissions/SafeGramAndroidSettingsTarget.kt b/TMessagesProj/src/main/java/io/safegram/permissions/SafeGramAndroidSettingsTarget.kt
+new file mode 100644
+index 0000000..089f9d6
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/permissions/SafeGramAndroidSettingsTarget.kt
+@@ -0,0 +1,23 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.permissions
++
++/** Set explicit own-app Settings targets only from known system candidates for that intent. */
++internal object SafeGramAndroidSettingsTarget {
++    data class Candidate(
++        val packageName: String,
++        val className: String,
++        val system: Boolean,
++        val exported: Boolean,
++        val enabled: Boolean,
++    ) {
++        private val valid: Boolean get() = system && exported && enabled && packageName.isNotBlank() && className.isNotBlank()
++        fun eligible() = valid
++        fun component() = packageName to className
++    }
++
++    fun choose(candidates: List<Candidate>, resolved: Candidate?): Candidate? {
++        val eligible = candidates.filter { it.eligible() }.distinctBy { it.component() }
++        val androidChoice = resolved?.takeIf { it.eligible() }?.component()
++        return eligible.firstOrNull { it.component() == androidChoice } ?: eligible.singleOrNull()
++    }
++}
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_android_permissions.xml b/TMessagesProj/src/main/res/values-ru/safegram_android_permissions.xml
+new file mode 100644
+index 0000000..bba8fb6
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_android_permissions.xml
+@@ -0,0 +1,39 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramAndroidPermissionsTitle">Разрешения Android</string>
++    <string name="SafeGramAndroidPermissionsScope">Доступ SafeGram на этом устройстве</string>
++    <string name="SafeGramAndroidPermissionsScopeBody">Это снимок разрешений, а не запись об использовании датчиков или файлов. Он обновляется при открытии экрана и возврате из системных настроек.</string>
++    <string name="SafeGramAndroidPermissionsSettings">Открыть настройки SafeGram в Android</string>
++    <string name="SafeGramAndroidPermissionsRefresh">Обновить разрешения</string>
++    <string name="SafeGramAndroidPermissionsLayers">Три разных уровня доступа</string>
++    <string name="SafeGramAndroidPermissionsLayerAndroid">Android решает, может ли SafeGram обращаться к датчикам, уведомлениям и медиа.</string>
++    <string name="SafeGramAndroidPermissionsLayerApp">Настройки SafeGram определяют, как работают его функции. Например, разрешённые Android уведомления ещё не гарантируют показ каждого уведомления.</string>
++    <string name="SafeGramAndroidPermissionsLayerPlugin">Разрешения наборов плагинов управляются отдельно. Доступ SafeGram в Android не выдаёт его плагину.</string>
++    <string name="SafeGramAndroidPermissionsStatuses">Состояния по данным Android</string>
++    <string name="SafeGramAndroidPermissionsLoading">Читаем текущие разрешения…</string>
++    <string name="SafeGramAndroidPermissionsUnreadable">Не удалось прочитать разрешения. Попробуй обновить или проверь их в настройках Android.</string>
++    <string name="SafeGramAndroidPermissionsSummary">Разрешено: %1$d. Нет доступа: %2$d. Не объявлено: %3$d. Не определено: %4$d.</string>
++    <string name="SafeGramAndroidPermissionsStatus">Статус: %1$s</string>
++    <string name="SafeGramAndroidPermissionsSettingsUnavailable">Не удалось открыть системный экран. Открой «Настройки → Приложения → SafeGram → Разрешения» вручную.</string>
++    <string name="SafeGramAndroidPermissionsMayBeLimited">На этой версии Android разрешение может охватывать только выбранные фото или видео. Статус не подтверждает доступ ко всей медиатеке.</string>
++    <string name="SafeGramAndroidPermissionsMicrophone">Микрофон</string>
++    <string name="SafeGramAndroidPermissionsMicrophoneBody">Системное разрешение для записи звука, например при голосовом сообщении или вызове.</string>
++    <string name="SafeGramAndroidPermissionsCamera">Камера</string>
++    <string name="SafeGramAndroidPermissionsCameraBody">Системное разрешение для съёмки через камеру, открытую в SafeGram.</string>
++    <string name="SafeGramAndroidPermissionsNotifications">Уведомления</string>
++    <string name="SafeGramAndroidPermissionsNotificationsBody">Общий статус уведомлений SafeGram. Каналы уведомлений, режим «Не беспокоить» и особые исключения здесь не проверяются.</string>
++    <string name="SafeGramAndroidPermissionsPhotos">Фото</string>
++    <string name="SafeGramAndroidPermissionsPhotosBody">Разрешение на чтение фото через медиатеку Android. Оно не показывает, какие файлы открывались.</string>
++    <string name="SafeGramAndroidPermissionsVideos">Видео</string>
++    <string name="SafeGramAndroidPermissionsVideosBody">Разрешение на чтение видео через медиатеку Android. Выбранные пользователем файлы могут иметь отдельный доступ.</string>
++    <string name="SafeGramAndroidPermissionsAudio">Аудиофайлы</string>
++    <string name="SafeGramAndroidPermissionsAudioBody">Разрешение на чтение аудиофайлов из общей медиатеки, не на запись через микрофон.</string>
++    <string name="SafeGramAndroidPermissionsSelected">Выбранные фото и видео</string>
++    <string name="SafeGramAndroidPermissionsSelectedBody">Системное разрешение для доступа только к выбранным фото и видео. Список выбранных файлов здесь не читается.</string>
++    <string name="SafeGramAndroidPermissionsLegacy">Медиа в режиме совместимости</string>
++    <string name="SafeGramAndroidPermissionsLegacyBody">Старое разрешение Android на чтение общих файлов. Оно не даёт доступа к закрытым папкам других приложений.</string>
++    <string name="SafeGramAndroidPermissionsGranted">Разрешено Android</string>
++    <string name="SafeGramAndroidPermissionsDenied">Нет доступа</string>
++    <string name="SafeGramAndroidPermissionsUndeclared">Не объявлено приложением</string>
++    <string name="SafeGramAndroidPermissionsUnknown">Не удалось определить</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values/safegram_android_permissions.xml b/TMessagesProj/src/main/res/values/safegram_android_permissions.xml
+new file mode 100644
+index 0000000..fb64071
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_android_permissions.xml
+@@ -0,0 +1,39 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramAndroidPermissionsTitle">Android permissions</string>
++    <string name="SafeGramAndroidPermissionsScope">SafeGram access on this device</string>
++    <string name="SafeGramAndroidPermissionsScopeBody">This is a permission snapshot, not a history of sensor or file use. It refreshes when you open this screen or return from system settings.</string>
++    <string name="SafeGramAndroidPermissionsSettings">Open SafeGram settings in Android</string>
++    <string name="SafeGramAndroidPermissionsRefresh">Refresh permissions</string>
++    <string name="SafeGramAndroidPermissionsLayers">Three separate access levels</string>
++    <string name="SafeGramAndroidPermissionsLayerAndroid">Android controls whether SafeGram can use sensors, notifications and media.</string>
++    <string name="SafeGramAndroidPermissionsLayerApp">SafeGram settings control how its features behave. Allowing notifications in Android does not guarantee every notification will appear.</string>
++    <string name="SafeGramAndroidPermissionsLayerPlugin">Plugin pack permissions are managed separately. SafeGram access in Android does not grant that access to a plugin.</string>
++    <string name="SafeGramAndroidPermissionsStatuses">Android-reported status</string>
++    <string name="SafeGramAndroidPermissionsLoading">Reading current permissions…</string>
++    <string name="SafeGramAndroidPermissionsUnreadable">Could not read permissions. Refresh or check them in Android Settings.</string>
++    <string name="SafeGramAndroidPermissionsSummary">Allowed: %1$d. Not allowed: %2$d. Not declared: %3$d. Unknown: %4$d.</string>
++    <string name="SafeGramAndroidPermissionsStatus">Status: %1$s</string>
++    <string name="SafeGramAndroidPermissionsSettingsUnavailable">Could not open the system screen. Go to Settings → Apps → SafeGram → Permissions.</string>
++    <string name="SafeGramAndroidPermissionsMayBeLimited">On this version of Android, access might cover only selected photos or videos. This status does not confirm access to the whole library.</string>
++    <string name="SafeGramAndroidPermissionsMicrophone">Microphone</string>
++    <string name="SafeGramAndroidPermissionsMicrophoneBody">System permission to record audio, for example for a voice message or call.</string>
++    <string name="SafeGramAndroidPermissionsCamera">Camera</string>
++    <string name="SafeGramAndroidPermissionsCameraBody">System permission to capture media through a camera opened in SafeGram.</string>
++    <string name="SafeGramAndroidPermissionsNotifications">Notifications</string>
++    <string name="SafeGramAndroidPermissionsNotificationsBody">SafeGram’s app-wide notification status. Channels, Do Not Disturb and notification exemptions are not checked here.</string>
++    <string name="SafeGramAndroidPermissionsPhotos">Photos</string>
++    <string name="SafeGramAndroidPermissionsPhotosBody">Permission to read photos through the Android media library. It does not show which files were opened.</string>
++    <string name="SafeGramAndroidPermissionsVideos">Videos</string>
++    <string name="SafeGramAndroidPermissionsVideosBody">Permission to read videos through the Android media library. Files you select may have separate access.</string>
++    <string name="SafeGramAndroidPermissionsAudio">Audio files</string>
++    <string name="SafeGramAndroidPermissionsAudioBody">Permission to read audio files in the shared media library, not to record from the microphone.</string>
++    <string name="SafeGramAndroidPermissionsSelected">Selected photos and videos</string>
++    <string name="SafeGramAndroidPermissionsSelectedBody">System permission for access to selected photos and videos only. This screen does not read the selected files.</string>
++    <string name="SafeGramAndroidPermissionsLegacy">Media in compatibility mode</string>
++    <string name="SafeGramAndroidPermissionsLegacyBody">Older Android permission to read shared files. It does not give access to other apps’ private folders.</string>
++    <string name="SafeGramAndroidPermissionsGranted">Allowed by Android</string>
++    <string name="SafeGramAndroidPermissionsDenied">Not allowed</string>
++    <string name="SafeGramAndroidPermissionsUndeclared">Not declared by the app</string>
++    <string name="SafeGramAndroidPermissionsUnknown">Could not determine</string>
++</resources>
+diff --git a/Tools/safegram-tests/SafeGramAndroidSettingsTargetTest.kt b/Tools/safegram-tests/SafeGramAndroidSettingsTargetTest.kt
+new file mode 100644
+index 0000000..9e540a2
+--- /dev/null
++++ b/Tools/safegram-tests/SafeGramAndroidSettingsTargetTest.kt
+@@ -0,0 +1,26 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.permissions
++
++import io.safegram.permissions.SafeGramAndroidSettingsTarget.Candidate
++
++fun main() {
++    val android = Candidate("com.android.settings", "AppInfo", true, true, true)
++    val oem = Candidate("android.vendor.settings", "AppDetails", true, true, true)
++    val fake = Candidate("example.untrusted", "FakeSettings", false, true, true)
++    val disabled = android.copy(enabled = false)
++    val unexported = android.copy(exported = false)
++    val malformed = android.copy(className = "")
++    fun target(items: List<Candidate>, choice: Candidate? = null) = SafeGramAndroidSettingsTarget.choose(items, choice)
++    check(target(emptyList(), android) == null)
++    check(target(listOf(fake), fake) == null)
++    check(target(listOf(disabled, unexported, malformed), android) == null)
++    check(target(listOf(fake, android), fake) == android)
++    check(target(listOf(android, android), null) == android)
++    check(target(listOf(oem), null) == oem)
++    check(target(listOf(android, oem), null) == null)
++    check(target(listOf(android, oem), fake) == null)
++    check(target(listOf(android, oem), oem) == oem)
++    check(target(listOf(android, oem), android) == android)
++    check(target(listOf(android, oem), android.copy(enabled = false)) == null)
++    println("own Settings target: 11 cases, no third-party, absent, hidden, disabled or ambiguous launches")
++}
+diff --git a/Tools/safegram-tests/check-safegram-android-permissions-ui.sh b/Tools/safegram-tests/check-safegram-android-permissions-ui.sh
+new file mode 100644
+index 0000000..62d83ff
+--- /dev/null
++++ b/Tools/safegram-tests/check-safegram-android-permissions-ui.sh
+@@ -0,0 +1,11 @@
++#!/usr/bin/env bash
++# SPDX-License-Identifier: GPL-3.0-or-later
++set -euo pipefail
++here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
++root="$(cd "$here/../.." && pwd)"
++out="$(mktemp -d)"
++trap 'rm -rf "$out"' EXIT
++kotlinc -include-runtime -d "$out/check.jar" \
++    "$root/TMessagesProj/src/main/java/io/safegram/permissions/SafeGramAndroidSettingsTarget.kt" \
++    "$here/SafeGramAndroidSettingsTargetTest.kt"
++java -jar "$out/check.jar"
+
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeRecipeHistory.java b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeRecipeHistory.java
+new file mode 100644
+index 0000000..bfc2152
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeRecipeHistory.java
+@@ -0,0 +1,292 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe;
++
++import io.safegram.plugins.SafeRecipeCodec;
++
++import java.io.ByteArrayInputStream;
++import java.io.ByteArrayOutputStream;
++import java.io.DataInputStream;
++import java.io.DataOutputStream;
++import java.io.File;
++import java.io.IOException;
++import java.io.InputStream;
++import java.nio.ByteBuffer;
++import java.nio.channels.FileChannel;
++import java.nio.channels.FileLock;
++import java.nio.file.Files;
++import java.nio.file.LinkOption;
++import java.nio.file.NoSuchFileException;
++import java.nio.file.Path;
++import java.nio.file.StandardCopyOption;
++import java.nio.file.StandardOpenOption;
++import java.nio.file.attribute.BasicFileAttributes;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.Comparator;
++import java.util.HashMap;
++import java.util.HashSet;
++import java.util.List;
++import java.util.Map;
++import java.util.Objects;
++import java.util.Set;
++import java.util.zip.CRC32;
++
++/** Manually captured canonical recipes only. Not a plugin store, importer, backup job or audit log. */
++public final class SafeRecipeHistory {
++    public static final int MAX_ITEMS = 24, MAX_PER_RECIPE = 8;
++    static final int MAX_BYTES = 208 * 1024;
++    static final String DATA = "history.sgrh", LOCK = "history.lock", PENDING = "history.pending";
++    private static final int MAGIC = 0x53475248; // SGRH
++    private static final int VERSION = 1, MIN_BYTES = 4 + 2 + 8 + 4 + 4;
++    private static final Object PROCESS_LOCK = new Object();
++
++    public enum Code {
++        INVALID_RECIPE, DUPLICATE, LIMIT, NOT_FOUND, STALE, INVALID_SELECTION, CORRUPT, UNSUPPORTED_VERSION, IO
++    }
++
++    public static final class Failure extends IOException {
++        public final Code code;
++        private Failure(Code code) { this(code, null); }
++        private Failure(Code code, Throwable cause) { super(code.name(), cause); this.code = code; }
++    }
++
++    public static final class Entry {
++        public final long id, shelfRevision, capturedAtMillis;
++        public final String shelfId, source;
++        public final SafeRecipeCodec.Format format;
++
++        private Entry(long id, String shelfId, long shelfRevision, long capturedAtMillis, SafeRecipeCodec.Result recipe) {
++            this.id = id;
++            this.shelfId = shelfId;
++            this.shelfRevision = shelfRevision;
++            this.capturedAtMillis = capturedAtMillis;
++            this.source = recipe.canonicalText;
++            this.format = recipe.format;
++        }
++    }
++
++    public static final class Snapshot {
++        public final long revision;
++        /** Latest captures first. */
++        public final List<Entry> entries;
++
++        private Snapshot(long revision, List<Entry> entries) {
++            this.revision = revision;
++            ArrayList<Entry> ordered = new ArrayList<>(entries);
++            ordered.sort(Comparator.comparingLong((Entry e) -> e.id).reversed());
++            this.entries = Collections.unmodifiableList(ordered);
++        }
++    }
++
++    private final Path directory, data;
++
++    /** The host supplies a fixed app-private directory, preferably Android noBackupFilesDir. */
++    public SafeRecipeHistory(File privateDirectory) {
++        directory = Objects.requireNonNull(privateDirectory).toPath().toAbsolutePath().normalize();
++        data = directory.resolve(DATA);
++    }
++
++    /** Reads don't create files or a lock. Mutations replace the whole file atomically. */
++    public Snapshot load() throws Failure {
++        try { return read(); }
++        catch (Failure problem) { throw problem; }
++        catch (IOException | SecurityException error) { throw new Failure(Code.IO, error); }
++    }
++
++    /** Requires the exact shelf revision the user selected; never scans or captures other entries. */
++    public Entry capture(SafeRecipeShelf shelf, SafeRecipeShelf.Entry reviewed) throws Failure {
++        Objects.requireNonNull(shelf);
++        if (reviewed == null || !SafeRecipeShelf.validId(reviewed.id)) throw new Failure(Code.INVALID_SELECTION);
++        final SafeRecipeShelf.Entry selected;
++        try {
++            SafeRecipeShelf.Entry result = null;
++            for (SafeRecipeShelf.Entry entry : shelf.load().entries) {
++                if (entry.id.equals(reviewed.id)) { result = entry; break; }
++            }
++            if (result == null) throw new Failure(Code.NOT_FOUND);
++            if (result.revision != reviewed.revision || !result.source.equals(reviewed.source)) throw new Failure(Code.STALE);
++            selected = result;
++        } catch (SafeRecipeShelf.Failure problem) {
++            Code code = problem.code == SafeRecipeShelf.Code.UNSUPPORTED_VERSION ? Code.UNSUPPORTED_VERSION
++                : problem.code == SafeRecipeShelf.Code.CORRUPT ? Code.CORRUPT : Code.IO;
++            throw new Failure(code, problem);
++        }
++        SafeRecipeCodec.Result recipe = SafeRecipeCodec.preflight(selected.source);
++        if (!recipe.valid() || !selected.source.equals(recipe.canonicalText)) throw new Failure(Code.INVALID_RECIPE);
++        return mutate(snapshot -> {
++            int count = 0;
++            for (Entry e : snapshot.entries) {
++                if (e.shelfId.equals(selected.id)) {
++                    if (e.source.equals(recipe.canonicalText)) throw new Failure(Code.DUPLICATE);
++                    count++;
++                }
++            }
++            if (snapshot.entries.size() == MAX_ITEMS || count == MAX_PER_RECIPE) throw new Failure(Code.LIMIT);
++            long next = next(snapshot);
++            Entry captured = new Entry(next, selected.id, selected.revision,
++                Math.max(0L, System.currentTimeMillis()), recipe);
++            List<Entry> entries = new ArrayList<>(snapshot.entries);
++            entries.add(captured);
++            write(new Snapshot(next, entries));
++            return captured;
++        });
++    }
++
++    public SafeRecipeReviewDiff.Result compare(long beforeId, long afterId) throws Failure {
++        if (beforeId == afterId) throw new Failure(Code.INVALID_SELECTION);
++        Snapshot state = load();
++        Entry a = find(state, beforeId), b = find(state, afterId);
++        return SafeRecipeReviewDiff.compare(a.source, b.source);
++    }
++
++    /** An inert copy for an editor. No plugin activation, install, grant or shelf mutation. */
++    public String readForEditor(long id) throws Failure { return find(load(), id).source; }
++
++    public void delete(long id) throws Failure {
++        if (id <= 0) throw new Failure(Code.NOT_FOUND);
++        mutate(snapshot -> {
++            Entry deleted = find(snapshot, id);
++            List<Entry> entries = new ArrayList<>(snapshot.entries);
++            entries.remove(deleted);
++            write(new Snapshot(next(snapshot), entries));
++            return null;
++        });
++    }
++
++    /** A confirmation token is the revision of the list the user saw. */
++    public void clear(long expectedSnapshotRevision) throws Failure {
++        mutate(snapshot -> {
++            if (snapshot.revision != expectedSnapshotRevision) throw new Failure(Code.STALE);
++            if (!snapshot.entries.isEmpty()) write(new Snapshot(next(snapshot), Collections.emptyList()));
++            return null;
++        });
++    }
++
++    private static Entry find(Snapshot snapshot, long id) throws Failure {
++        for (Entry entry : snapshot.entries) if (entry.id == id) return entry;
++        throw new Failure(Code.NOT_FOUND);
++    }
++
++    private static long next(Snapshot snapshot) throws Failure {
++        if (snapshot.revision == Long.MAX_VALUE) throw new Failure(Code.LIMIT);
++        return snapshot.revision + 1;
++    }
++
++    private interface Mutation<T> { T run(Snapshot snapshot) throws IOException; }
++
++    private <T> T mutate(Mutation<T> operation) throws Failure {
++        synchronized (PROCESS_LOCK) {
++            try {
++                Files.createDirectories(directory);
++                if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) throw new Failure(Code.IO);
++                try (FileChannel channel = FileChannel.open(directory.resolve(LOCK), StandardOpenOption.CREATE,
++                         StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS); FileLock lock = channel.lock()) {
++                    return operation.run(read());
++                }
++            } catch (Failure problem) { throw problem; }
++            catch (IOException | SecurityException error) { throw new Failure(Code.IO, error); }
++        }
++    }
++
++    private Snapshot read() throws IOException {
++        final BasicFileAttributes attrs;
++        try {
++            attrs = Files.readAttributes(data, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
++        } catch (NoSuchFileException absent) {
++            return new Snapshot(0, Collections.emptyList());
++        }
++        if (!attrs.isRegularFile() || attrs.size() < MIN_BYTES || attrs.size() > MAX_BYTES) throw new Failure(Code.CORRUPT);
++        ByteArrayOutputStream bytes = new ByteArrayOutputStream((int) attrs.size());
++        try (InputStream input = Files.newInputStream(data, LinkOption.NOFOLLOW_LINKS)) {
++            byte[] buffer = new byte[4096];
++            int count;
++            while ((count = input.read(buffer)) != -1) {
++                if (count == 0 || count > MAX_BYTES - bytes.size()) throw new Failure(Code.CORRUPT);
++                bytes.write(buffer, 0, count);
++            }
++        }
++        // The atomic replacement may have occurred after reading attributes. Trust only this blob's
++        // bounds, exact layout and checksum, not a length observed on another inode.
++        return decode(bytes.toByteArray());
++    }
++
++    private static Snapshot decode(byte[] data) throws IOException {
++        if (data.length < MIN_BYTES) throw new Failure(Code.CORRUPT);
++        int bodyLength = data.length - Integer.BYTES;
++        if (ByteBuffer.wrap(data, bodyLength, Integer.BYTES).getInt() != checksum(data, bodyLength)) {
++            throw new Failure(Code.CORRUPT);
++        }
++        try (DataInputStream input = new DataInputStream(new ByteArrayInputStream(data, 0, bodyLength))) {
++            if (input.readInt() != MAGIC) throw new Failure(Code.CORRUPT);
++            if (input.readUnsignedShort() != VERSION) throw new Failure(Code.UNSUPPORTED_VERSION);
++            long revision = input.readLong();
++            int count = input.readInt();
++            if (revision < 0 || count < 0 || count > MAX_ITEMS || count > revision) throw new Failure(Code.CORRUPT);
++            List<Entry> rows = new ArrayList<>(count);
++            Set<Long> ids = new HashSet<>();
++            Map<String, Set<String>> contents = new HashMap<>();
++            for (int i = 0; i < count; i++) {
++                long id = input.readLong();
++                String shelfId = input.readUTF();
++                long shelfRevision = input.readLong(), captured = input.readLong();
++                String source = input.readUTF();
++                if (!SafeRecipeShelf.validId(shelfId) || id <= 0 || id > revision || !ids.add(id)
++                        || shelfRevision <= 0 || captured < 0) throw new Failure(Code.CORRUPT);
++                Set<String> recipes = contents.computeIfAbsent(shelfId, ignored -> new HashSet<>());
++                if (recipes.size() >= MAX_PER_RECIPE || !recipes.add(source)) throw new Failure(Code.CORRUPT);
++                SafeRecipeCodec.Result recipe = SafeRecipeCodec.preflight(source);
++                if (!recipe.valid() || !source.equals(recipe.canonicalText)) throw new Failure(Code.CORRUPT);
++                rows.add(new Entry(id, shelfId, shelfRevision, captured, recipe));
++            }
++            if (input.read() != -1) throw new Failure(Code.CORRUPT);
++            return new Snapshot(revision, rows);
++        } catch (Failure problem) { throw problem; }
++        catch (IOException badLayout) { throw new Failure(Code.CORRUPT, badLayout); }
++    }
++
++    private void write(Snapshot snapshot) throws IOException {
++        Path pending = directory.resolve(PENDING);
++        byte[] encoded = encode(snapshot);
++        Files.deleteIfExists(pending);
++        boolean done = false;
++        try {
++            try (FileChannel out = FileChannel.open(pending, StandardOpenOption.CREATE_NEW,
++                        StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
++                ByteBuffer bytes = ByteBuffer.wrap(encoded);
++                while (bytes.hasRemaining()) out.write(bytes);
++                out.force(true);
++            }
++            Files.move(pending, data, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
++            done = true;
++        } finally {
++            if (!done) Files.deleteIfExists(pending);
++        }
++    }
++
++    private static byte[] encode(Snapshot snapshot) throws IOException {
++        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
++        try (DataOutputStream out = new DataOutputStream(bytes)) {
++            out.writeInt(MAGIC);
++            out.writeShort(VERSION);
++            out.writeLong(snapshot.revision);
++            out.writeInt(snapshot.entries.size());
++            for (Entry e : snapshot.entries) {
++                out.writeLong(e.id);
++                out.writeUTF(e.shelfId);
++                out.writeLong(e.shelfRevision);
++                out.writeLong(e.capturedAtMillis);
++                out.writeUTF(e.source);
++                if (bytes.size() > MAX_BYTES - Integer.BYTES) throw new Failure(Code.LIMIT);
++            }
++            byte[] body = bytes.toByteArray();
++            out.writeInt(checksum(body, body.length));
++        }
++        return bytes.toByteArray();
++    }
++
++    private static int checksum(byte[] bytes, int bodyLength) {
++        CRC32 checksum = new CRC32();
++        checksum.update(bytes, 0, bodyLength);
++        return (int) checksum.getValue();
++    }
++}
+diff --git a/Tools/safegram/SafeRecipeHistoryTest.java b/Tools/safegram/SafeRecipeHistoryTest.java
+new file mode 100644
+index 0000000..a401d4f
+--- /dev/null
++++ b/Tools/safegram/SafeRecipeHistoryTest.java
+@@ -0,0 +1,165 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe;
++
++import io.safegram.plugins.SafeRecipeCodec;
++import io.safegram.plugins.recipe.SafeRecipeHistory.Code;
++import java.io.IOException;
++import java.nio.ByteBuffer;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.ArrayList;
++import java.util.Comparator;
++import java.util.List;
++import java.util.concurrent.CountDownLatch;
++import java.util.zip.CRC32;
++
++public final class SafeRecipeHistoryTest {
++    private static int checks;
++    private static final SafeRecipeCodec.Format HOOKS = SafeRecipeCodec.Format.HOOKS_V1;
++
++    public static void main(String[] args) throws Exception {
++        Path root = Files.createTempDirectory("safegram-recipe-history-test");
++        try {
++            run(root);
++        } finally {
++            try (var paths = Files.walk(root)) {
++                for (Path item : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(item);
++            }
++        }
++        System.out.println("SafeRecipeHistory: " + checks + " checks passed");
++    }
++
++    private static void run(Path root) throws Exception {
++        Path shelfDir = root.resolve("shelf"), historyDir = root.resolve("history");
++        SafeRecipeShelf shelf = new SafeRecipeShelf(shelfDir.toFile());
++        SafeRecipeHistory history = new SafeRecipeHistory(historyDir.toFile());
++        List<String> keys = new ArrayList<>();
++        for (String key : SafeRecipeCodec.fields(HOOKS).keySet()) {
++            if (SafeRecipeCodec.preflight(recipe(key)).valid()) keys.add(key);
++        }
++        String first = recipe(keys.get(0));
++        String second = recipe(keys.get(1));
++        var a = shelf.create("Label must not persist", "Private category", List.of("ignored_tag"), first.replace("\n", "\r\n"));
++        check(history.load().entries.isEmpty() && history.load().revision == 0);
++        check(!Files.exists(historyDir));
++        fails(Code.NOT_FOUND, () -> history.readForEditor(1));
++        check(!Files.exists(historyDir));
++
++        var x = history.capture(shelf, a);
++        Path file = historyDir.resolve(SafeRecipeHistory.DATA);
++        check(x.id == 1L && x.shelfId.equals(a.id) && x.shelfRevision == a.revision && x.source.equals(first));
++        check(history.load().entries.get(0).format == HOOKS);
++        check(!new String(Files.readAllBytes(file), StandardCharsets.ISO_8859_1).contains(a.title));
++        check(!new String(Files.readAllBytes(file), StandardCharsets.ISO_8859_1).contains(a.category));
++        fails(Code.DUPLICATE, () -> history.capture(shelf, a));
++        check(history.load().revision == 1L);
++
++        var b = shelf.replace(a.id, a.revision, a.title, a.category, a.tags, second);
++        fails(Code.STALE, () -> history.capture(shelf, a));
++        var y = history.capture(shelf, b);
++        var diff = history.compare(x.id, y.id);
++        check(diff.valid() && diff.addedCount == 1 && diff.removedCount == 1);
++        check(history.load().entries.get(0).id == y.id);
++        check(history.readForEditor(x.id).equals(first) && shelf.load().entries.get(0).source.equals(second));
++        fails(Code.INVALID_SELECTION, () -> history.compare(y.id, y.id));
++
++        long beforeDelete = history.load().revision;
++        history.delete(x.id);
++        fails(Code.NOT_FOUND, () -> history.readForEditor(x.id));
++        fails(Code.NOT_FOUND, () -> history.compare(x.id, y.id));
++        fails(Code.STALE, () -> history.clear(beforeDelete));
++        check(history.load().entries.size() == 1);
++        history.clear(history.load().revision);
++        var cleared = history.load();
++        check(cleared.entries.isEmpty() && cleared.revision > y.id);
++        var afterClear = history.capture(shelf, b);
++        check(afterClear.id > y.id);
++
++        byte[] committed = Files.readAllBytes(file);
++        Path pending = historyDir.resolve(SafeRecipeHistory.PENDING);
++        Files.writeString(pending, "interrupted");
++        check(history.load().entries.get(0).id == afterClear.id);
++        var c = shelf.create("Second", "", List.of(), first);
++        history.capture(shelf, c);
++        check(!Files.exists(pending) && history.load().entries.size() == 2);
++
++        byte[] baseline = Files.readAllBytes(file);
++        Files.createDirectory(pending);
++        Files.writeString(pending.resolve("keep-parent"), "test");
++        fails(Code.IO, () -> history.delete(afterClear.id));
++        check(java.util.Arrays.equals(Files.readAllBytes(file), baseline));
++        Files.delete(pending.resolve("keep-parent"));
++        Files.delete(pending);
++
++        byte[] broken = baseline.clone();
++        broken[broken.length - 1] ^= 1;
++        Files.write(file, broken);
++        fails(Code.CORRUPT, history::load);
++        fails(Code.CORRUPT, () -> history.capture(shelf, b));
++        check(java.util.Arrays.equals(Files.readAllBytes(file), broken));
++        byte[] future = committed.clone();
++        future[5] = 99;
++        checksum(future);
++        Files.write(file, future);
++        fails(Code.UNSUPPORTED_VERSION, history::load);
++        fails(Code.UNSUPPORTED_VERSION, () -> history.clear(1));
++        check(java.util.Arrays.equals(Files.readAllBytes(file), future));
++        Files.write(file, new byte[SafeRecipeHistory.MAX_BYTES + 1]);
++        fails(Code.CORRUPT, history::load);
++        Files.write(file, baseline);
++
++        var ext = shelf.create("Parallel one", "", List.of(), recipe(keys.get(2)));
++        var ext2 = shelf.create("Parallel two", "", List.of(), recipe(keys.get(3)));
++        CountDownLatch gate = new CountDownLatch(1);
++        List<Throwable> errors = java.util.Collections.synchronizedList(new ArrayList<>());
++        Thread t1 = new Thread(() -> capture(gate, new SafeRecipeHistory(historyDir.toFile()), shelf, ext, errors));
++        Thread t2 = new Thread(() -> capture(gate, new SafeRecipeHistory(historyDir.toFile()), shelf, ext2, errors));
++        t1.start(); t2.start(); gate.countDown(); t1.join(); t2.join();
++        check(errors.isEmpty() && history.load().entries.size() == 4);
++
++        SafeRecipeHistory capped = new SafeRecipeHistory(root.resolve("capped").toFile());
++        for (int group = 0; group < 3; group++) {
++            var current = shelf.create("Limit " + group, "", List.of(), recipe(keys.get(0)));
++            for (int i = 0; i < SafeRecipeHistory.MAX_PER_RECIPE; i++) {
++                if (i > 0) current = shelf.replace(current.id, current.revision,
++                    current.title, current.category, current.tags, recipe(keys.get(i)));
++                capped.capture(shelf, current);
++            }
++            var over = shelf.replace(current.id, current.revision, current.title, current.category, current.tags,
++                recipe(keys.get(SafeRecipeHistory.MAX_PER_RECIPE)));
++            fails(Code.LIMIT, () -> capped.capture(shelf, over));
++        }
++        check(capped.load().entries.size() == SafeRecipeHistory.MAX_ITEMS);
++        fails(Code.LIMIT, () -> capped.capture(shelf, ext));
++        check(capped.load().entries.size() == SafeRecipeHistory.MAX_ITEMS);
++        shelf.delete(c.id, c.revision);
++        fails(Code.NOT_FOUND, () -> history.capture(shelf, c));
++    }
++
++    private static void capture(CountDownLatch gate, SafeRecipeHistory h, SafeRecipeShelf s, SafeRecipeShelf.Entry e,
++            List<Throwable> errors) {
++        try { gate.await(); h.capture(s, e); }
++        catch (Exception failure) { errors.add(failure); }
++    }
++
++    private static void checksum(byte[] data) {
++        CRC32 crc = new CRC32();
++        crc.update(data, 0, data.length - Integer.BYTES);
++        ByteBuffer.wrap(data, data.length - Integer.BYTES, Integer.BYTES).putInt((int) crc.getValue());
++    }
++
++    private static String recipe(String key) { return HOOKS.header + "\n" + key + "=hint\n"; }
++
++    private interface Action { void run() throws IOException; }
++
++    private static void fails(Code wanted, Action action) throws IOException {
++        try { action.run(); throw new AssertionError("expected " + wanted); }
++        catch (SafeRecipeHistory.Failure problem) { check(problem.code == wanted); }
++    }
++
++    private static void check(boolean condition) {
++        if (!condition) throw new AssertionError("check " + checks);
++        checks++;
++    }
++}
+
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeSnapshotDraftActivity.kt
+@@ -0,0 +1,97 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe
++
++import android.content.Context
++import android.graphics.Typeface
++import android.os.Build
++import android.text.Editable
++import android.text.InputFilter
++import android.text.InputType
++import android.text.TextWatcher
++import android.view.Gravity
++import android.view.View
++import android.view.inputmethod.EditorInfo
++import android.widget.EditText
++import io.safegram.SafeGramStrings.format as sf
++import io.safegram.SafeGramStrings.text as sr
++import io.safegram.plugins.SafeRecipeCodec
++import io.safegram.plugins.SafeRecipeCodec.Code
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.Theme
++
++/** Ephemeral editable copy. The only operation is a local declarative schema check. */
++internal class SafeGramRecipeSnapshotDraftActivity(source: String) : SafeGramRecipeShelfScreen() {
++    private var draft = source
++    private var checked: String? = null
++
++    override fun createView(context: Context): View = page(context, R.string.sg_recipe_snapshots_draft) { root ->
++        root.addView(card(context).apply {
++            addView(label(context, sr(R.string.sg_recipe_snapshots_draft_notice)))
++            isFocusableInTouchMode = true
++            requestFocus()
++        })
++        root.addView(card(context).apply {
++            val marker = notice(context, checked.orEmpty())
++            val input = EditText(context).apply {
++                id = View.generateViewId()
++                setSingleLine(false)
++                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
++                imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_FLAG_NO_EXTRACT_UI
++                gravity = Gravity.START or Gravity.TOP
++                textDirection = View.TEXT_DIRECTION_LTR
++                typeface = Typeface.MONOSPACE
++                textSize = 15f
++                minLines = 5
++                maxLines = 10
++                isSaveEnabled = false
++                setFreezesText(false)
++                if (Build.VERSION.SDK_INT >= 26) importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
++                setTextColor(getThemedColor(Theme.key_windowBackgroundWhiteBlackText))
++                filters = arrayOf(InputFilter { _, start, end, dest, dstart, dend ->
++                    val size = dest.length - (dend - dstart) + (end - start)
++                    if (size <= SafeRecipeCodec.MAX_CHARS) null else dest.subSequence(dstart, dend)
++                })
++                setText(draft)
++                addTextChangedListener(object : TextWatcher {
++                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
++                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
++                    override fun afterTextChanged(s: Editable?) {
++                        draft = s?.toString().orEmpty()
++                        checked = null
++                        marker.text = ""
++                    }
++                })
++            }
++            addView(label(context, sr(R.string.sg_recipe_snapshots_draft_input), true).apply { labelFor = input.id })
++            addView(input)
++            addView(button(context, sr(R.string.sg_recipe_snapshots_validate)) {
++                val result = SafeRecipeCodec.preflight(draft)
++                val feedback = if (result.valid()) sr(R.string.sg_recipe_snapshots_valid) else {
++                    val lines = result.diagnostics.map { diagnostic ->
++                        val reason = diagnosticReason(diagnostic.code)
++                        if (diagnostic.line > 0) sf(R.string.sg_recipe_snapshots_error_line, diagnostic.line, reason) else reason
++                    }
++                    (lines + (if (result.diagnosticsTruncated) listOf(sr(R.string.sg_recipe_snapshots_more_errors)) else emptyList()))
++                        .joinToString("\n")
++                }
++                checked = feedback
++                marker.text = feedback
++            })
++            addView(marker)
++        })
++    }
++
++    private fun diagnosticReason(code: Code): String = sr(when (code) {
++        Code.EMPTY -> R.string.SafeGramRecipeEditorEmpty
++        Code.TOO_LARGE -> R.string.SafeGramRecipeEditorTooLarge
++        Code.INVALID_CHARACTER -> R.string.SafeGramRecipeEditorCharacter
++        Code.UNSUPPORTED_FORMAT -> R.string.SafeGramRecipeEditorFormat
++        Code.BAD_LINE -> R.string.SafeGramRecipeEditorSyntax
++        Code.UNKNOWN_KEY -> R.string.SafeGramRecipeEditorKey
++        Code.DUPLICATE_KEY -> R.string.SafeGramRecipeEditorDuplicate
++        Code.INVALID_VALUE -> R.string.SafeGramRecipeEditorValue
++        Code.MISSING_REQUIRED -> R.string.SafeGramRecipeEditorRequired
++        Code.NO_ACTIVE_OPTION -> R.string.SafeGramRecipeEditorNoOption
++        Code.UNSUPPORTED_RECIPE -> R.string.SafeGramRecipeEditorUnsupported
++    })
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeSnapshotsActivity.kt
+@@ -0,0 +1,363 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe
++
++import android.content.Context
++import android.text.Editable
++import android.text.TextWatcher
++import android.view.View
++import android.widget.Button
++import android.widget.LinearLayout
++import android.widget.TextView
++import io.safegram.SafeGramStrings.format as sf
++import io.safegram.SafeGramStrings.text as sr
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.LocaleController
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.AlertDialog
++import java.io.File
++import java.text.DateFormat
++import java.util.Date
++import java.util.Locale
++import java.util.concurrent.Executors
++
++/** Review explicitly saved snapshots only. The screen never imports, installs or enables a recipe. */
++class SafeGramRecipeSnapshotsActivity : SafeGramRecipeShelfScreen() {
++    private var snapshot: SafeRecipeHistory.Snapshot? = null
++    private var beforeId: Long? = null
++    private var afterId: Long? = null
++    private var result: SafeRecipeReviewDiff.Result? = null
++    private var status: String? = null
++    private var query = ""
++    private var newestFirst = true
++    private var busy = false
++    private var blocked = false
++    private var rows: LinearLayout? = null
++    private var state: TextView? = null
++    private var orderButton: Button? = null
++    private var captureButton: Button? = null
++
++    override fun createView(context: Context): View = page(context, R.string.sg_recipe_snapshots_title) { root ->
++        val header = card(context)
++        header.addView(label(context, sr(R.string.sg_recipe_snapshots_intro)))
++        captureButton = button(context, sr(R.string.sg_recipe_snapshots_capture)) { chooseSource() }.also(header::addView)
++        state = notice(context, "").also(header::addView)
++        field(header, R.string.sg_recipe_snapshots_search, query, SafeGramSnapshotQuery.MAX).addTextChangedListener(object : TextWatcher {
++            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
++            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
++            override fun afterTextChanged(s: Editable?) {
++                query = s?.toString().orEmpty()
++                render()
++            }
++        })
++        header.addView(button(context, sr(R.string.sg_recipe_snapshots_retry)) { refresh() })
++        orderButton = button(context, "") { newestFirst = !newestFirst; render() }.also(header::addView)
++        root.addView(header)
++        rows = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }.also(root::addView)
++        render()
++    }
++
++    override fun onResume() {
++        super.onResume()
++        if (!busy) refresh()
++    }
++
++    override fun clearViews() {
++        rows = null
++        state = null
++        captureButton = null
++        orderButton = null
++        super.clearViews()
++    }
++
++    private fun refresh() {
++        if (blocked) status = null
++        work({ history, _ -> history.load() }) { value, error ->
++            snapshot = value
++            blocked = error != null
++            if (error != null) status = problem(error)
++            val ids = value?.entries?.map { it.id }?.toSet().orEmpty()
++            beforeId = beforeId?.takeIf { it in ids }
++            afterId = afterId?.takeIf { it in ids }
++            if (beforeId == null || afterId == null) result = null
++        }
++    }
++
++    private fun render() {
++        val target = rows ?: return
++        val context = target.context
++        val data = snapshot
++        target.removeAllViews()
++        captureButton?.isEnabled = !busy && !blocked && data != null
++        orderButton?.apply {
++            text = sr(if (newestFirst) R.string.sg_recipe_snapshots_newest else R.string.sg_recipe_snapshots_oldest)
++            isEnabled = !busy && !blocked && data != null
++        }
++        state?.text = if (busy) sr(R.string.sg_recipe_snapshots_loading) else status.orEmpty()
++        state?.visibility = if (busy || status != null) View.VISIBLE else View.GONE
++        if (busy) return
++        if (blocked || data == null) {
++            target.addView(button(context, sr(R.string.sg_recipe_snapshots_retry)) { refresh() })
++            return
++        }
++        if (data.entries.isEmpty()) {
++            target.addView(card(context).apply { addView(label(context, sr(R.string.sg_recipe_snapshots_empty), true)) })
++            return
++        }
++        target.addView(compareControls(context, data.entries))
++        result?.let { target.addView(reportCard(context, it)) }
++        val dates = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT,
++            LocaleController.getInstance().currentLocale ?: Locale.getDefault())
++        val matcher = SafeGramSnapshotQuery(query)
++        val shown = (if (newestFirst) data.entries else data.entries.asReversed()).filter { entry ->
++            matcher.matches(title(entry.id), entry.format.header, dates.format(Date(entry.capturedAtMillis)),
++                entry.shelfRevision.toString())
++        }
++        target.addView(label(context, sf(R.string.sg_recipe_snapshots_count, shown.size, data.entries.size), true))
++        if (shown.isEmpty()) target.addView(label(context, sr(R.string.sg_recipe_snapshots_no_matches)))
++        shown.forEach { entry -> target.addView(snapshotCard(context, entry, dates.format(Date(entry.capturedAtMillis)))) }
++        target.addView(button(context, sr(R.string.sg_recipe_snapshots_clear), true) { confirmClear(data) })
++    }
++
++    private fun snapshotCard(context: Context, entry: SafeRecipeHistory.Entry, date: String): View = card(context).apply {
++        val name = title(entry.id)
++        addView(label(context, name, true))
++        addView(label(context, sf(R.string.sg_recipe_snapshots_meta, date, entry.format.header, entry.shelfRevision)))
++        val selected = when (entry.id) {
++            beforeId -> R.string.sg_recipe_snapshots_marked_before
++            afterId -> R.string.sg_recipe_snapshots_marked_after
++            else -> 0
++        }
++        if (selected != 0) addView(label(context, sr(selected)))
++        addView(button(context, sr(R.string.sg_recipe_snapshots_details)) {
++            presentFragment(SafeGramRecipeSnapshotDetails(entry))
++        }.apply { contentDescription = sf(R.string.sg_recipe_snapshots_open_named, name) })
++    }
++
++    private fun compareControls(context: Context, entries: List<SafeRecipeHistory.Entry>): View = card(context).apply {
++        addView(label(context, sr(R.string.sg_recipe_snapshots_compare), true))
++        addView(button(context, sf(R.string.sg_recipe_snapshots_before, beforeId?.let(::title) ?: sr(R.string.sg_recipe_snapshots_choose))) {
++            selectForCompare(entries, true)
++        }.apply { isEnabled = entries.size >= 2 })
++        addView(button(context, sf(R.string.sg_recipe_snapshots_after, afterId?.let(::title) ?: sr(R.string.sg_recipe_snapshots_choose))) {
++            selectForCompare(entries, false)
++        }.apply { isEnabled = entries.size >= 2 })
++        if (entries.size < 2) addView(label(context, sr(R.string.sg_recipe_snapshots_need_two)))
++        addView(button(context, sr(R.string.sg_recipe_snapshots_compare_run)) { compare() }
++            .apply { isEnabled = beforeId != null && afterId != null && beforeId != afterId })
++        if (beforeId != null || afterId != null) {
++            addView(button(context, sr(R.string.sg_recipe_snapshots_reset_selection)) {
++                beforeId = null
++                afterId = null
++                result = null
++                render()
++            })
++        }
++    }
++
++    private fun selectForCompare(entries: List<SafeRecipeHistory.Entry>, before: Boolean) {
++        val context = parentActivity ?: return
++        val unavailable = if (before) afterId else beforeId
++        val choices = entries.filter { it.id != unavailable }
++        showDialog(AlertDialog.Builder(context, resourceProvider)
++            .setTitle(sr(if (before) R.string.sg_recipe_snapshots_pick_before else R.string.sg_recipe_snapshots_pick_after))
++            .setItems(choices.map { title(it.id) + " · " + it.format.header }.toTypedArray()) { _, choice ->
++                choices.getOrNull(choice)?.let {
++                    if (before) beforeId = it.id else afterId = it.id
++                    result = null
++                    status = null
++                    render()
++                }
++            }.create())
++    }
++
++    private fun compare() {
++        val lhs = beforeId ?: return
++        val rhs = afterId ?: return
++        if (lhs == rhs) return
++        work({ history, _ -> history.compare(lhs, rhs) }) { diff, error ->
++            result = diff?.takeIf { it.valid() }
++            status = when {
++                error != null -> problem(error)
++                result == null -> sr(R.string.sg_recipe_snapshots_invalid)
++                else -> sr(R.string.sg_recipe_snapshots_compared)
++            }
++        }
++    }
++
++    private fun reportCard(context: Context, diff: SafeRecipeReviewDiff.Result): View = card(context).apply {
++        addView(label(context, sr(R.string.sg_recipe_snapshots_result), true))
++        if (!diff.sameFamily()) addView(label(context, sr(R.string.sg_recipe_snapshots_family)))
++        addView(label(context, sf(R.string.sg_recipe_snapshots_diff_count, diff.addedCount, diff.removedCount, diff.changedCount)))
++        if (diff.requestsAdded > 0) addView(label(context, sf(R.string.sg_recipe_snapshots_requests, diff.requestsAdded)))
++        if (diff.changes.isEmpty()) addView(label(context, sr(R.string.sg_recipe_snapshots_equal)))
++        val top = diff.changes.take(REPORT_LIMIT)
++        for (change in top) {
++            val missing = sr(R.string.sg_recipe_snapshots_absent)
++            addView(label(context, change.key, true))
++            addView(label(context, sf(R.string.sg_recipe_snapshots_change, change.beforeValue ?: missing, change.afterValue ?: missing)))
++        }
++        if (top.size < diff.changes.size) addView(label(context, sf(R.string.sg_recipe_snapshots_truncated, top.size, diff.changes.size)))
++    }
++
++    private fun chooseSource() {
++        work({ _, shelf -> shelf.load().entries }) { sources, error ->
++            status = error?.let(::problem)
++            if (error == null && sources.isNullOrEmpty()) status = sr(R.string.sg_recipe_snapshots_source_empty)
++            else if (error == null && sources != null) {
++                val context = parentActivity
++                if (context != null) {
++                    showDialog(AlertDialog.Builder(context, resourceProvider)
++                        .setTitle(sr(R.string.sg_recipe_snapshots_source))
++                        .setItems(sources.map { it.title + " · " + it.format.header }.toTypedArray()) { _, item ->
++                            sources.getOrNull(item)?.let { source ->
++                                rows?.post { if (!isFinished) confirmCapture(source) }
++                            }
++                        }.create())
++                }
++            }
++        }
++    }
++
++    private fun confirmCapture(source: SafeRecipeShelf.Entry) {
++        val context = parentActivity ?: return
++        showDialog(AlertDialog.Builder(context, resourceProvider)
++            .setTitle(sr(R.string.sg_recipe_snapshots_capture))
++            .setMessage(sf(R.string.sg_recipe_snapshots_capture_detail, source.title, source.revision))
++            .setNegativeButton(sr(R.string.sg_recipe_snapshots_cancel), null)
++            .setPositiveButton(sr(R.string.sg_recipe_snapshots_save)) { _, _ ->
++                work({ history, shelf -> history.capture(shelf, source); history.load() }) { data, error ->
++                    if (data != null) snapshot = data
++                    status = error?.let(::problem) ?: sr(R.string.sg_recipe_snapshots_saved)
++                }
++            }.create())
++    }
++
++    private fun confirmClear(snapshotBefore: SafeRecipeHistory.Snapshot) {
++        val context = parentActivity ?: return
++        showDialog(AlertDialog.Builder(context, resourceProvider)
++            .setTitle(sr(R.string.sg_recipe_snapshots_clear))
++            .setMessage(sf(R.string.sg_recipe_snapshots_clear_detail, snapshotBefore.entries.size))
++            .setNegativeButton(sr(R.string.sg_recipe_snapshots_cancel), null)
++            .setPositiveButton(sr(R.string.sg_recipe_snapshots_clear)) { _, _ ->
++                work({ history, _ -> history.clear(snapshotBefore.revision); history.load() }) { data, error ->
++                    if (data != null) {
++                        snapshot = data
++                        beforeId = null
++                        afterId = null
++                        result = null
++                    }
++                    status = error?.let(::problem) ?: sr(R.string.sg_recipe_snapshots_cleared)
++                }
++            }.create())
++    }
++
++    private fun <T : Any> work(action: (SafeRecipeHistory, SafeRecipeShelf) -> T, reply: (T?, ErrorCode?) -> Unit) {
++        val context = parentActivity ?: return
++        if (busy || isFinished) return
++        busy = true
++        render()
++        SafeGramRecipeHistoryAccess.run(context, action) { value, error ->
++            busy = false
++            if (!isFinished) {
++                reply(value, error)
++                render()
++            }
++        }
++    }
++
++    private companion object { const val REPORT_LIMIT = 32 }
++}
++
++private class SafeGramRecipeSnapshotDetails(private val entry: SafeRecipeHistory.Entry) : SafeGramRecipeShelfScreen() {
++    private var locality: TextView? = null
++    private var loading = false
++
++    override fun createView(context: Context): View = page(context, R.string.sg_recipe_snapshots_details) { root ->
++        root.addView(card(context).apply {
++            addView(label(context, title(entry.id), true))
++            addView(label(context, sr(R.string.sg_recipe_snapshots_provenance)))
++            addView(label(context, sf(R.string.sg_recipe_snapshots_revision, entry.shelfRevision)))
++            addView(button(context, sr(R.string.sg_recipe_snapshots_in_memory)) { openDraft() })
++            addView(button(context, sr(R.string.sg_recipe_snapshots_delete), true) { confirmDelete() })
++            locality = notice(context, "").also(::addView)
++        })
++        root.addView(card(context).apply {
++            addView(label(context, sr(R.string.sg_recipe_snapshots_text), true))
++            addView(preview(context, entry.source.trimEnd()))
++        })
++    }
++
++    override fun clearViews() {
++        locality = null
++        super.clearViews()
++    }
++
++    private fun openDraft() {
++        val context = parentActivity ?: return
++        if (loading || isFinished) return
++        loading = true
++        locality?.text = sr(R.string.sg_recipe_snapshots_loading)
++        SafeGramRecipeHistoryAccess.run(context, { history, _ -> history.readForEditor(entry.id) }) { source, error ->
++            loading = false
++            if (!isFinished) {
++                locality?.text = error?.let(::problem).orEmpty()
++                if (source != null && error == null) presentFragment(SafeGramRecipeSnapshotDraftActivity(source))
++            }
++        }
++    }
++
++    private fun confirmDelete() {
++        val context = parentActivity ?: return
++        if (loading || isFinished) return
++        showDialog(AlertDialog.Builder(context, resourceProvider)
++            .setTitle(sr(R.string.sg_recipe_snapshots_delete))
++            .setMessage(sf(R.string.sg_recipe_snapshots_delete_detail, title(entry.id)))
++            .setNegativeButton(sr(R.string.sg_recipe_snapshots_cancel), null)
++            .setPositiveButton(sr(R.string.sg_recipe_snapshots_delete)) { _, _ ->
++                if (loading || isFinished) return@setPositiveButton
++                loading = true
++                locality?.text = sr(R.string.sg_recipe_snapshots_loading)
++                SafeGramRecipeHistoryAccess.run(context, { history, _ -> history.delete(entry.id); Unit }) { value, error ->
++                    loading = false
++                    if (!isFinished) {
++                        if (value != null && error == null) finishFragment()
++                        else locality?.text = problem(error ?: ErrorCode.IO)
++                    }
++                }
++            }.create())
++    }
++}
++
++/** Serial local operations. Loading and comparison never create a snapshot. */
++private object SafeGramRecipeHistoryAccess {
++    private val worker = Executors.newSingleThreadExecutor()
++    fun <T : Any> run(context: Context, action: (SafeRecipeHistory, SafeRecipeShelf) -> T, reply: (T?, ErrorCode?) -> Unit) {
++        val app = context.applicationContext
++        worker.execute {
++            val response = try {
++                val history = SafeRecipeHistory(File(app.noBackupFilesDir, "recipe-history"))
++                val shelf = SafeRecipeShelf(File(app.filesDir, "safegram-recipes"))
++                action(history, shelf) to null
++            } catch (failure: SafeRecipeHistory.Failure) {
++                null to failure.code
++            } catch (_: SafeRecipeShelf.Failure) {
++                null to ErrorCode.IO
++            } catch (_: SecurityException) {
++                null to ErrorCode.IO
++            }
++            AndroidUtilities.runOnUIThread { reply(response.first, response.second) }
++        }
++    }
++}
++
++private typealias ErrorCode = SafeRecipeHistory.Code
++private fun title(id: Long) = sf(R.string.sg_recipe_snapshots_name, id)
++private fun problem(code: ErrorCode) = sr(when (code) {
++    ErrorCode.INVALID_RECIPE -> R.string.sg_recipe_snapshots_invalid
++    ErrorCode.DUPLICATE -> R.string.sg_recipe_snapshots_duplicate
++    ErrorCode.LIMIT -> R.string.sg_recipe_snapshots_limit
++    ErrorCode.NOT_FOUND, ErrorCode.STALE -> R.string.sg_recipe_snapshots_stale
++    ErrorCode.INVALID_SELECTION -> R.string.sg_recipe_snapshots_need_two
++    ErrorCode.CORRUPT, ErrorCode.UNSUPPORTED_VERSION -> R.string.sg_recipe_snapshots_corrupt
++    ErrorCode.IO -> R.string.sg_recipe_snapshots_io
++})
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramSnapshotQuery.kt
+@@ -0,0 +1,21 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe
++
++import java.text.Normalizer
++import java.util.Locale
++
++/** Search local display labels only. Never search snapshot recipe text or the live account. */
++internal class SafeGramSnapshotQuery(input: String) {
++    private val tokens = fold(input.take(MAX)).split(Regex("[\\s\\p{Z}]+")).filter(String::isNotEmpty)
++    fun matches(vararg fields: String): Boolean {
++        if (tokens.isEmpty()) return true
++        val target = fold(fields.joinToString(" "))
++        return tokens.all(target::contains)
++    }
++
++    companion object {
++        const val MAX = 80
++        private fun fold(value: String) =
++            Normalizer.normalize(value, Normalizer.Form.NFKC).lowercase(Locale.ROOT).replace('ё', 'е')
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_recipe_snapshots.xml
+@@ -0,0 +1,66 @@
++<resources>
++    <string name="sg_recipe_snapshots_title">Recipe snapshots</string>
++    <string name="sg_recipe_snapshots_summary">Manually keep and compare copies of saved local recipes.</string>
++    <string name="sg_recipe_snapshots_intro">Nothing is recorded automatically. A snapshot keeps only a copy of the saved declarative text and its version, not trust or permissions.</string>
++    <string name="sg_recipe_snapshots_capture">Create a snapshot</string>
++    <string name="sg_recipe_snapshots_capture_detail">Keep a private copy of “%1$s”, library version %2$d? Creating a snapshot does not enable the recipe.</string>
++    <string name="sg_recipe_snapshots_source">Pick a recipe from the library</string>
++    <string name="sg_recipe_snapshots_source_empty">Save a recipe in the local library before taking a snapshot.</string>
++    <string name="sg_recipe_snapshots_save">Save snapshot</string>
++    <string name="sg_recipe_snapshots_saved">Snapshot saved. The recipe and its permissions didn’t change.</string>
++    <string name="sg_recipe_snapshots_loading">Reading local snapshots…</string>
++    <string name="sg_recipe_snapshots_search">Filter by number, date, version or format</string>
++    <string name="sg_recipe_snapshots_newest">Order: newest first</string>
++    <string name="sg_recipe_snapshots_oldest">Order: oldest first</string>
++    <string name="sg_recipe_snapshots_retry">Reload snapshots</string>
++    <string name="sg_recipe_snapshots_empty">No snapshots. Create one from a saved recipe.</string>
++    <string name="sg_recipe_snapshots_no_matches">No snapshots match the filter.</string>
++    <string name="sg_recipe_snapshots_count">Snapshots: %1$d of %2$d</string>
++    <string name="sg_recipe_snapshots_name">Snapshot #%1$d</string>
++    <string name="sg_recipe_snapshots_meta">%1$s · %2$s · library version %3$d</string>
++    <string name="sg_recipe_snapshots_revision">Library version when captured: %1$d</string>
++    <string name="sg_recipe_snapshots_marked_before">Selected as baseline</string>
++    <string name="sg_recipe_snapshots_marked_after">Selected as comparison</string>
++    <string name="sg_recipe_snapshots_details">Snapshot details</string>
++    <string name="sg_recipe_snapshots_open_named">Open %1$s</string>
++    <string name="sg_recipe_snapshots_compare">Compare two snapshots</string>
++    <string name="sg_recipe_snapshots_before">Before: %1$s</string>
++    <string name="sg_recipe_snapshots_after">After: %1$s</string>
++    <string name="sg_recipe_snapshots_choose">pick a snapshot</string>
++    <string name="sg_recipe_snapshots_pick_before">Pick the earlier snapshot</string>
++    <string name="sg_recipe_snapshots_pick_after">Pick the comparison snapshot</string>
++    <string name="sg_recipe_snapshots_need_two">Two different snapshots are needed.</string>
++    <string name="sg_recipe_snapshots_compare_run">Compare now</string>
++    <string name="sg_recipe_snapshots_reset_selection">Clear selection</string>
++    <string name="sg_recipe_snapshots_compared">Comparison ready. Nothing was applied.</string>
++    <string name="sg_recipe_snapshots_result">Content differences</string>
++    <string name="sg_recipe_snapshots_family">The snapshots use different recipe formats. Missing keys may belong to only one format.</string>
++    <string name="sg_recipe_snapshots_diff_count">Added: %1$d · removed: %2$d · changed: %3$d</string>
++    <string name="sg_recipe_snapshots_requests">New capability requests: %1$d. These requests are not granted permissions.</string>
++    <string name="sg_recipe_snapshots_equal">No content differences.</string>
++    <string name="sg_recipe_snapshots_absent">not present</string>
++    <string name="sg_recipe_snapshots_change">Before: %1$s · after: %2$s</string>
++    <string name="sg_recipe_snapshots_truncated">Showing the first %1$d of %2$d changes. Open either snapshot to read its full text.</string>
++    <string name="sg_recipe_snapshots_clear">Clear snapshot history</string>
++    <string name="sg_recipe_snapshots_clear_detail">Delete all %1$d snapshots? Recipes in the library, their state and their permissions stay unchanged.</string>
++    <string name="sg_recipe_snapshots_cleared">Snapshot history cleared. Library recipes were kept.</string>
++    <string name="sg_recipe_snapshots_delete">Delete snapshot</string>
++    <string name="sg_recipe_snapshots_delete_detail">Delete %1$s? The saved recipe in the library isn’t deleted.</string>
++    <string name="sg_recipe_snapshots_cancel">Cancel</string>
++    <string name="sg_recipe_snapshots_provenance">A manually captured local copy of declarative text. A snapshot does not verify its author or grant permissions.</string>
++    <string name="sg_recipe_snapshots_text">Saved text</string>
++    <string name="sg_recipe_snapshots_in_memory">Open editable copy</string>
++    <string name="sg_recipe_snapshots_draft">Temporary snapshot draft</string>
++    <string name="sg_recipe_snapshots_draft_notice">This editor changes only a draft in memory. It does not import or enable the recipe. Closing the editor discards the draft.</string>
++    <string name="sg_recipe_snapshots_draft_input">Editable declarative text</string>
++    <string name="sg_recipe_snapshots_validate">Check structure</string>
++    <string name="sg_recipe_snapshots_valid">Structure accepted. No actions or permissions were applied.</string>
++    <string name="sg_recipe_snapshots_error_line">Line %1$d: %2$s</string>
++    <string name="sg_recipe_snapshots_more_errors">There are more messages. Fix the shown issues and check again.</string>
++    <string name="sg_recipe_snapshots_invalid">This recipe no longer passes the local declarative format check.</string>
++    <string name="sg_recipe_snapshots_duplicate">An identical snapshot of this recipe is already saved.</string>
++    <string name="sg_recipe_snapshots_limit">The snapshot limit has been reached. Delete an old snapshot before creating another.</string>
++    <string name="sg_recipe_snapshots_stale">The underlying library version or history changed. Reload before proceeding.</string>
++    <string name="sg_recipe_snapshots_corrupt">This snapshot history can’t be read by this version. It wasn’t changed.</string>
++    <string name="sg_recipe_snapshots_io">Could not complete the local snapshot operation. Reload to see the latest state.</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_recipe_snapshots.xml
+@@ -0,0 +1,66 @@
++<resources>
++    <string name="sg_recipe_snapshots_title">Снимки наборов</string>
++    <string name="sg_recipe_snapshots_summary">Вручную сохраняйте и сравнивайте копии локальных наборов.</string>
++    <string name="sg_recipe_snapshots_intro">Ничего не записывается автоматически. Снимок хранит копию сохранённого текста и его версию, но не доверие и не разрешения.</string>
++    <string name="sg_recipe_snapshots_capture">Создать снимок</string>
++    <string name="sg_recipe_snapshots_capture_detail">Сохранить личную копию «%1$s», версия %2$d? Создание снимка не включает набор.</string>
++    <string name="sg_recipe_snapshots_source">Выберите набор из библиотеки</string>
++    <string name="sg_recipe_snapshots_source_empty">Сначала сохраните набор в локальной библиотеке.</string>
++    <string name="sg_recipe_snapshots_save">Сохранить снимок</string>
++    <string name="sg_recipe_snapshots_saved">Снимок сохранён. Набор и его разрешения не менялись.</string>
++    <string name="sg_recipe_snapshots_loading">Читаю локальные снимки…</string>
++    <string name="sg_recipe_snapshots_search">Поиск по номеру, дате, версии или формату</string>
++    <string name="sg_recipe_snapshots_newest">Порядок: сначала новые</string>
++    <string name="sg_recipe_snapshots_oldest">Порядок: сначала старые</string>
++    <string name="sg_recipe_snapshots_retry">Загрузить снимки заново</string>
++    <string name="sg_recipe_snapshots_empty">Снимков пока нет. Создайте снимок сохранённого набора.</string>
++    <string name="sg_recipe_snapshots_no_matches">Снимки по фильтру не найдены.</string>
++    <string name="sg_recipe_snapshots_count">Снимки: %1$d из %2$d</string>
++    <string name="sg_recipe_snapshots_name">Снимок №%1$d</string>
++    <string name="sg_recipe_snapshots_meta">%1$s · %2$s · версия в библиотеке %3$d</string>
++    <string name="sg_recipe_snapshots_revision">Версия в библиотеке при создании: %1$d</string>
++    <string name="sg_recipe_snapshots_marked_before">Выбран как «До»</string>
++    <string name="sg_recipe_snapshots_marked_after">Выбран как «После»</string>
++    <string name="sg_recipe_snapshots_details">Содержание снимка</string>
++    <string name="sg_recipe_snapshots_open_named">Открыть: %1$s</string>
++    <string name="sg_recipe_snapshots_compare">Сравнить два снимка</string>
++    <string name="sg_recipe_snapshots_before">До: %1$s</string>
++    <string name="sg_recipe_snapshots_after">После: %1$s</string>
++    <string name="sg_recipe_snapshots_choose">выбрать снимок</string>
++    <string name="sg_recipe_snapshots_pick_before">Выберите снимок «До»</string>
++    <string name="sg_recipe_snapshots_pick_after">Выберите снимок «После»</string>
++    <string name="sg_recipe_snapshots_need_two">Нужны два разных снимка.</string>
++    <string name="sg_recipe_snapshots_compare_run">Сравнить</string>
++    <string name="sg_recipe_snapshots_reset_selection">Сбросить выбор</string>
++    <string name="sg_recipe_snapshots_compared">Сравнение готово. Ничего не применено.</string>
++    <string name="sg_recipe_snapshots_result">Различия содержимого</string>
++    <string name="sg_recipe_snapshots_family">Форматы снимков отличаются. Отсутствующие ключи могут относиться только к одному формату.</string>
++    <string name="sg_recipe_snapshots_diff_count">Добавлено: %1$d · удалено: %2$d · изменено: %3$d</string>
++    <string name="sg_recipe_snapshots_requests">Новых запросов возможностей: %1$d. Запросы не выдают разрешения.</string>
++    <string name="sg_recipe_snapshots_equal">Различий в содержимом нет.</string>
++    <string name="sg_recipe_snapshots_absent">нет значения</string>
++    <string name="sg_recipe_snapshots_change">До: %1$s · после: %2$s</string>
++    <string name="sg_recipe_snapshots_truncated">Показаны первые %1$d из %2$d изменений. Полный текст доступен в каждом снимке.</string>
++    <string name="sg_recipe_snapshots_clear">Очистить историю снимков</string>
++    <string name="sg_recipe_snapshots_clear_detail">Удалить все снимки (%1$d)? Наборы в библиотеке, их состояние и разрешения не изменятся.</string>
++    <string name="sg_recipe_snapshots_cleared">История снимков очищена. Наборы в библиотеке сохранены.</string>
++    <string name="sg_recipe_snapshots_delete">Удалить снимок</string>
++    <string name="sg_recipe_snapshots_delete_detail">Удалить %1$s? Сохранённый набор в библиотеке не удалится.</string>
++    <string name="sg_recipe_snapshots_cancel">Отмена</string>
++    <string name="sg_recipe_snapshots_provenance">Локальная копия декларативного текста, созданная вручную. Снимок не подтверждает автора и не выдаёт разрешения.</string>
++    <string name="sg_recipe_snapshots_text">Сохранённый текст</string>
++    <string name="sg_recipe_snapshots_in_memory">Открыть копию для правки</string>
++    <string name="sg_recipe_snapshots_draft">Временная копия снимка</string>
++    <string name="sg_recipe_snapshots_draft_notice">Редактор меняет только черновик в памяти. Он не импортирует и не включает набор. При закрытии черновик теряется.</string>
++    <string name="sg_recipe_snapshots_draft_input">Редактируемый декларативный текст</string>
++    <string name="sg_recipe_snapshots_validate">Проверить структуру</string>
++    <string name="sg_recipe_snapshots_valid">Структура принята. Действия не запускались, разрешения не выданы.</string>
++    <string name="sg_recipe_snapshots_error_line">Строка %1$d: %2$s</string>
++    <string name="sg_recipe_snapshots_more_errors">Есть и другие сообщения. Исправьте показанные ошибки и повторите проверку.</string>
++    <string name="sg_recipe_snapshots_invalid">Набор не прошёл локальную проверку декларативного формата.</string>
++    <string name="sg_recipe_snapshots_duplicate">Такой снимок этого набора уже сохранён.</string>
++    <string name="sg_recipe_snapshots_limit">Достигнут лимит снимков. Перед созданием нового удалите старый.</string>
++    <string name="sg_recipe_snapshots_stale">Версия в библиотеке или история изменилась. Перед продолжением загрузите список заново.</string>
++    <string name="sg_recipe_snapshots_corrupt">Эта версия SafeGram не может прочитать историю снимков. История не изменена.</string>
++    <string name="sg_recipe_snapshots_io">Не удалось завершить локальную операцию со снимками. Загрузите список, чтобы обновить состояние.</string>
++</resources>
+--- /dev/null
++++ b/Tools/safegram-tests/SafeGramSnapshotQueryTest.kt
+@@ -0,0 +1,23 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe
++
++fun main() {
++    val label = "Снимок №42"
++    val protocol = "safegram-visual-v3"
++    val time = "21 дек. 2026, 10:30"
++    val version = "7"
++    val sample = arrayOf(label, protocol, time, version)
++    fun matches(query: String) = SafeGramSnapshotQuery(query).matches(*sample)
++    check(matches(""))
++    check(matches(" СНИМОК  42 "))
++    check(matches("visual дек."))
++    check(matches("Ｖ３"))
++    check(matches("7 10:30"))
++    check(matches("42\u00A0SAFEGRAM"))
++    check(!matches("43"))
++    check(!matches("script"))
++    check(!matches("shelfId"))
++    check(matches(" ".repeat(SafeGramSnapshotQuery.MAX) + "ignored"))
++    check(!matches("q".repeat(128)))
++    println("PASS: 11 display-label search cases, Russian/English, compound query, unicode and length bound")
++}
+
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -69,7 +69,7 @@
+     enum class PreferenceItem {
+         STYLE, INVENTORY, IMPORT, REMOVE_HOOKS, GRANT_HOOKS, REVOKE_HOOKS, SCREENS, DRAFTS, VISUAL,
+         REMOVE_DRAFTS, REMOVE_VISUAL, CHECK_LOCAL, CHECK_PYTHON, CHECK_DEX, REMOVE_RUNTIME,
+-        DEVELOPER, DIAGNOSTICS, WALLPAPER_PICK, WALLPAPER_REMOVE, REVOKE_DRAFTS, REVOKE_VISUAL, CATALOG, EXPLORER, RECIPE_EDITOR, PERMISSION_HISTORY, RECIPE_SHELF, RECIPE_BACKUP, TEXT_WORKSHOP, RECIPE_COMPARE, RECIPE_BUILDER, PERMISSION_MATRIX;
++        DEVELOPER, DIAGNOSTICS, WALLPAPER_PICK, WALLPAPER_REMOVE, REVOKE_DRAFTS, REVOKE_VISUAL, CATALOG, EXPLORER, RECIPE_EDITOR, PERMISSION_HISTORY, RECIPE_SHELF, RECIPE_BACKUP, TEXT_WORKSHOP, RECIPE_COMPARE, RECIPE_BUILDER, PERMISSION_MATRIX, DRAFT_OUTLINE, ANDROID_PERMISSIONS, RECIPE_SNAPSHOTS;
+         val id: Int get() = ordinal + 1
+     }
+ 
+@@ -164,8 +164,11 @@
+         if (Build.VERSION.SDK_INT >= 26) {
+             items.add(uButton(PreferenceItem.RECIPE_SHELF, safeString(R.string.SafeGramRecipeShelfTitle), R.drawable.msg_fave))
+             items.add(uButton(PreferenceItem.RECIPE_BACKUP, safeString(R.string.SafeGramRecipeBackupTitle), R.drawable.msg_openin))
++            items.add(uButton(PreferenceItem.RECIPE_SNAPSHOTS, safeString(R.string.sg_recipe_snapshots_title), R.drawable.msg_fave))
+             items.add(uButton(PreferenceItem.RECIPE_COMPARE, safeString(R.string.SafeGramRecipeCompareTitle), R.drawable.outline_shield_check))
+         }
++        items.add(uButton(PreferenceItem.DRAFT_OUTLINE, safeString(R.string.SafeGramOutlineTitle), R.drawable.msg_discussion))
++        items.add(uButton(PreferenceItem.ANDROID_PERMISSIONS, safeString(R.string.SafeGramAndroidPermissionsTitle), R.drawable.outline_shield_check))
+         items.add(uButton(PreferenceItem.TEXT_WORKSHOP, safeString(R.string.SafeGramWorkshopTitle), R.drawable.msg_discussion))
+         items.add(uButton(PreferenceItem.PERMISSION_HISTORY, safeString(R.string.SafeGramPermissionHistoryTitle), R.drawable.outline_shield_check))
+         parentActivity?.let { activity ->
+@@ -353,6 +356,20 @@
+                 presentFragment(io.safegram.plugins.recipe.SafeGramRecipeBuilderActivity())
+                 return
+             }
++            PreferenceItem.DRAFT_OUTLINE.id -> {
++                presentFragment(io.safegram.plugins.draft.SafeGramDraftOutlineActivity())
++                return
++            }
++            PreferenceItem.ANDROID_PERMISSIONS.id -> {
++                presentFragment(io.safegram.permissions.SafeGramAndroidPermissionsActivity())
++                return
++            }
++            PreferenceItem.RECIPE_SNAPSHOTS.id -> {
++                if (Build.VERSION.SDK_INT >= 26) {
++                    presentFragment(io.safegram.plugins.recipe.SafeGramRecipeSnapshotsActivity())
++                }
++                return
++            }
+             PreferenceItem.PERMISSION_MATRIX.id -> {
+                 presentFragment(io.safegram.plugins.matrix.SafeGramPermissionMatrixActivity())
+                 return
