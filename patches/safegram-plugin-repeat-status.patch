@@ -1,0 +1,74 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/PluginLauncher.java b/TMessagesProj/src/main/java/io/safegram/plugins/PluginLauncher.java
+index 9aa7dc4..868ba79 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/PluginLauncher.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/PluginLauncher.java
+@@ -14,6 +14,7 @@ import android.os.IBinder;
+ import android.os.Looper;
+ import android.os.Process;
+ import android.os.RemoteException;
++import android.widget.Toast;
+ import io.safegram.SafeGramStrings;
+ import io.safegram.plugins.review.SafeGramImportReviewDialog;
+ import java.util.UUID;
+@@ -39,6 +40,7 @@ public final class PluginLauncher implements ServiceConnection {
+     private AlertDialog progress;
+     private boolean bound;
+     private boolean sent;
++    private boolean repeatNoticeShown;
+ 
+     private PluginLauncher(BaseFragment fragment, Activity activity, PluginProgram program) {
+         this.fragment = fragment;
+@@ -55,10 +57,10 @@ public final class PluginLauncher implements ServiceConnection {
+ 
+     public static void confirm(BaseFragment fragment, PluginProgram program, long review, Runnable save, boolean fromPinnedChannel) {
+         Activity activity = fragment.getParentActivity();
+-        if (activity == null || Build.VERSION.SDK_INT < 28 || active != null) return;
++        if (activity == null || Build.VERSION.SDK_INT < 28) return;
+         if (!canLaunch(program, review)) return;
+         PluginLauncher run = new PluginLauncher(fragment, activity, program);
+-        if (!run.current()) return;
++        if (!run.current() || run.reportBusy()) return;
+         final boolean extera = program.engine == PluginProgram.EXTERA;
+         final boolean officialOrigin = extera && fromPinnedChannel;
+         final String title = extera ? text(R.string.SafeGramExteraReviewTitle)
+@@ -90,8 +92,19 @@ public final class PluginLauncher implements ServiceConnection {
+                 && program.current(SafeAbilityGrants.developerMode(activity), SafeAbilityGrants.accessRevision());
+     }
+ 
++    /** Report a manual repeat without replacing the current run's progress or cancel control. */
++    private boolean reportBusy() {
++        PluginLauncher running = active;
++        if (running == null) return false;
++        if (running.slot == slot && running.account == account && !running.repeatNoticeShown) {
++            running.repeatNoticeShown = true;
++            Toast.makeText(activity.getApplicationContext(), text(R.string.SafeGramRunBusy), Toast.LENGTH_SHORT).show();
++        }
++        return true;
++    }
++
+     private void start() {
+-        if (active != null || !current()) return;
++        if (!current() || reportBusy()) return;
+         active = this;
+         progress = new AlertDialog.Builder(activity).setTitle(text(R.string.SafeGramRunWorking))
+                 .setMessage(program.name)
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_plugin_run_status.xml b/TMessagesProj/src/main/res/values-ru/safegram_plugin_run_status.xml
+new file mode 100644
+index 0000000..91d556a
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_plugin_run_status.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramRunBusy">Плагин уже запущен. Дождитесь результата или отмените текущий запуск.</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values/safegram_plugin_run_status.xml b/TMessagesProj/src/main/res/values/safegram_plugin_run_status.xml
+new file mode 100644
+index 0000000..8c7f92c
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_plugin_run_status.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramRunBusy">A plugin is already running. Wait for it to finish or cancel it.</string>
++</resources>

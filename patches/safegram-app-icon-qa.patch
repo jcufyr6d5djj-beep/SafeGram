@@ -1,0 +1,323 @@
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/appicons/AppIconController.java b/TMessagesProj/src/main/java/com/exteragram/messenger/appicons/AppIconController.java
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/appicons/AppIconController.java
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/appicons/AppIconController.java
+@@ -15,21 +15,28 @@
+ package com.exteragram.messenger.appicons;
+ 
+ import android.content.Context;
++import android.content.pm.ActivityInfo;
+ import android.content.pm.PackageManager;
+ 
+ import org.telegram.messenger.AndroidUtilities;
+ import org.telegram.messenger.ApplicationLoader;
++import org.telegram.messenger.FileLog;
+ import org.telegram.messenger.Utilities;
+ 
+ import java.util.ArrayList;
+ import java.util.Arrays;
+ import java.util.Collections;
+ import java.util.List;
++import java.util.concurrent.atomic.AtomicBoolean;
+ 
+ public final class AppIconController {
+ 
+     private static List<AppIcon> allIcons;
+-    private static AppIcon selectedIcon;
++    private static final String LAUNCH_ACTIVITY = "org.telegram.ui.LaunchActivity";
++    private static volatile AppIcon selectedIcon;
++    private static final AtomicBoolean applying = new AtomicBoolean();
++
++    public enum ApplyResult { APPLIED, UNAVAILABLE, FAILED, BUSY }
+ 
+     private AppIconController() {
+     }
+@@ -65,45 +72,89 @@
+         return icon != null ? icon : getAllIcons().get(0);
+     }
+ 
++    private static ActivityInfo launcherAlias(Context context, AppIcon icon) {
++        if (context == null || icon == null) return null;
++        try {
++            ActivityInfo info = context.getPackageManager().getActivityInfo(icon.getComponentName(context),
++                    PackageManager.MATCH_DISABLED_COMPONENTS);
++            return info != null && LAUNCH_ACTIVITY.equals(info.targetActivity) ? info : null;
++        } catch (PackageManager.NameNotFoundException | RuntimeException unavailable) {
++            return null;
++        }
++    }
++
++    public static boolean canChangeIcon(AppIcon icon) {
++        if (icon == null || !getAllIcons().contains(icon) || !icon.isAvailable()) return false;
++        Context context = ApplicationLoader.applicationContext;
++        AppIcon fallback = getDefaultIcon();
++        // Only builds that actually package the icon aliases can switch them.
++        return launcherAlias(context, fallback) != null && (icon == fallback || launcherAlias(context, icon) != null);
++    }
++
+     public static boolean isEnabled(AppIcon icon) {
+         Context context = ApplicationLoader.applicationContext;
+-        int state = context.getPackageManager().getComponentEnabledSetting(icon.getComponentName(context));
+-        return state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+-                || state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT && icon.isDefault();
++        ActivityInfo info = launcherAlias(context, icon);
++        if (info == null) return false;
++        try {
++            int state = context.getPackageManager().getComponentEnabledSetting(icon.getComponentName(context));
++            return state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
++                    || state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT && info.enabled;
++        } catch (RuntimeException unavailable) {
++            return false;
++        }
+     }
+ 
+     public static AppIcon getSelectedIcon() {
+-        if (selectedIcon == null) {
+-            for (AppIcon icon : getAllIcons()) {
+-                if (isEnabled(icon)) {
+-                    selectedIcon = icon;
+-                    break;
+-                }
+-            }
+-            if (selectedIcon == null) {
+-                selectedIcon = getDefaultIcon();
++        AppIcon selection = selectedIcon;
++        if (selection != null) return selection;
++        AppIcon fallback = getDefaultIcon();
++        if (launcherAlias(ApplicationLoader.applicationContext, fallback) == null) return fallback;
++        for (AppIcon icon : getAllIcons()) {
++            if (isEnabled(icon)) {
++                selectedIcon = icon;
++                return icon;
+             }
+         }
+-        return selectedIcon;
++        return fallback;
+     }
+ 
+-    public static void setIcon(AppIcon icon) {
+-        selectedIcon = icon;
++    public static void setIcon(AppIcon icon, Utilities.Callback<ApplyResult> callback) {
++        if (!applying.compareAndSet(false, true)) {
++            AndroidUtilities.runOnUIThread(() -> callback.run(ApplyResult.BUSY));
++            return;
++        }
+         final List<AppIcon> all = getAllIcons();
+-        Utilities.globalQueue.postRunnable(() -> applyIcon(icon, all));
++        Utilities.globalQueue.postRunnable(() -> {
++            ApplyResult result = applyIcon(icon, all);
++            AndroidUtilities.runOnUIThread(() -> {
++                selectedIcon = result == ApplyResult.APPLIED ? icon : null;
++                applying.set(false);
++                callback.run(result);
++            });
++        });
+     }
+ 
+-    private static void applyIcon(AppIcon icon, List<AppIcon> all) {
++    private static ApplyResult applyIcon(AppIcon icon, List<AppIcon> all) {
++        if (!canChangeIcon(icon)) return ApplyResult.UNAVAILABLE;
+         Context context = ApplicationLoader.applicationContext;
+-        PackageManager packageManager = context.getPackageManager();
+-        packageManager.setComponentEnabledSetting(icon.getComponentName(context),
+-                PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP);
+-        for (AppIcon other : all) {
+-            if (other == icon) {
+-                continue;
++        try {
++            PackageManager packageManager = context.getPackageManager();
++            packageManager.setComponentEnabledSetting(icon.getComponentName(context),
++                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP);
++            // Do not touch the existing launcher if enabling the requested alias did not take effect.
++            if (!isEnabled(icon)) return ApplyResult.FAILED;
++            for (AppIcon other : all) {
++                if (other != icon && isEnabled(other)) {
++                    packageManager.setComponentEnabledSetting(other.getComponentName(context),
++                            PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP);
++                    if (isEnabled(other)) return ApplyResult.FAILED;
++                }
+             }
+-            packageManager.setComponentEnabledSetting(other.getComponentName(context),
+-                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP);
++            return ApplyResult.APPLIED;
++        } catch (RuntimeException rejected) {
++            FileLog.e(rejected);
++            // A partial failure leaves the old launcher or the newly confirmed alias enabled.
++            return ApplyResult.FAILED;
+         }
+     }
+ 
+@@ -111,6 +162,7 @@
+         final List<AppIcon> all = getAllIcons();
+         final AppIcon fallback = getDefaultIcon();
+         Utilities.globalQueue.postRunnable(() -> {
++            if (!canChangeIcon(fallback)) return;
+             for (AppIcon icon : all) {
+                 if (isEnabled(icon)) {
+                     AndroidUtilities.runOnUIThread(() -> selectedIcon = icon);
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/appicons/AppIconPreviewLoader.java b/TMessagesProj/src/main/java/com/exteragram/messenger/appicons/AppIconPreviewLoader.java
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/appicons/AppIconPreviewLoader.java
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/appicons/AppIconPreviewLoader.java
+@@ -244,6 +244,13 @@
+         try {
+             Bitmap result = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+             Canvas canvas = new Canvas(result);
++            if (icon.isDefault() && !AppIconController.canChangeIcon(icon)) {
++                int installedIcon = ApplicationLoader.applicationContext.getApplicationInfo().icon;
++                if (installedIcon != 0) {
++                    draw(canvas, installedIcon, new Rect(0, 0, size, size));
++                    return result;
++                }
++            }
+             int inset = size / 4;
+             Rect bounds = new Rect(-inset, -inset, size + inset, size + inset);
+ 
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/appicons/ui/AppIconsActivity.java b/TMessagesProj/src/main/java/com/exteragram/messenger/appicons/ui/AppIconsActivity.java
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/appicons/ui/AppIconsActivity.java
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/appicons/ui/AppIconsActivity.java
+@@ -48,6 +48,8 @@
+ 
+ import com.exteragram.messenger.utils.ui.UIUtil;
+ 
++import io.safegram.SafeGramStrings;
++
+ import org.telegram.messenger.AndroidUtilities;
+ import org.telegram.messenger.R;
+ import org.telegram.ui.ActionBar.ActionBar;
+@@ -55,6 +57,7 @@
+ import org.telegram.ui.ActionBar.EdgeToEdgeSupportMode;
+ import org.telegram.ui.ActionBar.Theme;
+ import org.telegram.ui.Components.Bulletin;
++import org.telegram.ui.Components.BulletinFactory;
+ import org.telegram.ui.Components.CubicBezierInterpolator;
+ import org.telegram.ui.Components.LayoutHelper;
+ import org.telegram.ui.Components.UItem;
+@@ -87,6 +90,7 @@
+ 
+     private AppIcon appliedIcon;
+     private AppIcon previewIcon;
++    private boolean applyingIcon;
+ 
+     private int heroHeight;
+     private int bottomInset;
+@@ -106,6 +110,7 @@
+ 
+     @Override
+     public View createView(Context context) {
++        applyingIcon = false;
+         appliedIcon = AppIconController.getSelectedIcon();
+         previewIcon = appliedIcon;
+         backgroundColor = AppIconPreviewLoader.getAccentTint(previewIcon);
+@@ -246,25 +251,77 @@
+         }
+     }
+ 
++    @Override
++    public void onResume() {
++        super.onResume();
++        if (contentView == null || applyingIcon) return;
++        appliedIcon = AppIconController.getSelectedIcon();
++        updateButton(false);
++    }
++
+     private void onButtonClick() {
+-        if (previewIcon == null) {
+-            return;
+-        }
++        if (previewIcon == null || applyingIcon) return;
+         if (previewIcon == appliedIcon) {
+             finishFragment();
+             return;
+         }
+-        AppIconController.setIcon(previewIcon);
+-        appliedIcon = previewIcon;
+-        updateButton(true);
+-        Bulletin.make(this, new AppIconBulletinLayout(getContext(), appliedIcon, getResourceProvider()), Bulletin.DURATION_SHORT).show();
++        if (!AppIconController.canChangeIcon(previewIcon)) {
++            showIconNotice(R.string.SafeGramAppIconUnavailable);
++            return;
++        }
++        final ContentView owner = contentView;
++        final AppIcon requested = previewIcon;
++        applyingIcon = true;
++        updateButton(false);
++        AppIconController.setIcon(requested, result -> {
++            if (isFinished) return;
++            if (contentView != owner) {
++                if (!applyingIcon) {
++                    appliedIcon = AppIconController.getSelectedIcon();
++                    updateButton(false);
++                }
++                return;
++            }
++            applyingIcon = false;
++            appliedIcon = AppIconController.getSelectedIcon();
++            updateButton(true);
++            if (!canShowIconNotice()) return;
++            if (result == AppIconController.ApplyResult.APPLIED && appliedIcon == requested) {
++                Bulletin.make(this, new AppIconBulletinLayout(getContext(), appliedIcon, getResourceProvider()), Bulletin.DURATION_SHORT).show();
++            } else {
++                showIconNotice(switch (result) {
++                    case UNAVAILABLE -> R.string.SafeGramAppIconUnavailable;
++                    case BUSY -> R.string.SafeGramAppIconBusy;
++                    default -> R.string.SafeGramAppIconChangeFailed;
++                });
++            }
++        });
++    }
++
++    private boolean canShowIconNotice() {
++        return !isPaused() && isLastFragment() && getParentActivity() != null && BulletinFactory.canShowBulletin(this);
++    }
++
++    private void showIconNotice(int text) {
++        if (canShowIconNotice()) {
++            BulletinFactory.of(this).createSimpleBulletin(R.raw.info, SafeGramStrings.text(text), 4).show();
++        }
+     }
+ 
+     private void updateButton(boolean animated) {
+-        if (button == null) {
+-            return;
++        if (button == null) return;
++        button.setEnabled(!applyingIcon);
++        CharSequence title;
++        if (applyingIcon) {
++            title = SafeGramStrings.text(R.string.SafeGramAppIconApplying);
++        } else if (previewIcon == appliedIcon) {
++            title = getString(R.string.AppIconsKeep);
++        } else if (!AppIconController.canChangeIcon(previewIcon)) {
++            title = SafeGramStrings.text(R.string.SafeGramAppIconPreviewOnly);
++        } else {
++            title = getString(R.string.Select);
+         }
+-        button.setText(getString(previewIcon == appliedIcon ? R.string.AppIconsKeep : R.string.Select), animated);
++        button.setText(title, animated);
+     }
+ 
+     private void animateBackgroundColor(int color) {
+diff --git a/TMessagesProj/src/main/res/values/safegram_app_icon.xml b/TMessagesProj/src/main/res/values/safegram_app_icon.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_app_icon.xml
+@@ -0,0 +1,8 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramAppIconPreviewOnly">Preview only</string>
++    <string name="SafeGramAppIconUnavailable">This build can preview this icon but cannot set it on the home screen.</string>
++    <string name="SafeGramAppIconApplying">Changing icon…</string>
++    <string name="SafeGramAppIconChangeFailed">Android could not finish changing the icon. Check the home screen or try again.</string>
++    <string name="SafeGramAppIconBusy">An icon change is already in progress.</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_app_icon.xml b/TMessagesProj/src/main/res/values-ru/safegram_app_icon.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_app_icon.xml
+@@ -0,0 +1,8 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramAppIconPreviewOnly">Только предпросмотр</string>
++    <string name="SafeGramAppIconUnavailable">В этой сборке значок можно посмотреть, но нельзя установить на главный экран.</string>
++    <string name="SafeGramAppIconApplying">Меняем значок…</string>
++    <string name="SafeGramAppIconChangeFailed">Android не смог завершить смену значка. Проверь главный экран или попробуй ещё раз.</string>
++    <string name="SafeGramAppIconBusy">Смена значка уже запущена.</string>
++</resources>
