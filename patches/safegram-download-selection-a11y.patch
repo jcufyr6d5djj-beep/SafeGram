@@ -1,0 +1,189 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/SharedDocumentCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/SharedDocumentCell.java
+index 0c33a54..ebbaf22 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/SharedDocumentCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/SharedDocumentCell.java
+@@ -385,6 +385,11 @@ public class SharedDocumentCell extends FrameLayout implements Theme.Colorable,
+         }
+     }
+ 
++    /** The name already bound to this row; does not inspect the underlying file. */
++    public CharSequence getDisplayedDocumentName() {
++        return nameTextView.getText();
++    }
++
+     public void setChecked(boolean checked, boolean animated) {
+         if (checkBox.getVisibility() != VISIBLE) {
+             checkBox.setVisibility(VISIBLE);
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/SearchDownloadsContainer.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/SearchDownloadsContainer.java
+index 05fff22..74b8f0a 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/SearchDownloadsContainer.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/SearchDownloadsContainer.java
+@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
+ import android.app.Activity;
+ import android.content.Context;
+ import android.graphics.Canvas;
++import android.os.Bundle;
+ import android.text.SpannableString;
+ import android.text.Spanned;
+ import android.text.TextUtils;
+@@ -45,6 +46,7 @@ import org.telegram.ui.PhotoViewer;
+ import org.telegram.ui.PremiumPreviewFragment;
+ 
+ import java.util.ArrayList;
++import java.util.List;
+ 
+ @SuppressLint("ViewConstructor")
+ public class SearchDownloadsContainer extends FrameLayout implements NotificationCenter.NotificationCenterDelegate {
+@@ -124,13 +126,7 @@ public class SearchDownloadsContainer extends FrameLayout implements Notificatio
+                 return;
+             }
+             if (uiCallback.actionModeShowing()) {
+-                uiCallback.toggleItemSelection(messageObject, view, 0);
+-
+-                messageHashIdTmp.set(messageObject.getId(), messageObject.getDialogId());
+-                adapter.notifyItemChanged(position);
+-                if (!uiCallback.actionModeShowing()) {
+-                    adapter.notifyItemRangeChanged(0, adapter.getItemCount());
+-                }
++                toggleDownloadSelection(messageObject, view, position);
+                 return;
+             }
+ 
+@@ -513,6 +509,65 @@ public class SearchDownloadsContainer extends FrameLayout implements Notificatio
+         update(false);
+     }
+ 
++    private boolean isDownloadSelectionMode() {
++        return uiCallback != null && uiCallback.actionModeShowing();
++    }
++
++    private void toggleDownloadSelection(MessageObject messageObject, View view, int position) {
++        uiCallback.toggleItemSelection(messageObject, view, 0);
++        messageHashIdTmp.set(messageObject.getId(), messageObject.getDialogId());
++        adapter.notifyItemChanged(position);
++        if (!uiCallback.actionModeShowing()) {
++            adapter.notifyItemRangeChanged(0, adapter.getItemCount());
++        }
++    }
++
++    private MessageObject getBoundSelectionItem(View row, MessageObject bound) {
++        if (bound == null || !isDownloadSelectionMode() || row.getParent() != recyclerListView
++                || !row.isAttachedToWindow()) {
++            return null;
++        }
++        final int position = recyclerListView.getChildAdapterPosition(row);
++        if (position == RecyclerView.NO_POSITION || position >= adapter.getItemCount()) {
++            return null;
++        }
++        final MessageObject current = adapter.getMessage(position);
++        // Message IDs can repeat across dialogs; refuse a stale or recycled row.
++        return current != null && current.getId() == bound.getId()
++                && current.getDialogId() == bound.getDialogId() ? current : null;
++    }
++
++    private boolean performAccessibleSelection(View row, MessageObject bound) {
++        final MessageObject current = getBoundSelectionItem(row, bound);
++        if (current == null) return false;
++        toggleDownloadSelection(current, row, recyclerListView.getChildAdapterPosition(row));
++        return true;
++    }
++
++    private void describeAccessibleSelection(View row, MessageObject bound, AccessibilityNodeInfo info) {
++        if (!isDownloadSelectionMode()) return;
++        // Remove the media cell's Play/Download action in selection mode (including on unchecked rows).
++        final List<AccessibilityNodeInfo.AccessibilityAction> actions = info.getActionList();
++        for (int i = actions.size() - 1; i >= 0; i--) {
++            final AccessibilityNodeInfo.AccessibilityAction action = actions.get(i);
++            if (action.getId() == AccessibilityNodeInfo.ACTION_CLICK) info.removeAction(action);
++        }
++        final MessageObject current = getBoundSelectionItem(row, bound);
++        if (current == null) {
++            info.setClickable(false);
++            info.setEnabled(false);
++            return;
++        }
++        final boolean selected = uiCallback.isSelected(
++                new FilteredSearchView.MessageHashId(current.getId(), current.getDialogId()));
++        info.setClassName(android.widget.CheckBox.class.getName());
++        info.setCheckable(true);
++        info.setChecked(selected);
++        info.setClickable(true);
++        info.addAction(new AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK,
++                LocaleController.getString(selected ? R.string.Deselect : R.string.Select)));
++    }
++
+     private class DownloadsAdapter extends RecyclerListView.SelectionAdapter {
+ 
+         @NonNull
+@@ -525,13 +580,7 @@ public class SearchDownloadsContainer extends FrameLayout implements Notificatio
+                 Cell sharedDocumentCell = new Cell(parent.getContext());
+                 view = sharedDocumentCell;
+             } else {
+-                SharedAudioCell sharedAudioCell = new SharedAudioCell(parent.getContext()) {
+-                    @Override
+-                    public boolean needPlayMessage(MessageObject messageObject) {
+-                        return MediaController.getInstance().playMessage(messageObject);
+-                    }
+-                };
+-                view = sharedAudioCell;
++                view = new DownloadAudioCell(parent.getContext());
+             }
+             view.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+             return new RecyclerListView.Holder(view);
+@@ -660,6 +709,37 @@ public class SearchDownloadsContainer extends FrameLayout implements Notificatio
+         }
+     }
+ 
++    private class DownloadAudioCell extends SharedAudioCell {
++        DownloadAudioCell(Context context) {
++            super(context);
++        }
++
++        @Override
++        public boolean needPlayMessage(MessageObject messageObject) {
++            return MediaController.getInstance().playMessage(messageObject);
++        }
++
++        @Override
++        public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
++            final MessageObject message = getMessage();
++            if (message == null) {
++                info.setEnabled(false);
++                return;
++            }
++            super.onInitializeAccessibilityNodeInfo(info);
++            describeAccessibleSelection(this, message, info);
++        }
++
++        @Override
++        public boolean performAccessibilityAction(int action, Bundle arguments) {
++            if (action == AccessibilityNodeInfo.ACTION_CLICK && isDownloadSelectionMode()) {
++                // Never fall back to playback/downloading when a selected-mode holder is stale.
++                return performAccessibleSelection(this, getMessage());
++            }
++            return super.performAccessibilityAction(action, arguments);
++        }
++    }
++
+     private class Cell extends FrameLayout {
+ 
+         SharedDocumentCell sharedDocumentCell;
+@@ -675,6 +755,18 @@ public class SearchDownloadsContainer extends FrameLayout implements Notificatio
+         public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
+             super.onInitializeAccessibilityNodeInfo(info);
+             sharedDocumentCell.onInitializeAccessibilityNodeInfo(info);
++            if (isDownloadSelectionMode()) {
++                info.setText(sharedDocumentCell.getDisplayedDocumentName());
++            }
++            describeAccessibleSelection(this, sharedDocumentCell.getMessage(), info);
++        }
++
++        @Override
++        public boolean performAccessibilityAction(int action, Bundle arguments) {
++            if (action == AccessibilityNodeInfo.ACTION_CLICK && isDownloadSelectionMode()) {
++                return performAccessibleSelection(this, sharedDocumentCell.getMessage());
++            }
++            return super.performAccessibilityAction(action, arguments);
+         }
+     }
+ 

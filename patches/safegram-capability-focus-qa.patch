@@ -1,0 +1,200 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/explorer/SafeGramCapabilityExplorerActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/explorer/SafeGramCapabilityExplorerActivity.kt
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/explorer/SafeGramCapabilityExplorerActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/explorer/SafeGramCapabilityExplorerActivity.kt
+@@ -3,6 +3,11 @@
+ 
+ import android.content.Context
+ import android.content.res.ColorStateList
++import android.graphics.Color
++import android.graphics.drawable.ColorDrawable
++import android.graphics.drawable.GradientDrawable
++import android.graphics.drawable.StateListDrawable
++import android.os.Build
+ import android.os.Bundle
+ import android.text.InputFilter
+ import android.util.TypedValue
+@@ -10,7 +15,8 @@
+ import android.view.View
+ import android.widget.Button
+ import android.widget.EditText
+-import android.widget.TextView
++import androidx.core.graphics.ColorUtils
++import androidx.recyclerview.widget.RecyclerView
+ import org.telegram.ui.Components.RecyclerListView
+ import org.telegram.ui.Components.UniversalRecyclerView
+ import com.exteragram.messenger.preferences.BasePreferencesActivity
+@@ -31,6 +37,8 @@
+ 
+ /** Read-only documentation of the app's fixed capability catalog. */
+ class SafeGramCapabilityExplorerActivity : BasePreferencesActivity() {
++    private data class Disclosure(val owner: SafeGramCapabilityExplorerActivity, val rowId: Int)
++
+     private var category = Category.ALL
+     private var query = ""
+     private var restoringSearch = false
+@@ -134,13 +142,14 @@
+                     id = FIRST_ENTRY + entry.rowId
+                     text = entry.name
+                     iconResId = icon(group)
++                    object2 = Disclosure(this@SafeGramCapabilityExplorerActivity, entry.rowId)
+                 })
+             }
+         }
+     }
+ 
+     override fun onClick(item: UItem, view: View, position: Int, x: Float, y: Float) {
+-        val activity = parentActivity ?: return
++        if (parentActivity == null) return
+         when (item.id) {
+             OPEN_SEARCH -> {
+                 actionBar.openSearchField(query, true)
+@@ -163,10 +172,18 @@
+                 return
+             }
+         }
+-        val selected = index?.byRowId(item.id - FIRST_ENTRY) ?: return
+-        // Only open a row still present under the current filter.
+-        if (index?.search(category, query)?.contains(selected) != true) return
+-        AndroidUtilities.hideKeyboard(view.findFocus() ?: actionBar.findFocus() ?: view)
++        openDetails(item.id - FIRST_ENTRY, view)
++    }
++
++    private fun openDetails(rowId: Int, anchor: View) {
++        val activity = parentActivity ?: return
++        if (isPaused() || isFinished || activity.isFinishing || activity.isDestroyed ||
++            !anchor.isEnabled || !anchor.isAttachedToWindow || !anchor.isShown) return
++        val catalog = index ?: return
++        val selected = catalog.byRowId(rowId) ?: return
++        // The same fixed catalog and current filter apply to touch, keys and TalkBack.
++        if (selected !in catalog.search(category, query)) return
++        AndroidUtilities.hideKeyboard(anchor.findFocus() ?: actionBar.findFocus() ?: anchor)
+         showDialog(AlertDialog.Builder(activity, resourceProvider)
+             .setTitle(selected.name)
+             .setMessage(details(selected))
+@@ -209,8 +226,30 @@
+ 
+     /** A recycled row wraps at the system font scale instead of cropping names in fixed-height TextCell. */
+     private class ExplorerRow(context: Context, private val provider: Theme.ResourcesProvider?) :
+-        TextView(context), Theme.Colorable {
++        Button(context), Theme.Colorable {
++        private val focusOutline = GradientDrawable().apply {
++            cornerRadius = AndroidUtilities.dp(10f).toFloat()
++            setColor(Color.TRANSPARENT)
++        }
++        private val pressed = GradientDrawable().apply { cornerRadius = AndroidUtilities.dp(10f).toFloat() }
++        private var currentId = RecyclerView.NO_POSITION
++
+         init {
++            isAllCaps = false
++            isFocusable = true
++            stateListAnimator = null
++            backgroundTintList = null
++            if (Build.VERSION.SDK_INT >= 26) defaultFocusHighlightEnabled = false
++            setSingleLine(false)
++            setHorizontallyScrolling(false)
++            maxLines = Int.MAX_VALUE
++            ellipsize = null
++            background = StateListDrawable().apply {
++                addState(intArrayOf(-android.R.attr.state_enabled), ColorDrawable(Color.TRANSPARENT))
++                addState(intArrayOf(android.R.attr.state_focused), focusOutline)
++                addState(intArrayOf(android.R.attr.state_pressed), pressed)
++                addState(intArrayOf(), ColorDrawable(Color.TRANSPARENT))
++            }
+             val side = AndroidUtilities.dp(16f)
+             val vertical = AndroidUtilities.dp(11f)
+             minHeight = AndroidUtilities.dp(54f)
+@@ -222,9 +261,26 @@
+             updateColors()
+         }
+ 
+-        override fun getAccessibilityClassName(): CharSequence = Button::class.java.name
++        fun bind(item: UItem, reveal: (ExplorerRow) -> Unit) {
++            if (currentId != item.id) {
++                // A key press begun on a recycled row must not activate the replacement item.
++                cancelPendingInputEvents()
++                isPressed = false
++                currentId = item.id
++            }
++            text = item.text
++            contentDescription = SafeGramStrings.format(R.string.SafeGramExplorerOpenDetails, item.text)
++            setOnClickListener { reveal(this) }
++        }
+ 
+         override fun updateColors() {
++            val surface = ColorUtils.compositeColors(Theme.getColor(Theme.key_windowBackgroundWhite, provider),
++                ColorUtils.setAlphaComponent(Theme.getColor(Theme.key_windowBackgroundGray, provider), 255))
++            val accent = ColorUtils.compositeColors(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, provider), surface)
++            val outline = if (ColorUtils.calculateContrast(accent, surface) >= 3) accent else
++                if (ColorUtils.calculateContrast(Color.BLACK, surface) >= ColorUtils.calculateContrast(Color.WHITE, surface)) Color.BLACK else Color.WHITE
++            focusOutline.setStroke(AndroidUtilities.dp(2f), outline)
++            pressed.setColor(Theme.getColor(Theme.key_listSelector, provider))
+             setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, provider))
+             compoundDrawableTintList = ColorStateList.valueOf(
+                 Theme.getColor(Theme.key_windowBackgroundWhiteGrayIcon, provider),
+@@ -240,7 +296,16 @@
+         override fun bindView(view: View, item: UItem, divider: Boolean, adapter: UniversalAdapter,
+             listView: UniversalRecyclerView?) {
+             val row = view as ExplorerRow
+-            row.text = item.text
++            val route = item.object2 as? Disclosure
++            row.bind(item) { anchor ->
++                val owner = listView ?: return@bind
++                if (route == null || owner.adapter !== adapter || !anchor.isAttachedToWindow) return@bind
++                val position = owner.getChildAdapterPosition(anchor)
++                if (position == RecyclerView.NO_POSITION) return@bind
++                val live = adapter.getItem(position) ?: return@bind
++                if (live.id != item.id || live.object2 != route) return@bind
++                route.owner.openDetails(route.rowId, anchor)
++            }
+             row.setCompoundDrawablesRelativeWithIntrinsicBounds(item.iconResId, 0, 0, 0)
+             row.updateColors()
+         }
+diff --git a/Tools/safegram-tests/check-safegram-capability-disclosure.py b/Tools/safegram-tests/check-safegram-capability-disclosure.py
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram-tests/check-safegram-capability-disclosure.py
+@@ -0,0 +1,28 @@
++"""Source contract: native disclosure route, stale-row guards, and read-only detail."""
++from pathlib import Path
++import sys
++import xml.etree.ElementTree as ET
++
++repo = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[2]
++main = repo / "TMessagesProj/src/main"
++ui = (main / "java/io/safegram/plugins/explorer/SafeGramCapabilityExplorerActivity.kt").read_text()
++row = ui.split("private class ExplorerRow", 1)[1].split("private class RowFactory", 1)[0]
++binding = ui.split("private class RowFactory", 1)[1]
++route = ui.split("private fun openDetails(", 1)[1].split("private fun details(", 1)[0]
++assert "Button(context), Theme.Colorable" in row
++assert "isFocusable = true" in row and "setOnClickListener { reveal(this) }" in row
++assert "state_focused" in row and "focusOutline.setStroke" in row
++assert "cancelPendingInputEvents()" in row and "isPressed = false" in row
++assert "maxLines = Int.MAX_VALUE" in row and "SafeGramExplorerOpenDetails" in row
++assert "position == RecyclerView.NO_POSITION" in binding and "owner.adapter !== adapter" in binding
++assert "live.id != item.id || live.object2 != route" in binding
++assert "route.owner.openDetails(route.rowId, anchor)" in binding
++assert "openDetails(item.id - FIRST_ENTRY, view)" in ui
++assert "!anchor.isEnabled" in route and "isPaused()" in route
++assert "selected !in catalog.search(category, query)" in route
++assert "showDialog(" in route and "SafeGramExplorerClose" in route
++assert not any(write in route for write in (".edit()", ".apply()", ".commit()", "setPermission(", "sendRequest("))
++for folder, expected in (("values", "Open details: %1$s"), ("values-ru", "Открыть описание: %1$s")):
++    label = ET.parse(main / "res" / folder / "safegram_capability_disclosure.xml").getroot().find("string")
++    assert label is not None and label.attrib["name"] == "SafeGramExplorerOpenDetails" and label.text == expected
++print("Capability disclosure button semantics, focused outline, recycled view/filter guards and RU/EN read-only dialog passed")
+diff --git a/TMessagesProj/src/main/res/values/safegram_capability_disclosure.xml b/TMessagesProj/src/main/res/values/safegram_capability_disclosure.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_capability_disclosure.xml
+@@ -0,0 +1,3 @@
++<resources>
++    <string name="SafeGramExplorerOpenDetails">Open details: %1$s</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_capability_disclosure.xml b/TMessagesProj/src/main/res/values-ru/safegram_capability_disclosure.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_capability_disclosure.xml
+@@ -0,0 +1,3 @@
++<resources>
++    <string name="SafeGramExplorerOpenDetails">Открыть описание: %1$s</string>
++</resources>

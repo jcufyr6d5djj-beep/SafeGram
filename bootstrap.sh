@@ -242,6 +242,10 @@ git -C "$dest" apply --check "$kit/patches/recipe-audit-lifecycle.patch"
 git -C "$dest" apply "$kit/patches/recipe-audit-lifecycle.patch"
 git -C "$dest" apply --check "$kit/patches/safegram-share-timestamp-polish.patch"
 git -C "$dest" apply "$kit/patches/safegram-share-timestamp-polish.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-capability-focus-qa.patch"
+git -C "$dest" apply "$kit/patches/safegram-capability-focus-qa.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-download-selection-a11y.patch"
+git -C "$dest" apply "$kit/patches/safegram-download-selection-a11y.patch"
 # Built-in Kotlin can discover the existing full Java tree even after AGP is
 # pointed elsewhere. Remove the old plugin implementation from the reconstructed
 # checkout before installing only the shim plus SafeGram's guarded UI there.
