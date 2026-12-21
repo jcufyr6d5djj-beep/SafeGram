@@ -1,7 +1,7 @@
 name: SafeGram checks and ARM64 build
 on:
   push:
-    branches: [main]
+    branches: [main, release/safegram-arm64-hooks-build]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -36,7 +36,10 @@ jobs:
           "$JAVA_HOME_17_X64/bin/java" -ea -cp "$RUNNER_TEMP/safegram-check" io.safegram.InteractionPolicyTest
           "$JAVA_HOME_17_X64/bin/java" -ea -cp "$RUNNER_TEMP/safegram-check" io.safegram.player.SleepTimerStateTest
   apk:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Build sealed SafeGram ARM64 test APK'))
+    if: >-
+      github.repository == 'jcufyr6d5djj-beep/SafeGram' &&
+      ((github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Build sealed SafeGram ARM64 test APK'))) ||
+      (github.ref == 'refs/heads/release/safegram-arm64-hooks-build' && github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Build sealed SafeGram ARM64 test APK')))
     needs: check
     runs-on: ubuntu-24.04
     timeout-minutes: 75
