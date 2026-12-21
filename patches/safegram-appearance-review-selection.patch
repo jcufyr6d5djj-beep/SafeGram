@@ -1,0 +1,83 @@
+--- a/TMessagesProj/src/main/java/io/safegram/appearance/AppearancePresetSession.java
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/AppearancePresetSession.java
+@@ -116,12 +116,12 @@
+ 
+     public void resetSelection() { setAllSelected(true); }
+ 
+-    /** User explicitly reopened the comparison; never changes actual settings or discards the undo. */
++    /** Refresh values without silently selecting omitted or newly different settings. */
+     public void reviewCurrent(AppearanceProfile.Style live) {
+         Objects.requireNonNull(live);
+         if (writing) return;
+         baseline = live;
+-        selected = differing(baseline, preset);
++        selected.retainAll(differing(baseline, preset));
+         revision++;
+     }
+ 
+--- a/Tools/safegram/AppearancePresetSessionTest.java
++++ b/Tools/safegram/AppearancePresetSessionTest.java
+@@ -3,6 +3,7 @@
+ import io.safegram.appearance.AppearancePresetSession.Field;
+ import io.safegram.appearance.AppearancePresetSession.Result;
+ import io.safegram.appearance.AppearancePresetSession.Write;
++import io.safegram.appearance.AppearanceProfile.LayoutDensity;
+ import io.safegram.appearance.AppearanceProfile.Style;
+ import io.safegram.appearance.FolderStyleDraft.Counts;
+ import io.safegram.appearance.FolderStyleDraft.Labels;
+@@ -19,6 +20,7 @@
+     private static int checks;
+ 
+     public static void main(String[] unused) {
++        reviewPreservesSelectedFields();
+         AppearancePresetSession session = new AppearancePresetSession(START, TARGET);
+         check(session.preview().size() == Field.values().length);
+         check(session.preview().stream().filter(c -> c.changed).count() == 6);
+@@ -108,6 +110,47 @@
+         System.out.println("AppearancePresetSession: " + checks + " checks passed, " + scenarios + " merge scenarios enumerated");
+     }
+ 
++    private static void reviewPreservesSelectedFields() {
++        Style before = START.withLayout(16, LayoutDensity.COMPACT);
++        Style target = new Style(START.labels, Counts.UNMUTED, true, false, false, false,
++            24, LayoutDensity.COMFORTABLE);
++        AppearancePresetSession s = new AppearancePresetSession(before, target);
++        s.setSelected(Field.CENTER_TITLE, false);
++        s.setSelected(Field.SETTINGS_DENSITY, false);
++        s.setSelected(Field.FOLDER_COUNTS, false);
++        var oldPlan = s.plan(before);
++        Style edited = new Style(Labels.ICONS_AND_TITLES, Counts.ALL, false, false, false, false,
++            20, LayoutDensity.COMPACT);
++        var m = new Memory(edited);
++        check(s.plan(edited).conflicts.equals(Set.of(Field.SECTION_RADIUS)));
++        check(s.execute(s.plan(edited), AppearancePresetSessionTest::unexpected) == Result.CONFLICT);
++        s.reviewCurrent(edited);
++        var refreshed = s.plan(edited);
++        check(refreshed.changedFields.equals(Set.of(Field.SECTION_RADIUS)));
++        check(!s.selected(Field.CENTER_TITLE) && !s.selected(Field.SETTINGS_DENSITY)
++            && !s.selected(Field.FOLDER_COUNTS) && !s.selected(Field.FOLDER_LABELS));
++        check(s.preview().stream().anyMatch(c -> c.field == Field.FOLDER_LABELS && c.changed && !c.selected));
++        check(s.execute(oldPlan, AppearancePresetSessionTest::unexpected) == Result.STALE);
++        check(m.writes == 0 && refreshed.requested.equals(edited.withLayout(24, LayoutDensity.COMPACT)));
++        check(s.execute(refreshed, m::write) == Result.APPLIED && m.writes == 1 && s.hasUndo());
++        s.reviewCurrent(m.live);
++        check(s.hasUndo() && s.undoPlan(m.live).changedFields.equals(Set.of(Field.SECTION_RADIUS)));
++        check(s.execute(s.undoPlan(m.live), m::write) == Result.UNDONE && !s.hasUndo()
++            && m.writes == 2 && m.live.equals(edited));
++
++        var unavailable = new AppearancePresetSession(before, target, Set.of(Field.SECTION_RADIUS));
++        unavailable.reviewCurrent(before.withLayout(null, LayoutDensity.COMPACT));
++        check(!unavailable.selected(Field.SECTION_RADIUS));
++        unavailable.reviewCurrent(before);
++        check(!unavailable.selected(Field.SECTION_RADIUS)); // returning support isn't user consent
++        unavailable.resetSelection();
++        check(unavailable.selected(Field.SECTION_RADIUS)); // explicit "Select all" still works
++
++        s.setAllSelected(false);
++        s.reviewCurrent(edited);
++        check(s.execute(s.plan(edited), AppearancePresetSessionTest::unexpected) == Result.UNCHANGED);
++    }
++
+     private static Object value(Style style, Field field) {
+         switch (field) {
+             case FOLDER_LABELS: return style.labels;

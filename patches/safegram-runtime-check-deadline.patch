@@ -1,0 +1,625 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeRuntimeCheck.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeRuntimeCheck.java
+index 9b27f5232176dfa30cf53d1710ca59ecd0e43c7a..5a5d935a09a1877723195cd6d0b3df85bfb56058 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeRuntimeCheck.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeRuntimeCheck.java
+@@ -15,6 +15,7 @@ import android.os.Message;
+ import android.os.Messenger;
+ import android.os.Process;
+ import android.os.RemoteException;
++import android.os.SystemClock;
+ import android.widget.CheckBox;
+ import android.widget.LinearLayout;
+ import android.widget.ScrollView;
+@@ -72,7 +73,8 @@ public final class SafeRuntimeCheck {
+         final Mode mode;
+         final Consent consent;
+         final String title;
+-        final Runnable timeout = this::fail;
++        final Runnable timeout = this::onDeadline;
++        SafeRuntimeCheckDeadline deadline;
+         AlertDialog dialog;
+         Call probe;
+         boolean bound, dispatched;
+@@ -101,8 +103,12 @@ public final class SafeRuntimeCheck {
+         }
+ 
+         boolean current() {
++            return active == this && currentOrigin();
++        }
++
++        boolean currentOrigin() {
+             int slot = fragment.getCurrentAccount();
+-            return active == this && fragment.getParentActivity() == activity && !fragment.isPaused()
++            return fragment.getParentActivity() == activity && !fragment.isPaused()
+                     && !fragment.isFinished && !activity.isFinishing() && !activity.isDestroyed()
+                     && UserConfig.selectedAccount == slot
+                     && consent.matches(SafeAbilityGrants.configured(activity, Group.RUNTIME), slot,
+@@ -163,6 +169,26 @@ public final class SafeRuntimeCheck {
+             }
+         }
+ 
++        long remaining() {
++            return deadline == null ? 0 : deadline.remaining(SystemClock.elapsedRealtime());
++        }
++
++        void onDeadline() {
++            if (active != this) return;
++            long remaining = remaining();
++            if (remaining == 0) fail();
++            else ui.postDelayed(timeout, remaining);
++        }
++
++        // The main-thread timer is only a wakeup. A delayed callback cannot
++        // collect data, reach a worker or display a result after expiration.
++        boolean stillRunning() {
++            if (!current() || dialog == null || !dialog.isShowing()) { close(); return false; }
++            if (remaining() != 0) return true;
++            fail();
++            return false;
++        }
++
+         void start(long selected) {
+             int slot = fragment.getCurrentAccount();
+             if (!current() || !consent.take(selected, SafeAbilityGrants.configured(activity, Group.RUNTIME),
+@@ -170,15 +196,18 @@ public final class SafeRuntimeCheck {
+                 close();
+                 return;
+             }
++            deadline = new SafeRuntimeCheckDeadline(SystemClock.elapsedRealtime());
+             AlertDialog progress = new AlertDialog.Builder(activity).setTitle(title)
+                     .setMessage(text(R.string.SafeGramRuntimeRunning))
+                     .setNegativeButton(LocaleController.getString(R.string.Cancel), (d, w) -> close()).create();
+             dialog = progress;
+             if (fragment.showDialog(progress, d -> close()) == null) { close(); return; }
+-            ui.postDelayed(timeout, 15000);
++            if (!stillRunning()) return;
++            ui.postDelayed(timeout, remaining());
+             if (Option.PROBE.inMask(selected)) {
+                 try {
+                     probe = newProbe();
++                    if (!stillRunning()) return;
+                     probe.enqueue(new Callback() {
+                         @Override public void onFailure(Call call, IOException error) {
+                             ui.post(() -> collect(selected, 0));
+@@ -196,7 +225,7 @@ public final class SafeRuntimeCheck {
+         }
+ 
+         void collect(long selected, int status) {
+-            if (!current()) { close(); return; }
++            if (!stillRunning()) return;
+             UserConfig user = UserConfig.getInstance(fragment.getCurrentAccount());
+             if (Option.USERNAME.inMask(selected)) {
+                 username = UserObject.getPublicUsername(user.getCurrentUser());
+@@ -204,7 +233,7 @@ public final class SafeRuntimeCheck {
+             }
+             if (Option.SESSION.inMask(selected)) signedIn = user.isClientActivated() ? 1 : 0;
+             http = status;
+-            if (!current()) { close(); return; }
++            if (!stillRunning()) return;
+             if (mode == Mode.LOCAL) { report(0); return; }
+             try {
+                 bound = activity.bindService(new Intent().setComponent(service), this, Context.BIND_AUTO_CREATE);
+@@ -213,7 +242,7 @@ public final class SafeRuntimeCheck {
+         }
+ 
+         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
+-            if (!current()) { close(); return; }
++            if (!stillRunning()) return;
+             int which = switch (mode) {
+                 case PYTHON -> Protocol.PYTHON;
+                 case DEX -> Protocol.DEX;
+@@ -230,7 +259,7 @@ public final class SafeRuntimeCheck {
+                 request.setData(data);
+             }
+             request.replyTo = new Messenger(new Handler(ui.getLooper(), response -> {
+-                if (!current()) { close(); return true; }
++                if (!stillRunning()) return true;
+                 if (response.what == Protocol.RESULT && response.sendingUid == Process.myUid() && response.arg2 == 0
+                         && response.peekData() == null && response.obj == null && response.replyTo == null
+                         && (mode == Mode.DIAGNOSTICS ? Protocol.validDiagnostics(response.arg1)
+@@ -239,6 +268,7 @@ public final class SafeRuntimeCheck {
+                 } else fail();
+                 return true;
+             }));
++            if (!stillRunning()) return;
+             try { new Messenger(binder).send(request); }
+             catch (RemoteException | RuntimeException e) { fail(); }
+         }
+@@ -250,7 +280,7 @@ public final class SafeRuntimeCheck {
+         void report(int issues) {
+             if (mode == Mode.DIAGNOSTICS) {
+                 String ok = text(R.string.SafeGramRuntimePass), failed = text(R.string.SafeGramRuntimeFail);
+-                finish("Python • " + ((issues & Protocol.PYTHON_OK) != 0 ? ok : failed)
++                finishResult("Python • " + ((issues & Protocol.PYTHON_OK) != 0 ? ok : failed)
+                         + "\nDEX • " + ((issues & Protocol.DEX_OK) != 0 ? ok : failed));
+                 return;
+             }
+@@ -267,15 +297,21 @@ public final class SafeRuntimeCheck {
+                 if ((issues & Protocol.SIGNED_OUT) != 0) lines.add(text(R.string.SafeGramRuntimeLoginHint));
+                 if ((issues & Protocol.SITE_UNAVAILABLE) != 0) lines.add(text(R.string.SafeGramRuntimeSiteHint));
+             }
+-            finish(String.join("\n\n", lines));
++            finishResult(String.join("\n\n", lines));
++        }
++
++        void finishResult(String message) {
++            if (stillRunning()) finish(message, true);
+         }
+ 
+-        void fail() { finish(text(R.string.SafeGramRuntimeError)); }
++        void fail() { finish(text(R.string.SafeGramRuntimeError), false); }
+ 
+-        void finish(String message) {
+-            boolean visible = current();
++        void finish(String message, boolean result) {
++            boolean visible = current() && dialog != null && dialog.isShowing();
+             close();
+-            if (visible) fragment.showDialog(new AlertDialog.Builder(activity).setTitle(title).setMessage(message)
++            if (!visible || active != null || !currentOrigin()) return;
++            if (result && remaining() == 0) message = text(R.string.SafeGramRuntimeError);
++            fragment.showDialog(new AlertDialog.Builder(activity).setTitle(title).setMessage(message)
+                     .setPositiveButton(LocaleController.getString(R.string.OK), null).create());
+         }
+ 
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeRuntimeCheckDeadline.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeRuntimeCheckDeadline.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..ac6803201983a6af2ab9e912920f13d4254db957
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeRuntimeCheckDeadline.java
+@@ -0,0 +1,17 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++/** Fixed elapsed-realtime budget, starting when a bundled check is confirmed. */
++final class SafeRuntimeCheckDeadline {
++    private static final long BUDGET_MS = 15_000L;
++    private final long startedAt;
++
++    SafeRuntimeCheckDeadline(long startedAt) {
++        this.startedAt = startedAt;
++    }
++
++    long remaining(long now) {
++        if (startedAt < 0 || now < startedAt) return 0;
++        return Math.max(0, BUDGET_MS - (now - startedAt));
++    }
++}
+diff --git a/Tools/safegram/runtime-check-deadline-test/SafeRuntimeCheckTest.java b/Tools/safegram/runtime-check-deadline-test/SafeRuntimeCheckTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..c96211a587e21775979ae7a9e520b8f6fdc43c3b
+--- /dev/null
++++ b/Tools/safegram/runtime-check-deadline-test/SafeRuntimeCheckTest.java
+@@ -0,0 +1,148 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import android.os.Handler;
++import android.os.Message;
++import android.os.Process;
++import android.os.RemoteException;
++import android.os.SystemClock;
++import android.widget.CheckBox;
++import io.safegram.plugins.SafeAbilityPolicy.Mode;
++import io.safegram.plugins.SafeAbilityPolicy.Option;
++import io.safegram.runner.Protocol;
++import okhttp3.Call;
++import okhttp3.Response;
++import org.telegram.messenger.R;
++import org.telegram.messenger.UserConfig;
++import org.telegram.ui.ActionBar.BaseFragment;
++
++public final class SafeRuntimeCheckTest {
++    private static int checks;
++    private static final String ERROR=String.valueOf(R.string.SafeGramRuntimeError);
++    private static final String PASS=String.valueOf(R.string.SafeGramRuntimePass);
++
++    private static void require(boolean ok, String why) {
++        checks++;
++        if (!ok) throw new AssertionError(why);
++    }
++
++    private static final class Fixture {
++        final BaseFragment fragment=new BaseFragment();
++        final SafeRuntimeCheck runtime=new SafeRuntimeCheck(fragment);
++        Message request;
++        boolean accepted;
++        Fixture(Mode mode, long requested) {
++            SystemClock.now=0; Handler.timers.clear(); Handler.posted.clear();
++            SafeAbilityGrants.revision=new Object(); SafeAbilityGrants.requested=requested;
++            UserConfig.syntheticId=1; Call.last=null;
++            runtime.prompt(mode);
++        }
++        void accept() {
++            fragment.shown.accept();
++            accepted=true;
++        }
++        void connect() {
++            require(accepted && fragment.activity.conn!=null, "fixture did bind");
++            fragment.activity.conn.onServiceConnected(fragment.activity.component, req -> request=req);
++        }
++        void allowResult() throws RemoteException {
++            Message result=Message.obtain(null, Protocol.RESULT, Protocol.PYTHON_OK | Protocol.DEX_OK, 0);
++            result.sendingUid=Process.myUid();
++            request.replyTo.send(result);
++        }
++        String visibleText() { return fragment.shown.visible ? fragment.shown.message : null; }
++    }
++
++    public static void main(String[] args) throws Exception {
++        Fixture lateConnection=new Fixture(Mode.DIAGNOSTICS, 0);
++        lateConnection.accept();
++        require(Handler.timers.size()==1, "timer exists before fake clock advances");
++        SystemClock.now=15_000;
++        lateConnection.connect(); // Intentionally deliver the ordinary callback before the delayed timer.
++        require(lateConnection.request==null, "expired run cannot dispatch to bundled worker");
++        require(ERROR.equals(lateConnection.visibleText()), "timer-delayed connection displays failure only");
++        require(lateConnection.fragment.activity.unbinds==1, "expired connection released exactly once");
++
++        Fixture lateReply=new Fixture(Mode.DIAGNOSTICS, 0);
++        lateReply.accept();
++        lateReply.connect();
++        SystemClock.now=15_000;
++        lateReply.allowResult();
++        require(ERROR.equals(lateReply.visibleText()), "late reply cannot show successful result");
++        require(Handler.timers.isEmpty(), "finish removes timer");
++
++        Fixture stillCurrent=new Fixture(Mode.DIAGNOSTICS, 0);
++        SystemClock.now=100_000;
++        stillCurrent.accept(); // All waiting at the confirmation prompt is outside the timed run.
++        require(Handler.lastDelay==15_000, "deadline starts after confirmation");
++        SystemClock.now=101_000;
++        Handler.timers.remove(0).run();
++        require(Handler.timers.size()==1 && Handler.lastDelay==14_000, "early wake reschedules remaining budget");
++        stillCurrent.connect();
++        SystemClock.now=114_999;
++        stillCurrent.allowResult();
++        require(stillCurrent.visibleText().equals("Python • "+PASS+"\nDEX • "+PASS),
++                "ordinary authorized reply before expiry still reaches user");
++
++        Fixture cancelled=new Fixture(Mode.DIAGNOSTICS, 0);
++        cancelled.accept();
++        cancelled.connect();
++        cancelled.runtime.cancel();
++        cancelled.allowResult();
++        require(cancelled.visibleText()==null, "cancelled visible origin ignores an in-flight reply");
++        require(cancelled.fragment.activity.unbinds==1, "cancelled connection released exactly once");
++
++        Fixture replaced=new Fixture(Mode.DIAGNOSTICS, 0);
++        replaced.accept();
++        replaced.connect();
++        SafeAbilityGrants.revision=new Object(); // Replacement can have exactly the same requested keys.
++        replaced.allowResult();
++        require(replaced.visibleText()==null, "replacing the request list invalidates the old result");
++        require(replaced.fragment.activity.unbinds==1, "replacement releases old connection once");
++
++        Fixture staleIdentity=new Fixture(Mode.DIAGNOSTICS, 0);
++        staleIdentity.accept();
++        staleIdentity.connect();
++        UserConfig.syntheticId=2;
++        staleIdentity.allowResult();
++        require(staleIdentity.visibleText()==null, "changed synthetic account suppresses old result");
++
++        Fixture slowUnbind=new Fixture(Mode.DIAGNOSTICS, 0);
++        slowUnbind.accept();
++        slowUnbind.connect();
++        SystemClock.now=14_999;
++        slowUnbind.fragment.activity.duringUnbind=() -> SystemClock.now=15_001;
++        slowUnbind.allowResult();
++        require(ERROR.equals(slowUnbind.visibleText()), "cleanup crossing deadline cannot publish success");
++
++        Fixture changedDuringUnbind=new Fixture(Mode.DIAGNOSTICS, 0);
++        changedDuringUnbind.accept();
++        changedDuringUnbind.connect();
++        changedDuringUnbind.fragment.activity.duringUnbind=() -> SafeAbilityGrants.revision=new Object();
++        changedDuringUnbind.allowResult();
++        require(changedDuringUnbind.visibleText()==null, "changed origin during cleanup suppresses publication");
++
++        Fixture slowShow=new Fixture(Mode.DIAGNOSTICS, 0);
++        slowShow.fragment.showCost=15_000;
++        slowShow.accept();
++        require(slowShow.fragment.activity.binds==0, "expired progress cannot even bind");
++        require(ERROR.equals(slowShow.visibleText()), "slow progress has honest error label");
++
++        Fixture lateProbe=new Fixture(Mode.PYTHON, Option.PROBE.bit | Option.PYTHON.bit);
++        CheckBox.last.setChecked(true);
++        lateProbe.accept();
++        Call probe=Call.last; // Entirely synthetic; no socket and no HTTP request.
++        require(probe!=null&&probe.callback!=null, "fixture simulates selected optional probe");
++        probe.callback.onResponse(probe,new Response());
++        SystemClock.now=15_001;
++        Handler.posted.remove(0).run();
++        require(lateProbe.fragment.activity.binds==0, "queued probe completion cannot start worker after expiry");
++        require(probe.cancelled && ERROR.equals(lateProbe.visibleText()), "expired probe lease released without reporting status");
++
++        require(new SafeRuntimeCheckDeadline(0).remaining(0)==15_000, "clock zero is a valid start");
++        require(new SafeRuntimeCheckDeadline(1).remaining(0)==0, "mismatching clock fails closed");
++        require(new SafeRuntimeCheckDeadline(Long.MAX_VALUE-2).remaining(Long.MAX_VALUE)==14_998,
++                "duration does not overflow near clock maximum");
++        System.out.println("SafeRuntimeCheck synthetic lifecycle: "+checks+" checks passed");
++    }
++}
+diff --git a/Tools/safegram/runtime-check-deadline-test/check.py b/Tools/safegram/runtime-check-deadline-test/check.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..97f34e2ac8bdf9e57565c566341d851ba79371df
+--- /dev/null
++++ b/Tools/safegram/runtime-check-deadline-test/check.py
+@@ -0,0 +1,279 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-3.0-or-later
++"""Compile the real lifecycle and use a synthetic UI, monotonic clock and transport."""
++import os
++from pathlib import Path
++import re
++import shutil
++import subprocess
++import tempfile
++
++FAKES = {
++    "android.app.Activity": """
++public class Activity extends android.content.Context {
++    public android.content.ServiceConnection conn;
++    public android.content.ComponentName component;
++    public int binds, unbinds;
++    public Runnable duringUnbind;
++    public boolean isFinishing() { return false; }
++    public boolean isDestroyed() { return false; }
++    public boolean bindService(android.content.Intent i, android.content.ServiceConnection c, int f) {
++        conn=c; component=i.component; binds++; return true;
++    }
++    public void unbindService(android.content.ServiceConnection c) {
++        unbinds++; if(duringUnbind!=null) duringUnbind.run();
++    }
++}""",
++    "android.app.AlertDialog": """
++import android.content.Context;
++import android.widget.TextView;
++public class AlertDialog {
++    public static final int BUTTON_POSITIVE=-1;
++    public interface Click { void call(AlertDialog d, int which); }
++    public interface Dismiss { void call(AlertDialog d); }
++    public final String title, message;
++    private final Click positive;
++    private final TextView button;
++    public boolean visible;
++    public Dismiss dismiss;
++    AlertDialog(String title, String message, Click positive, Context context) {
++        this.title=title; this.message=message; this.positive=positive; this.button=new TextView(context);
++    }
++    public boolean isShowing() { return visible; }
++    public void dismiss() {
++        if (!visible) return;
++        visible=false; if (dismiss!=null) dismiss.call(this);
++    }
++    public void accept() { positive.call(this, BUTTON_POSITIVE); dismiss(); }
++    public TextView getButton(int which) { return button; }
++    public static class Builder {
++        private final Context c;
++        private String title, message;
++        private Click positive;
++        public Builder(Context c) { this.c=c; }
++        public Context getContext() { return c; }
++        public Builder setTitle(String s) { title=s; return this; }
++        public Builder setMessage(String s) { message=s; return this; }
++        public Builder setView(Object v) { return this; }
++        public Builder setPositiveButton(String s, Click f) { positive=f; return this; }
++        public Builder setNegativeButton(String s, Click f) { return this; }
++        public AlertDialog create() { return new AlertDialog(title,message,positive,c); }
++    }
++}""",
++    "android.content.Context": """
++public class Context {
++    public static final int BIND_AUTO_CREATE=1;
++    public android.content.res.Resources getResources() { return new android.content.res.Resources(); }
++}""",
++    "android.content.ComponentName": "public record ComponentName(Context context, Class<?> target) {}",
++    "android.content.Intent": """
++public class Intent {
++    public ComponentName component;
++    public Intent setComponent(ComponentName c) { component=c; return this; }
++}""",
++    "android.content.ServiceConnection": """
++public interface ServiceConnection {
++    void onServiceConnected(ComponentName n, android.os.IBinder binder);
++    void onServiceDisconnected(ComponentName n);
++    void onBindingDied(ComponentName n);
++    void onNullBinding(ComponentName n);
++}""",
++    "android.content.res.Resources": """
++public class Resources {
++    public Metrics getDisplayMetrics() { return new Metrics(); }
++    public static class Metrics { public float density=1; }
++}""",
++    "android.os.Build": "public class Build { public static class VERSION { public static final int SDK_INT=35; } }",
++    "android.os.Bundle": "public class Bundle { public void putString(String key, String value) {} }",
++    "android.os.IBinder": "public interface IBinder { void send(Message m) throws RemoteException; }",
++    "android.os.Looper": "public class Looper { public static Looper getMainLooper() { return new Looper(); } }",
++    "android.os.Process": "public class Process { public static int myUid() { return 42; } }",
++    "android.os.RemoteException": "public class RemoteException extends Exception {}",
++    "android.os.SystemClock": "public class SystemClock { public static long now; public static long elapsedRealtime(){return now;} }",
++    "android.os.Handler": """
++import java.util.*;
++public class Handler {
++    public interface Callback { boolean handle(Message m); }
++    public static final List<Runnable> timers=new ArrayList<>(), posted=new ArrayList<>();
++    public static long lastDelay;
++    private final Looper l;
++    public final Callback cb;
++    public Handler(Looper l) { this(l,null); }
++    public Handler(Looper l, Callback cb) { this.l=l; this.cb=cb; }
++    public Looper getLooper() { return l; }
++    public boolean post(Runnable r) { return posted.add(r); }
++    public boolean postDelayed(Runnable r, long delay) { lastDelay=delay; return timers.add(r); }
++    public void removeCallbacks(Runnable r) { timers.removeIf(x -> x==r); }
++}""",
++    "android.os.Message": """
++public class Message {
++    public int what,arg1,arg2,sendingUid;
++    public Object obj;
++    public Messenger replyTo;
++    private Bundle data;
++    public static Message obtain(Object unused,int what,int arg1,int arg2) {
++        Message m=new Message(); m.what=what; m.arg1=arg1; m.arg2=arg2; return m;
++    }
++    public Bundle peekData() { return data; }
++    public void setData(Bundle value) { data=value; }
++}""",
++    "android.os.Messenger": """
++public class Messenger {
++    private final IBinder b;
++    public Messenger(IBinder b) { this.b=b; }
++    public Messenger(Handler h) { this.b=m -> h.cb.handle(m); }
++    public void send(Message m) throws RemoteException { b.send(m); }
++}""",
++    "android.widget.TextView": """
++public class TextView {
++    public TextView(android.content.Context c) {}
++    public void setText(String s) {}
++    public void setFilterTouchesWhenObscured(boolean b) {}
++    public void setEnabled(boolean b) {}
++    public void setMinHeight(int h) {}
++}""",
++    "android.widget.CheckBox": """
++public class CheckBox extends TextView {
++    public interface Checked { void call(CheckBox box, boolean state); }
++    private Object tag;
++    private boolean state;
++    public static CheckBox last;
++    public CheckBox(android.content.Context c) { super(c); last=this; }
++    public void setSaveEnabled(boolean v) {}
++    public void setTag(Object t) { tag=t; }
++    public Object getTag() { return tag; }
++    public void setChecked(boolean v) { state=v; }
++    public boolean isChecked() { return state; }
++    public void setOnCheckedChangeListener(Checked f) {}
++}""",
++    "android.widget.LinearLayout": """
++public class LinearLayout {
++    public static final int VERTICAL=1;
++    public LinearLayout(android.content.Context c) {}
++    public void setOrientation(int x) {}
++    public void setPadding(int a,int b,int c,int d) {}
++    public void addView(Object view) {}
++}""",
++    "android.widget.ScrollView": """
++public class ScrollView {
++    public ScrollView(android.content.Context c) {}
++    public void addView(Object view) {}
++}""",
++    "io.safegram.SafeGramStrings": """
++public class SafeGramStrings {
++    public static String text(int id) { return Integer.toString(id); }
++    public static String format(int id, Object value) { return text(id); }
++    public static boolean isRussian() { return false; }
++}""",
++    "io.safegram.plugins.SafeAbilityGrants": """
++public class SafeAbilityGrants {
++    public static long requested;
++    public static Object revision=new Object();
++    public static Object runtimeInstallation() { return revision; }
++    public static long configured(android.content.Context c, SafeAbilityPolicy.Group g) { return requested; }
++}""",
++    "io.safegram.runner.CheckService": "public class CheckService {}",
++    "okhttp3.Call": """
++public class Call {
++    public static Call last;
++    public Callback callback;
++    public boolean cancelled;
++    public void enqueue(Callback value) { callback=value; }
++    public void cancel() { cancelled=true; }
++}""",
++    "okhttp3.Callback": """
++public interface Callback {
++    void onFailure(Call call, java.io.IOException error);
++    void onResponse(Call call, Response response);
++}""",
++    "okhttp3.Response": "public class Response { public int code() { return 200; } public void close() {} }",
++    "okhttp3.Request": """
++public class Request {
++    public static class Builder {
++        public Builder url(String ignored) { return this; }
++        public Builder head() { return this; }
++        public Request build() { return new Request(); }
++    }
++}""",
++    "okhttp3.OkHttpClient": """
++public class OkHttpClient {
++    public interface Interceptor { Response call(Chain c) throws java.io.IOException; }
++    public interface Chain { Request request(); Response proceed(Request r); }
++    public static class Builder {
++        public Builder retryOnConnectionFailure(boolean v) { return this; }
++        public Builder followRedirects(boolean v) { return this; }
++        public Builder followSslRedirects(boolean v) { return this; }
++        public Builder callTimeout(long t, java.util.concurrent.TimeUnit unit) { return this; }
++        public Builder addNetworkInterceptor(Interceptor v) { return this; }
++        public OkHttpClient build() { return new OkHttpClient(); }
++    }
++    public Call newCall(Request r) { return Call.last=new Call(); }
++}""",
++    "org.telegram.messenger.LocaleController": """
++public class LocaleController {
++    public static String getString(int id) { return Integer.toString(id); }
++}""",
++    "org.telegram.messenger.UserConfig": """
++public class UserConfig {
++    private static final UserConfig STORE=new UserConfig();
++    public static int selectedAccount=0;
++    public static long syntheticId=1;
++    public static UserConfig getInstance(int slot) { return STORE; }
++    public long getClientUserId() { return syntheticId; }
++    public Object getCurrentUser() { throw new AssertionError("no account fields in synthetic input"); }
++    public boolean isClientActivated() { throw new AssertionError("no session or sign-in field in synthetic input"); }
++}""",
++    "org.telegram.messenger.UserObject": """
++public class UserObject {
++    public static String getPublicUsername(Object c) { throw new AssertionError("no account fields in synthetic input"); }
++}""",
++    "org.telegram.ui.ActionBar.BaseFragment": """
++import android.app.*;
++public class BaseFragment {
++    public final Activity activity=new Activity();
++    public AlertDialog shown;
++    public boolean paused, isFinished;
++    public long showCost;
++    public int getCurrentAccount() { return 0; }
++    public Activity getParentActivity() { return activity; }
++    public boolean isPaused() { return paused; }
++    public AlertDialog showDialog(AlertDialog next, AlertDialog.Dismiss dismiss) {
++        if(shown!=null) shown.dismiss();
++        shown=next; shown.dismiss=dismiss; shown.visible=true;
++        android.os.SystemClock.now+=showCost;
++        return shown;
++    }
++    public AlertDialog showDialog(AlertDialog next) { return showDialog(next,null); }
++}""",
++}
++
++
++def main():
++    here = Path(__file__).resolve().parent
++    root = Path(os.environ.get("SAFEGRAM_SOURCE_ROOT", here.parents[2])).resolve()
++    src = root / "TMessagesProj/src/main/java/io/safegram"
++    names = ("SafeRuntimeCheck", "SafeRuntimeCheckDeadline", "SafeAbilityPolicy",
++             "SafeDraftTools", "SafeVisualCapabilities")
++    production = [src / ("plugins/" + name + ".java") for name in names]
++    production += [src / "runner/Protocol.java"]
++    symbols = sorted(set(re.findall(r"R\.string\.(\w+)", production[0].read_text())))
++    resource = "public class R { public static class string {" + "".join(
++        f"public static final int {s}={i};" for i, s in enumerate(symbols, 1)) + "} }"
++    with tempfile.TemporaryDirectory(prefix="safegram-runtime-check-") as base:
++        base = Path(base)
++        stubs = dict(FAKES, **{"org.telegram.messenger.R": resource})
++        fake_paths = []
++        for klass, code in stubs.items():
++            path = base / (klass.replace(".", "/") + ".java")
++            path.parent.mkdir(parents=True, exist_ok=True)
++            path.write_text("package " + klass.rsplit(".", 1)[0] + ";\n" + code)
++            fake_paths.append(path)
++        compiler = [shutil.which("javac")] if shutil.which("javac") else [
++            "java", "-m", "jdk.compiler/com.sun.tools.javac.Main"]
++        subprocess.run(compiler + ["-encoding", "UTF-8", "-d", base] + fake_paths + production
++                       + [here / "SafeRuntimeCheckTest.java"], check=True)
++        subprocess.run(["java", "-cp", base, "io.safegram.plugins.SafeRuntimeCheckTest"], check=True)
++
++
++if __name__ == "__main__":
++    main()

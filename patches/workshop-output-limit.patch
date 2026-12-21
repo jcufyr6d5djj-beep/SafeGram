@@ -1,0 +1,269 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeDraftTools.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeDraftTools.java
+index 96d9a81..4b302bd 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeDraftTools.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeDraftTools.java
+@@ -91,15 +91,43 @@ public final class SafeDraftTools {
+ 
+     public static String preview(Action action, String input) { return preview(action, input, false); }
+ 
++    public enum TransformStatus { APPLIED, NO_RESULT, OUTPUT_LIMIT }
++
++    public static final class TransformResult {
++        public final TransformStatus status;
++        /** Non-null only for a complete, applicable transform. */
++        public final String text;
++
++        private TransformResult(TransformStatus status, String text) {
++            this.status = status;
++            this.text = text;
++        }
++    }
++
++    private static final TransformResult NO_RESULT = new TransformResult(TransformStatus.NO_RESULT, null);
++    private static final TransformResult OUTPUT_LIMIT = new TransformResult(TransformStatus.OUTPUT_LIMIT, null);
++
+     /** Null means invalid input, no change, or a result outside safety bounds. Analysis is display-only. */
+     public static String preview(Action action, String input, boolean russian) {
+-        if (action == null || input == null || input.length() > MAX_INPUT || !validUnicode(input)) return null;
+-        if (action.analysis) return analysis(action, input, russian);
++        if (action != null && action.analysis) {
++            return validInput(input) ? analysis(action, input, russian) : null;
++        }
++        return previewTransform(action, input, MAX_OUTPUT).text;
++    }
++
++    /**
++     * Distinguish a length-rejected transform from a harmless no-op. The caller may lower,
++     * but cannot raise, the common output limit. No partial text is returned by this method.
++     */
++    public static TransformResult previewTransform(Action action, String input, int limit) {
++        if (action == null || action.analysis || !validInput(input) || limit < 0 || limit > MAX_OUTPUT)
++            return NO_RESULT;
++
+         String result;
+         switch (action) {
+             case TRIM: result = trimWhitespace(input); break;
+             case LINE_ENDINGS: result = linesNormalized(input); break;
+-            case EXPAND_TABS: result = expandTabs(input); break;
++            case EXPAND_TABS: return expandTabs(input, limit);
+             case COLLAPSE_SPACES: result = HORIZONTAL.matcher(input).replaceAll(" "); break;
+             case UPPERCASE: result = input.toUpperCase(Locale.ROOT); break;
+             case LOWERCASE: result = input.toLowerCase(Locale.ROOT); break;
+@@ -107,11 +135,20 @@ public final class SafeDraftTools {
+             case TYPOGRAPHIC_DASH: result = SPACED_DOUBLE_HYPHEN.matcher(input).replaceAll("—"); break;
+             case TRIM_LINE_ENDS: case INDENT_BLOCK: case DEDENT_BLOCK: case MAKE_CHECKLIST:
+             case STRIP_LIST_MARKERS: case HIDE_DONE_TASKS: case COMPACT_DUPLICATES:
+-                result = editLines(action, input); break;
+-            default: result = transformLines(action, linesNormalized(input)); break;
++                return editLines(action, input, limit);
++            default: return transformLines(action, input, limit);
+         }
+-        return result == null || result.equals(input) || result.length() > MAX_OUTPUT
+-                || trimWhitespace(result).isEmpty() ? null : result;
++        return completeTransform(input, result, limit);
++    }
++
++    private static boolean validInput(String input) {
++        return input != null && input.length() <= MAX_INPUT && validUnicode(input);
++    }
++
++    private static TransformResult completeTransform(String input, String result, int limit) {
++        if (result.equals(input) || trimWhitespace(result).isEmpty()) return NO_RESULT;
++        if (result.length() > limit) return OUTPUT_LIMIT;
++        return new TransformResult(TransformStatus.APPLIED, result);
+     }
+ 
+     private static String analysis(Action action, String input, boolean ru) {
+@@ -197,7 +234,7 @@ public final class SafeDraftTools {
+         return s.substring(a, b);
+     }
+ 
+-    private static String expandTabs(String input) {
++    private static TransformResult expandTabs(String input, int limit) {
+         StringBuilder result = new StringBuilder(input.length());
+         int col = 0;
+         for (int i = 0; i < input.length();) {
+@@ -211,22 +248,24 @@ public final class SafeDraftTools {
+                 result.appendCodePoint(cp);
+                 col = cp == '\n' || cp == '\r' || cp == 0x85 || cp == 0x2028 || cp == 0x2029 ? 0 : col + 1;
+             }
+-            if (result.length() > MAX_OUTPUT) return null;
++            if (result.length() > limit) return OUTPUT_LIMIT;
+         }
+-        return result.toString();
++        return completeTransform(input, result.toString(), limit);
+     }
+ 
+-    private static String transformLines(Action action, String input) {
++    private static TransformResult transformLines(Action action, String source, int limit) {
++        String input = linesNormalized(source);
+         String[] lines = input.split("\\n", -1);
+         if (action == Action.SORT_LINES) {
+             Arrays.sort(lines);
+-            return String.join("\n", lines);
++            return completeTransform(source, String.join("\n", lines), limit);
+         }
+-        if (action == Action.DEDUP_LINES) return String.join("\n", new LinkedHashSet<>(Arrays.asList(lines)));
++        if (action == Action.DEDUP_LINES)
++            return completeTransform(source, String.join("\n", new LinkedHashSet<>(Arrays.asList(lines))), limit);
+         if (action == Action.REVERSE_LINES) {
+             List<String> reversed = Arrays.asList(lines);
+             java.util.Collections.reverse(reversed);
+-            return String.join("\n", reversed);
++            return completeTransform(source, String.join("\n", reversed), limit);
+         }
+         StringBuilder joined = new StringBuilder();
+         if (action == Action.JOIN_PARAGRAPH_LINES) {
+@@ -237,7 +276,7 @@ public final class SafeDraftTools {
+                 joined.append(item);
+                 previous = item;
+             }
+-            return joined.toString();
++            return completeTransform(source, joined.toString(), limit);
+         }
+         List<String> out = new ArrayList<>(lines.length);
+         int number = 0;
+@@ -256,16 +295,18 @@ public final class SafeDraftTools {
+                 case QUOTE_LINES: item = blank ? ">" : "> " + line; break;
+                 case UNQUOTE_LINES: item = QUOTE_PREFIX.matcher(line).replaceFirst(""); break;
+                 case WRAP_LINES: item = wrapLine(line); break;
+-                default: return null;
++                default: return NO_RESULT;
+             }
+             bound += item.length() + (out.isEmpty() ? 0 : 1);
+-            if (bound > MAX_OUTPUT) return null;
++            // Compact paragraphs can later discard one pending final blank separator.
++            int trailingAllowance = action == Action.COMPACT_PARAGRAPHS && blank ? 1 : 0;
++            if (bound > limit + trailingAllowance) return OUTPUT_LIMIT;
+             out.add(item);
+         }
+         if (action == Action.COMPACT_PARAGRAPHS && !out.isEmpty() && out.get(out.size() - 1).isEmpty()) {
+             out.remove(out.size() - 1);
+         }
+-        return String.join("\n", out);
++        return completeTransform(source, String.join("\n", out), limit);
+     }
+ 
+     private static List<Line> splitKeepingEndings(String text) {
+@@ -315,7 +356,7 @@ public final class SafeDraftTools {
+         return !match.find() ? -1 : match.group(1).charAt(0) == ' ' ? 0 : 1;
+     }
+ 
+-    private static String editLines(Action action, String input) {
++    private static TransformResult editLines(Action action, String input, int limit) {
+         List<Line> lines = splitKeepingEndings(input);
+         int indent = action == Action.DEDENT_BLOCK ? commonIndent(lines) : 0;
+         StringBuilder result = new StringBuilder(input.length());
+@@ -350,14 +391,14 @@ public final class SafeDraftTools {
+                 case COMPACT_DUPLICATES:
+                     if (!blank && text.equals(previous)) continue;
+                     previous = text; break;
+-                default: return null;
++                default: return NO_RESULT;
+             }
+             // Keep the separator of the previous retained line, not a spurious trailing newline.
+             result.append(separator).append(text);
+             separator = line.ending;
+-            if (result.length() > MAX_OUTPUT) return null;
++            if (result.length() > limit) return OUTPUT_LIMIT;
+         }
+-        return result.toString();
++        return completeTransform(input, result.toString(), limit);
+     }
+ 
+     private static String analyzeLines(Action action, String input, boolean ru) {
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeDraftWorkbench.java b/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeDraftWorkbench.java
+index c8e69d0..c78d33b 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeDraftWorkbench.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeDraftWorkbench.java
+@@ -188,17 +188,20 @@ public final class SafeDraftWorkbench {
+                 steps.add(new Step(action, StepStatus.NOT_RUN, null, null));
+                 continue;
+             }
+-            String transformed = SafeDraftTools.preview(action, current);
+-            if (transformed == null) {
+-                // Existing host tools suppress unchanged, empty or rejected results. These are
+-                // not destructive changes; leave text intact and report the skipped step.
+-                steps.add(new Step(action, StepStatus.NO_RESULT, current, current));
+-            } else if (transformed.length() > MAX_INPUT) {
+-                status = Status.OUTPUT_LIMIT;
+-                steps.add(new Step(action, StepStatus.OUTPUT_LIMIT, current, current));
+-            } else {
+-                steps.add(new Step(action, StepStatus.APPLIED, current, transformed));
+-                current = transformed;
++            SafeDraftTools.TransformResult transformed = SafeDraftTools.previewTransform(action, current, MAX_INPUT);
++            switch (transformed.status) {
++                case OUTPUT_LIMIT:
++                    status = Status.OUTPUT_LIMIT;
++                    steps.add(new Step(action, StepStatus.OUTPUT_LIMIT, current, current));
++                    break;
++                case APPLIED:
++                    steps.add(new Step(action, StepStatus.APPLIED, current, transformed.text));
++                    current = transformed.text;
++                    break;
++                case NO_RESULT:
++                    // Unchanged or empty transforms must not clear the user's text.
++                    steps.add(new Step(action, StepStatus.NO_RESULT, current, current));
++                    break;
+             }
+         }
+         return new Result(snapshot, status, current, steps);
+diff --git a/Tools/safegram/SafeDraftWorkbenchTest.java b/Tools/safegram/SafeDraftWorkbenchTest.java
+index b62f11e..65e13d5 100644
+--- a/Tools/safegram/SafeDraftWorkbenchTest.java
++++ b/Tools/safegram/SafeDraftWorkbenchTest.java
+@@ -158,6 +158,46 @@ public final class SafeDraftWorkbenchTest {
+         eq(true, preview.canCopy());
+     }
+ 
++    private static void outputLimitSignals() {
++        // 8,193 output units, but the manually entered text stays well below 4,096.
++        assertOutputLimit(EXPAND_TABS, "а" + "\t".repeat(2048) + "б");
++        // Exercise all three internally bounded expansion implementations.
++        assertOutputLimit(NUMBER_LINES, "а\n".repeat(1500));
++        assertOutputLimit(MAKE_CHECKLIST, "а\r\n".repeat(1300));
++
++        var workbench = new SafeDraftWorkbench();
++        workbench.add(EXPAND_TABS);
++        eq(true, workbench.setInput("а" + "\t".repeat(1024)));
++        Result atLimit = show(workbench);
++        eq(READY, atLimit.status);
++        eq(MAX_INPUT, atLimit.output.length());
++        eq(true, atLimit.canCopy());
++
++        assertOutputLimit(EXPAND_TABS, "а" + "\t".repeat(1024) + "б");
++        eq(SafeDraftTools.MAX_OUTPUT, SafeDraftTools.preview(EXPAND_TABS, "а" + "\t".repeat(2048)).length());
++        eq(null, SafeDraftTools.preview(EXPAND_TABS, "а" + "\t".repeat(2048) + "б"));
++    }
++
++    private static void assertOutputLimit(SafeDraftTools.Action action, String input) {
++        var workbench = new SafeDraftWorkbench();
++        eq(true, workbench.setInput(input));
++        eq(true, workbench.replaceActions(List.of(UPPERCASE, action, LOWERCASE)));
++        Snapshot before = workbench.snapshot();
++        Result result = preview(before);
++        eq(OUTPUT_LIMIT, result.status);
++        eq(StepStatus.APPLIED, result.steps.get(0).status);
++        eq(StepStatus.OUTPUT_LIMIT, result.steps.get(1).status);
++        eq(StepStatus.NOT_RUN, result.steps.get(2).status);
++        eq(false, result.canCopy());
++        eq(result.steps.get(0).after, result.output);
++        eq(result.output, result.steps.get(1).before);
++        eq(result.output, result.steps.get(1).after);
++        eq(null, result.steps.get(2).before);
++        eq(null, result.steps.get(2).after);
++        eq(input, workbench.snapshot().input);
++        eq(before.revision, workbench.snapshot().revision);
++    }
++
+     private static void snapshotRace() throws Exception {
+         SafeDraftWorkbench workbench = new SafeDraftWorkbench();
+         workbench.setInput("прежний");
+@@ -199,6 +239,7 @@ public final class SafeDraftWorkbenchTest {
+         editing();
+         bounds();
+         stages();
++        outputLimitSignals();
+         snapshotRace();
+         System.out.println("SafeDraftWorkbench: " + checks + " checks passed");
+     }

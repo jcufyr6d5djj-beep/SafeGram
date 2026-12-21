@@ -1,0 +1,91 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/SimpleActionBarMenuOverlay.java b/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/SimpleActionBarMenuOverlay.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/SimpleActionBarMenuOverlay.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/SimpleActionBarMenuOverlay.java
+@@ -581,10 +581,19 @@
+         // a closed menu keeps its content here; a parent measuring gone children too (a sheet's) measures it without a host
+         if (bar != null && content != null && content.getParent() == this) {
+             computeStartRect();
+-            final int maxHeight = pillBelow
+-                ? (int) (startRect.bottom - AndroidUtilities.statusBarHeight - dp(16))
+-                : height - getContentTop() - dp(16) - AndroidUtilities.navigationBarHeight;
+-            content.measure(MeasureSpec.makeMeasureSpec(width - dp(16), MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec(Math.max(dp(48), maxHeight), MeasureSpec.AT_MOST));
++            final int inset = horizontalInset(width);
++            final int viewportBottom = viewportBottom(height);
++            // Shift an edge anchor enough to make one normal row accessible, when there is room.
++            final int rowHeight = dp(48 + ITEM_EXTRA_HEIGHT);
++            final int maxHeight;
++            if (pillBelow) {
++                final int viewportTop = upwardViewportTop(viewportBottom);
++                maxHeight = upwardContentBottom(viewportTop, viewportBottom, rowHeight) - viewportTop;
++            } else {
++                maxHeight = viewportBottom - getContentTop(viewportBottom, rowHeight);
++            }
++            content.measure(MeasureSpec.makeMeasureSpec(width - 2 * inset, MeasureSpec.AT_MOST),
++                    MeasureSpec.makeMeasureSpec(maxHeight, MeasureSpec.AT_MOST));
+         }
+     }
+ 
+@@ -592,29 +601,43 @@
+     protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+         if (bar != null && content != null && content.getParent() == this) {
+             computeStartRect();
++            final int width = getWidth();
+             final int w = content.getMeasuredWidth(), h = content.getMeasuredHeight();
++            final int inset = horizontalInset(width);
++            final int viewportBottom = viewportBottom(getHeight());
++            final int preferredLeft = (int) (pillBelow || centered ? startRect.centerX() - w / 2f : startRect.right - w);
++            final int l = Math.max(inset, Math.min(width - inset - w, preferredLeft));
++            final int t;
+             if (pillBelow) {
+-                // centred on the pill, its bottom on the pill's: the menu grows upward out of it
+-                final int l = (int) Math.max(dp(8), Math.min(getWidth() - dp(8) - w, startRect.centerX() - w / 2f));
+-                final int b = (int) startRect.bottom;
+-                content.layout(l, b - h, l + w, b);
+-            } else if (centered) {
+-                // centred on the button, moved in at the edges of the screen
+-                final int t = getContentTop();
+-                final int l = (int) Math.max(dp(8), Math.min(getWidth() - dp(8) - w, startRect.centerX() - w / 2f));
+-                content.layout(l, t, l + w, t + h);
++                // The page stays anchored at its bottom when it fits, and scrolls inside the safe viewport otherwise.
++                final int viewportTop = upwardViewportTop(viewportBottom);
++                t = upwardContentBottom(viewportTop, viewportBottom, h) - h;
+             } else {
+-                final int r = (int) startRect.right, t = getContentTop();
+-                final int l = Math.max(dp(8), r - w);
+-                content.layout(l, t, l + w, t + h);
+-            }
+-        }
+-    }
+-
+-    /** The top of a menu growing down out of the button: it rises by the host's value, staying on the screen. */
+-    private int getContentTop() {
+-        final int top = (int) startRect.top;
+-        return Math.max(Math.min(top, 0), top - bar.getMenuRise());
++                // The host can move between measure and layout, so use the actual page height here.
++                t = getContentTop(viewportBottom, h);
++            }
++            content.layout(l, t, l + w, t + h);
++        }
++    }
++
++    private static int horizontalInset(int width) {
++        return Math.min(dp(8), width / 2);
++    }
++
++    private static int viewportBottom(int height) {
++        return Math.max(0, height - dp(16) - AndroidUtilities.navigationBarHeight);
++    }
++
++    private static int upwardViewportTop(int viewportBottom) {
++        return Math.min(viewportBottom, AndroidUtilities.statusBarHeight + dp(16));
++    }
++
++    private int upwardContentBottom(int viewportTop, int viewportBottom, int requiredHeight) {
++        return Math.min(viewportBottom, Math.max(viewportTop + requiredHeight, (int) startRect.bottom));
++    }
++
++    private int getContentTop(int viewportBottom, int requiredHeight) {
++        return Math.max(0, Math.min(viewportBottom - requiredHeight, (int) startRect.top - bar.getMenuRise()));
+     }
+ 
+     private boolean isItemHidden() {
