@@ -1,0 +1,283 @@
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraConfig.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraConfig.kt
+@@ -217,6 +217,20 @@
+ var filterZalgo by BooleanPref(true)
+ var downloadSpeedBoost by IntegerPref(0)
+ var uploadSpeedBoost by BooleanPref(false)
++var megaUploadWindow by BooleanPref(false)
++
++var safeGramUploadMode: Int
++    get() = io.safegram.transfer.UploadWindowPolicy.mode(uploadSpeedBoost, megaUploadWindow)
++    set(value) {
++        if (value !in 0..2) return
++        if (value == io.safegram.transfer.UploadWindowPolicy.STANDARD) {
++            uploadSpeedBoost = false
++            megaUploadWindow = false
++        } else {
++            megaUploadWindow = value == io.safegram.transfer.UploadWindowPolicy.MEGA
++            uploadSpeedBoost = true
++        }
++    }
+ var hidePhoneNumber by BooleanPref(false)
+ var showIdAndDc by IntegerPref(1)
+ var defaultProfileTab by EnumPref(DefaultProfileTab.DEFAULT)
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/GeneralPreferencesActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/GeneralPreferencesActivity.kt
+@@ -97,6 +97,12 @@
+ 
+     override fun getTitle(): String = getString(R.string.General)
+ 
++    private fun uploadModes() = arrayOf(
++        io.safegram.SafeGramStrings.text(R.string.SafeGramUploadStandard),
++        io.safegram.SafeGramStrings.text(R.string.SafeGramUploadBoost),
++        "MEGA",
++    )
++
+     override fun fillItems(items: ArrayList<UItem>, adapter: UniversalAdapter) {
+         items.add(UItem.asHeader(getString(R.string.TranslateMessages)))
+         items.add(uCheck(GeneralItem.SHOW_TRANSLATE_BUTTON, getString(R.string.ShowTranslateButton), contextTranslateValue, linkAlias = "showTranslateButton"))
+@@ -124,7 +130,9 @@
+             ),
+             downloadSpeedBoost
+         ) { downloadSpeedBoost = it }.setLinkAlias("downloadSpeedBoost", this))
+-        items.add(uCheck(GeneralItem.UPLOAD_SPEED_BOOST, getString(R.string.UploadSpeedBoost), uploadSpeedBoost, linkAlias = "uploadSpeedBoost"))
++        items.add(uButton(GeneralItem.UPLOAD_SPEED_BOOST, io.safegram.SafeGramStrings.text(R.string.SafeGramUploadModeTitle),
++            value = uploadModes()[safeGramUploadMode], linkAlias = "uploadSpeedBoost"))
++        items.add(UItem.asShadow(io.safegram.SafeGramStrings.text(R.string.SafeGramUploadModeHint)))
+         items.add(UItem.asShadow(getString(R.string.SpeedBoostInfo)))
+ 
+         items.add(UItem.asHeader(getString(R.string.StorageSettings)))
+@@ -174,7 +182,10 @@
+             GeneralItem.IN_APP_VIBRATION -> toggleBooleanSettingAndRefresh(item) { inAppVibration = it }
+             GeneralItem.DISABLE_NOTIFICATION_DELAY -> toggleBooleanSettingAndRefresh(item) { disableNotificationDelay = it }
+             GeneralItem.FILTER_ZALGO -> toggleBooleanSettingAndRefresh(item) { filterZalgo = it }
+-            GeneralItem.UPLOAD_SPEED_BOOST -> toggleBooleanSettingAndRefresh(item) { uploadSpeedBoost = it }
++            GeneralItem.UPLOAD_SPEED_BOOST ->
++                showListDialog(item, uploadModes(), io.safegram.SafeGramStrings.text(R.string.SafeGramUploadModeTitle), safeGramUploadMode) {
++                    safeGramUploadMode = it
++                }
+             GeneralItem.CUSTOM_SAVE_PATH -> showCustomSavePathDialog()
+             GeneralItem.HIDE_PHONE_NUMBER -> {
+                 toggleBooleanSettingAndRefresh(item) { hidePhoneNumber = it }
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/transfer/UploadWindowPolicy.java
+@@ -0,0 +1,32 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.transfer;
++
++/** Chooses a client-side window; server part sizes and connection counts are unchanged. */
++public final class UploadWindowPolicy {
++    public static final int STANDARD = 0;
++    public static final int BOOST = 1;
++    public static final int MEGA = 2;
++
++    private static final int NORMAL_KIB = 8 * 1024;
++    private static final int MEGA_KIB = 12 * 1024;
++    private static final int SLOW_KIB = 32;
++    private static final long MIN_MEGA_BYTES = 8L * 1024 * 1024;
++
++    private UploadWindowPolicy() {}
++
++    public static int mode(boolean boost, boolean mega) {
++        return !boost ? STANDARD : mega ? MEGA : BOOST;
++    }
++
++    public static boolean allowMega(int mode, boolean slow, boolean unmetered, boolean lowMemory,
++                                    boolean encrypted, boolean sizeKnown, long totalBytes) {
++        return mode == MEGA && !slow && unmetered && !lowMemory && !encrypted
++                && sizeKnown && totalBytes >= MIN_MEGA_BYTES;
++    }
++
++    public static int requests(int partKiB, boolean slow, boolean mega) {
++        if (partKiB <= 0) return 1;
++        int budget = slow ? SLOW_KIB : mega ? MEGA_KIB : NORMAL_KIB;
++        return Math.max(1, budget / partKiB);
++    }
++}
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/FileUploadOperation.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/FileUploadOperation.java
+@@ -10,11 +10,17 @@
+ 
+ import android.annotation.SuppressLint;
+ import android.app.Activity;
++import android.app.ActivityManager;
++import android.content.Context;
++import android.net.ConnectivityManager;
++import android.os.SystemClock;
+ import android.content.SharedPreferences;
+ import android.util.SparseArray;
+ import android.util.SparseIntArray;
+ 
+ import com.exteragram.messenger.ExteraConfig;
++
++import io.safegram.transfer.UploadWindowPolicy;
+ 
+ import org.telegram.tgnet.ConnectionsManager;
+ import org.telegram.tgnet.NativeByteBuffer;
+@@ -46,8 +52,11 @@
+     private static final int initialRequestsCount = 8;
+     private static final int initialRequestsBoostCount = 14;
+     private static final int initialRequestsSlowNetworkCount = 1;
+-    private static final int maxUploadingKBytes = 1024 * 8;
+-    private static final int maxUploadingSlowNetworkKBytes = 32;
++    private static final long NETWORK_SAMPLE_MS = 500;
++    private int uploadMode;
++    private boolean constrainedDevice;
++    private boolean unmeteredUploadNetwork;
++    private long nextUploadNetworkSample;
+ 
+     private int maxRequestsCount;
+     private int uploadConnectionsCount = 4;
+@@ -125,6 +134,8 @@
+         Utilities.stageQueue.postRunnable(() -> {
+             preferences = ApplicationLoader.applicationContext.getSharedPreferences("uploadinfo", Activity.MODE_PRIVATE);
+             slowNetwork = ApplicationLoader.isConnectionSlow();
++            uploadMode = ExteraConfig.getSafeGramUploadMode();
++            constrainedDevice = isConstrainedUploadDevice();
+             if (BuildVars.LOGS_ENABLED) {
+                 FileLog.d("start upload on slow network = " + slowNetwork);
+             }
+@@ -138,7 +149,8 @@
+     // Keeps the whole budget in flight. Parts used to be added one per answer, plus one per
+     // socket write, which is rarely reported, so uploads stayed at the initial request count.
+     private void startUploadRequests() {
+-        while (state == 1 && currentUploadRequetsCount < maxRequestsCount) {
++        final int window = activeUploadWindow();
++        while (state == 1 && currentUploadRequetsCount < window) {
+             int count = currentUploadRequetsCount;
+             startUploadRequest();
+             if (currentUploadRequetsCount == count) {
+@@ -147,11 +159,46 @@
+         }
+     }
+ 
++    private static boolean isConstrainedUploadDevice() {
++        try {
++            Context app = ApplicationLoader.applicationContext;
++            ActivityManager memory = (ActivityManager) app.getSystemService(Context.ACTIVITY_SERVICE);
++            return memory == null || memory.isLowRamDevice();
++        } catch (RuntimeException unused) {
++            return true;
++        }
++    }
++
++    private int activeUploadWindow() {
++        if (uploadMode != UploadWindowPolicy.MEGA || slowNetwork || constrainedDevice
++                || isEncrypted || estimatedSize != 0 || !started) {
++            return maxRequestsCount;
++        }
++        long now = SystemClock.elapsedRealtime();
++        if (now >= nextUploadNetworkSample) {
++            unmeteredUploadNetwork = false;
++            nextUploadNetworkSample = now + NETWORK_SAMPLE_MS;
++            try {
++                Context app = ApplicationLoader.applicationContext;
++                ConnectivityManager connectivity = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
++                unmeteredUploadNetwork = connectivity != null && !connectivity.isActiveNetworkMetered()
++                        && ApplicationLoader.isConnectedToWiFi();
++            } catch (RuntimeException unused) {
++                // Unknown or unavailable network information keeps the default window.
++            }
++        }
++        boolean mega = UploadWindowPolicy.allowMega(uploadMode, slowNetwork, unmeteredUploadNetwork,
++                constrainedDevice, isEncrypted, estimatedSize == 0, totalFileSize);
++        return mega ? UploadWindowPolicy.requests(uploadChunkSize / 1024, false, true) : maxRequestsCount;
++    }
++
+     protected void onNetworkChanged(final boolean slow) {
+         if (state != 1) {
+             return;
+         }
+         Utilities.stageQueue.postRunnable(() -> {
++            if (state != 1) return;
++            nextUploadNetworkSample = 0;
+             if (slowNetwork != slow) {
+                 slowNetwork = slow;
+                 if (BuildVars.LOGS_ENABLED) {
+@@ -182,6 +229,7 @@
+                 for (int a = 0, count = (slowNetwork ? initialRequestsSlowNetworkCount : ExteraConfig.getUploadSpeedBoost() ? initialRequestsBoostCount : initialRequestsCount); a < count && (a == 0 || a < maxRequestsCount); a++) {
+                     startUploadRequest();
+                 }
++                startUploadRequests();
+             }
+         });
+         AndroidUtilities.runOnUIThread(() -> uiRequestTokens.clear());
+@@ -250,7 +298,7 @@
+                 }
+             }
+             availableSize = finalSize > 0 ? finalSize : newAvailableSize;
+-            if (currentUploadRequetsCount < maxRequestsCount) {
++            if (currentUploadRequetsCount < activeUploadWindow()) {
+                 startUploadRequest();
+             }
+         });
+@@ -338,7 +386,7 @@
+                     }
+                     uploadChunkSize = chunkSize;
+                 }
+-                maxRequestsCount = Math.max(1, (slowNetwork ? maxUploadingSlowNetworkKBytes : maxUploadingKBytes) / uploadChunkSize);
++                maxRequestsCount = UploadWindowPolicy.requests(uploadChunkSize, slowNetwork, false);
+                 // TDLib uploads premium files over 8 sessions.
+                 uploadConnectionsCount = AccountInstance.getInstance(currentAccount).getUserConfig().isPremium() ? ConnectionsManager.UploadConnectionsCountPremium : 4;
+ 
+@@ -663,7 +711,7 @@
+                             StatsController.getInstance(currentAccount).incrementSentItemsCount(ApplicationLoader.getCurrentNetworkType(), StatsController.TYPE_FILES, 1);
+                         }
+                     }
+-                } else if (currentUploadRequetsCount < maxRequestsCount) {
++                } else {
+                     if (estimatedSize == 0 && !uploadFirstPartLater && !nextPartFirst) {
+                         if (saveInfoTimes >= 4) {
+                             saveInfoTimes = 0;
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_upload.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramUploadModeTitle">Upload mode</string>
++    <string name="SafeGramUploadStandard">Standard</string>
++    <string name="SafeGramUploadBoost">Boost</string>
++    <string name="SafeGramUploadModeHint">MEGA uses a larger upload window for large, ready-to-send files on unmetered Wi-Fi or Ethernet. It falls back to Boost elsewhere. New uploads use your selection. Actual speed depends on your connection and Telegram.</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_upload.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramUploadModeTitle">Режим отправки файлов</string>
++    <string name="SafeGramUploadStandard">Обычный</string>
++    <string name="SafeGramUploadBoost">Ускоренный</string>
++    <string name="SafeGramUploadModeHint">MEGA отправляет больше частей крупных подготовленных файлов параллельно по безлимитному Wi-Fi или Ethernet. В других условиях используется обычное ускорение. Настройка действует для новых отправок. Скорость зависит от сети и Telegram.</string>
++</resources>
+--- /dev/null
++++ b/Tools/safegram/UploadWindowPolicyTest.java
+@@ -0,0 +1,29 @@
++package io.safegram.transfer;
++
++public final class UploadWindowPolicyTest {
++    private static int checks;
++    private static void eq(boolean ok) { checks++; if (!ok) throw new AssertionError(checks); }
++    public static void main(String[] args) {
++        long justLarge = 8L * 1024 * 1024;
++        for (int mode = 0; mode <= 2; ++mode) {
++            for (int bits = 0; bits < 32; ++bits) {
++                for (long length : new long[]{-1, 0, justLarge - 1, justLarge, Long.MAX_VALUE}) {
++                    boolean actual = UploadWindowPolicy.allowMega(mode, (bits & 1) != 0, (bits & 2) != 0,
++                            (bits & 4) != 0, (bits & 8) != 0, (bits & 16) != 0, length);
++                    eq(actual == (mode == UploadWindowPolicy.MEGA && bits == 18 && length >= justLarge));
++                }
++            }
++        }
++        for (int chunk : new int[]{32, 64, 128, 256, 512, 1024}) {
++            eq(UploadWindowPolicy.requests(chunk, true, true) == 1);
++            eq(UploadWindowPolicy.requests(chunk, false, false) * chunk == 8192);
++            eq(UploadWindowPolicy.requests(chunk, false, true) * chunk == 12288);
++        }
++        eq(UploadWindowPolicy.mode(false, false) == UploadWindowPolicy.STANDARD);
++        eq(UploadWindowPolicy.mode(false, true) == UploadWindowPolicy.STANDARD);
++        eq(UploadWindowPolicy.mode(true, false) == UploadWindowPolicy.BOOST);
++        eq(UploadWindowPolicy.mode(true, true) == UploadWindowPolicy.MEGA);
++        eq(UploadWindowPolicy.requests(0, false, true) == 1);
++        System.out.println("UploadWindowPolicy: " + checks + " checks passed");
++    }
++}

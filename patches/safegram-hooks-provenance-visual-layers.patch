@@ -1,0 +1,3160 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/hooks/SafeHookInspector.java b/TMessagesProj/src/main/java/io/safegram/plugins/hooks/SafeHookInspector.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/hooks/SafeHookInspector.java
+@@ -0,0 +1,191 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.hooks;
++
++import io.safegram.plugins.SafeHookPolicy;
++import io.safegram.plugins.SafeHookPolicy.Event;
++
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.Collections;
++import java.util.List;
++import java.util.Objects;
++
++/** Offline explanation of synthetic conditions. This model never observes runtime state or fires a hook. */
++public final class SafeHookInspector {
++    /** Mirrors the screen bulletin interval, not a new production timeout. */
++    public static final long HINT_INTERVAL_MS = 4000;
++    private static final List<Event> EVENTS = Collections.unmodifiableList(Arrays.asList(Event.values()));
++
++    public enum Source { SCREEN_HINT, MANUAL_DRAFT_PREVIEW }
++
++    public enum Condition {
++        DECLARED,
++        GRANTED,
++        HOST_AVAILABLE,
++        VISIBLE_VIEW,
++        BULLETIN_AVAILABLE,
++        NO_DIALOG,
++        NOT_SHOWN_THIS_RUN,
++        COOLDOWN_MET,
++        MANUALLY_INVOKED,
++        DRAFT_CONTEXT_READY,
++        TOP_SCREEN,
++        DRAFT_HAS_TRIM_RANGE
++    }
++
++    public enum Preset {
++        SCREEN_READY, SCREEN_DIALOG_VISIBLE, SCREEN_COOLDOWN, SCREEN_ALREADY_SHOWN,
++        DRAFT_READY, DRAFT_UNAVAILABLE, DRAFT_CLEAN
++    }
++
++    public enum Outcome { WOULD_SHOW_HINT, WOULD_OFFER_DRAFT_PREVIEW, WOULD_REPORT_NO_CHANGE, BLOCKED }
++
++    public enum CheckState { PASS, BLOCK, NO_CHANGE, NOT_APPLICABLE }
++
++    private static final List<Preset> SCREEN_PRESETS = Collections.unmodifiableList(Arrays.asList(
++            Preset.SCREEN_READY, Preset.SCREEN_DIALOG_VISIBLE, Preset.SCREEN_COOLDOWN, Preset.SCREEN_ALREADY_SHOWN));
++    private static final List<Preset> DRAFT_PRESETS = Collections.unmodifiableList(Arrays.asList(
++            Preset.DRAFT_READY, Preset.DRAFT_UNAVAILABLE, Preset.DRAFT_CLEAN));
++
++    public static final class Scenario {
++        public final Event event;
++        public final long elapsedMillis;
++        private final long flags;
++
++        private Scenario(Event event, long flags, long elapsedMillis) {
++            this.event = event;
++            this.flags = flags;
++            this.elapsedMillis = elapsedMillis;
++        }
++
++        public boolean value(Condition condition) {
++            if (condition == Condition.COOLDOWN_MET) return elapsedMillis >= HINT_INTERVAL_MS;
++            return (flags & bit(condition)) != 0;
++        }
++
++        public Scenario with(Condition condition, boolean present) {
++            if (condition == Condition.COOLDOWN_MET) return withElapsedMillis(present ? HINT_INTERVAL_MS : 0);
++            long mask = bit(condition), next = present ? flags | mask : flags & ~mask;
++            return next == flags ? this : new Scenario(event, next, elapsedMillis);
++        }
++
++        /** Synthetic elapsed time only. Negative time is clamped, not read from a clock. */
++        public Scenario withElapsedMillis(long elapsedMillis) {
++            long normalized = Math.max(0, elapsedMillis);
++            return normalized == this.elapsedMillis ? this : new Scenario(event, flags, normalized);
++        }
++
++        /** Copies only the selected event's bits; unrelated/unknown bits never contribute. */
++        public Scenario withMasks(long declared, long approved) {
++            return with(Condition.DECLARED, (declared & event.bit) != 0)
++                    .with(Condition.GRANTED, (approved & event.bit) != 0);
++        }
++    }
++
++    public static final class Check {
++        public final Condition condition;
++        public final CheckState state;
++
++        private Check(Condition condition, CheckState state) {
++            this.condition = condition;
++            this.state = state;
++        }
++    }
++
++    public static final class Result {
++        public final Event event;
++        public final Source source;
++        public final Outcome outcome;
++        public final List<Check> checks;
++        public final long cooldownRemainingMillis;
++        public final int blockerCount;
++
++        private Result(Event event, Source source, Outcome outcome, List<Check> checks,
++                       long cooldownRemainingMillis, int blockerCount) {
++            this.event = event;
++            this.source = source;
++            this.outcome = outcome;
++            this.checks = Collections.unmodifiableList(checks);
++            this.cooldownRemainingMillis = cooldownRemainingMillis;
++            this.blockerCount = blockerCount;
++        }
++    }
++
++    private SafeHookInspector() {}
++
++    /** Uses the same allowlisted event identifiers as the declarative pack parser. */
++    public static List<Event> events() { return EVENTS; }
++
++    public static Source source(Event event) {
++        return Objects.requireNonNull(event) == Event.DRAFT_TRIM ? Source.MANUAL_DRAFT_PREVIEW : Source.SCREEN_HINT;
++    }
++
++    public static List<Preset> presets(Event event) {
++        return source(event) == Source.SCREEN_HINT ? SCREEN_PRESETS : DRAFT_PRESETS;
++    }
++
++    public static Scenario defaults(Event event) {
++        long flags = bit(Condition.HOST_AVAILABLE) | bit(Condition.VISIBLE_VIEW)
++                | bit(Condition.BULLETIN_AVAILABLE) | bit(Condition.NO_DIALOG)
++                | bit(Condition.NOT_SHOWN_THIS_RUN) | bit(Condition.DRAFT_CONTEXT_READY)
++                | bit(Condition.TOP_SCREEN) | bit(Condition.DRAFT_HAS_TRIM_RANGE);
++        return new Scenario(Objects.requireNonNull(event), flags, HINT_INTERVAL_MS);
++    }
++
++    public static Scenario preset(Event event, Preset preset) {
++        Scenario example = defaults(event);
++        if (!presets(event).contains(preset)) return example;
++        example = example.withMasks(event.bit, event.bit);
++        if (source(event) == Source.MANUAL_DRAFT_PREVIEW)
++            example = example.with(Condition.MANUALLY_INVOKED, true);
++        switch (preset) {
++            case SCREEN_DIALOG_VISIBLE: return example.with(Condition.NO_DIALOG, false);
++            case SCREEN_COOLDOWN: return example.withElapsedMillis(HINT_INTERVAL_MS - 1000);
++            case SCREEN_ALREADY_SHOWN: return example.with(Condition.NOT_SHOWN_THIS_RUN, false);
++            case DRAFT_UNAVAILABLE: return example.with(Condition.DRAFT_CONTEXT_READY, false);
++            case DRAFT_CLEAN: return example.with(Condition.DRAFT_HAS_TRIM_RANGE, false);
++            default: return example;
++        }
++    }
++
++    public static Result simulate(Scenario scenario) {
++        Source source = source(scenario.event);
++        List<Check> checks = new ArrayList<>();
++        int blockers = 0;
++        for (Condition condition : Condition.values()) {
++            CheckState state;
++            if (!applies(source, condition)) {
++                state = CheckState.NOT_APPLICABLE;
++            } else if (scenario.value(condition)) {
++                state = CheckState.PASS;
++            } else if (condition == Condition.DRAFT_HAS_TRIM_RANGE) {
++                state = CheckState.NO_CHANGE;
++            } else {
++                state = CheckState.BLOCK;
++                blockers++;
++            }
++            checks.add(new Check(condition, state));
++        }
++        Outcome outcome;
++        if (blockers != 0) outcome = Outcome.BLOCKED;
++        else if (source == Source.SCREEN_HINT) outcome = Outcome.WOULD_SHOW_HINT;
++        else outcome = scenario.value(Condition.DRAFT_HAS_TRIM_RANGE) ?
++                    Outcome.WOULD_OFFER_DRAFT_PREVIEW : Outcome.WOULD_REPORT_NO_CHANGE;
++        long remaining = source == Source.SCREEN_HINT && scenario.elapsedMillis < HINT_INTERVAL_MS
++                ? HINT_INTERVAL_MS - scenario.elapsedMillis : 0;
++        return new Result(scenario.event, source, outcome, checks, remaining, blockers);
++    }
++
++    private static boolean applies(Source source, Condition condition) {
++        switch (condition) {
++            case DECLARED: case GRANTED: case HOST_AVAILABLE:
++                return true;
++            case VISIBLE_VIEW: case BULLETIN_AVAILABLE: case NO_DIALOG: case NOT_SHOWN_THIS_RUN: case COOLDOWN_MET:
++                return source == Source.SCREEN_HINT;
++            default:
++                return source == Source.MANUAL_DRAFT_PREVIEW;
++        }
++    }
++
++    private static long bit(Condition condition) { return 1L << condition.ordinal(); }
++}
+diff --git a/Tools/safegram/SafeHookInspectorTest.java b/Tools/safegram/SafeHookInspectorTest.java
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/SafeHookInspectorTest.java
+@@ -0,0 +1,138 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.hooks;
++
++import io.safegram.plugins.SafeHookPolicy;
++import io.safegram.plugins.SafeHookPolicy.Event;
++
++import java.nio.charset.StandardCharsets;
++import java.util.List;
++import java.util.Objects;
++
++import static io.safegram.plugins.hooks.SafeHookInspector.*;
++import static io.safegram.plugins.hooks.SafeHookInspector.Condition.*;
++import static io.safegram.plugins.hooks.SafeHookInspector.Outcome.*;
++import static io.safegram.plugins.hooks.SafeHookInspector.Preset.*;
++
++public final class SafeHookInspectorTest {
++    private static int checks;
++
++    private static void eq(Object expected, Object actual) {
++        checks++;
++        if (!Objects.equals(expected, actual)) throw new AssertionError("check " + checks + ": " + expected + " != " + actual);
++    }
++
++    private static CheckState state(Result result, Condition condition) {
++        for (Check check : result.checks) if (check.condition == condition) return check.state;
++        throw new AssertionError("missing " + condition);
++    }
++
++    private static void immutable(Runnable action) {
++        try { action.run(); throw new AssertionError("expected immutable"); }
++        catch (UnsupportedOperationException expected) { checks++; }
++    }
++
++    private static void allKnownEvents() {
++        eq(List.of(Event.values()), events());
++        immutable(() -> events().clear());
++        for (Event event : Event.values()) {
++            Source expected = event == Event.DRAFT_TRIM ? Source.MANUAL_DRAFT_PREVIEW : Source.SCREEN_HINT;
++            eq(expected, source(event));
++            String manifest = "safegram-hooks-v1\n" + event.key + "=" +
++                    (event == Event.DRAFT_TRIM ? "trim" : "hint") + "\n";
++            long mask = SafeHookPolicy.fromReview(SafeHookPolicy.review(manifest.getBytes(StandardCharsets.US_ASCII)));
++            eq(event.bit, mask);
++            Scenario ungranted = defaults(event).withMasks(mask, 0);
++            eq(BLOCKED, simulate(ungranted).outcome);
++            eq(CheckState.BLOCK, state(simulate(ungranted), GRANTED));
++            Scenario ready = ungranted.withMasks(mask, mask);
++            if (event == Event.DRAFT_TRIM) {
++                eq(BLOCKED, simulate(ready).outcome);
++                eq(WOULD_OFFER_DRAFT_PREVIEW, simulate(ready.with(MANUALLY_INVOKED, true)).outcome);
++            } else {
++                eq(event, SafeHookPolicy.Event.forScreen(event.screen));
++                eq(WOULD_SHOW_HINT, simulate(ready).outcome);
++            }
++        }
++    }
++
++    private static void screen() {
++        Scenario base = preset(Event.CHAT, SCREEN_READY);
++        Result ready = simulate(base);
++        eq(0, ready.blockerCount);
++        eq(WOULD_SHOW_HINT, ready.outcome);
++        eq(0L, ready.cooldownRemainingMillis);
++        eq(Source.SCREEN_HINT, ready.source);
++        eq(Event.CHAT, ready.event);
++        immutable(() -> ready.checks.clear());
++        eq(List.of(SCREEN_READY, SCREEN_DIALOG_VISIBLE, SCREEN_COOLDOWN, SCREEN_ALREADY_SHOWN), presets(Event.CHAT));
++        immutable(() -> presets(Event.CHAT).clear());
++        eq(CheckState.BLOCK, state(simulate(preset(Event.CHAT, SCREEN_DIALOG_VISIBLE)), NO_DIALOG));
++        eq(BLOCKED, simulate(preset(Event.CHAT, SCREEN_DIALOG_VISIBLE)).outcome);
++        eq(CheckState.BLOCK, state(simulate(preset(Event.CHAT, SCREEN_ALREADY_SHOWN)), NOT_SHOWN_THIS_RUN));
++        eq(BLOCKED, simulate(preset(Event.CHAT, SCREEN_ALREADY_SHOWN)).outcome);
++        eq(1000L, simulate(preset(Event.CHAT, SCREEN_COOLDOWN)).cooldownRemainingMillis);
++        eq(BLOCKED, simulate(preset(Event.CHAT, SCREEN_COOLDOWN)).outcome);
++        for (Condition gate : List.of(DECLARED, GRANTED, HOST_AVAILABLE, VISIBLE_VIEW, BULLETIN_AVAILABLE,
++                NO_DIALOG, NOT_SHOWN_THIS_RUN, COOLDOWN_MET)) {
++            Result result = simulate(base.with(gate, false));
++            eq(BLOCKED, result.outcome);
++            eq(1, result.blockerCount);
++            eq(CheckState.BLOCK, state(result, gate));
++        }
++        eq(3, simulate(base.with(VISIBLE_VIEW, false).with(HOST_AVAILABLE, false).with(GRANTED, false)).blockerCount);
++        for (Condition unavailable : List.of(MANUALLY_INVOKED, DRAFT_CONTEXT_READY, TOP_SCREEN, DRAFT_HAS_TRIM_RANGE)) {
++            Result result = simulate(base.with(unavailable, false));
++            eq(WOULD_SHOW_HINT, result.outcome);
++            eq(CheckState.NOT_APPLICABLE, state(result, unavailable));
++        }
++        eq(0L, base.withElapsedMillis(-1).elapsedMillis);
++        eq(4000L, simulate(base.withElapsedMillis(-1)).cooldownRemainingMillis);
++        eq(1L, simulate(base.withElapsedMillis(HINT_INTERVAL_MS - 1)).cooldownRemainingMillis);
++        eq(BLOCKED, simulate(base.withElapsedMillis(HINT_INTERVAL_MS - 1)).outcome);
++        eq(WOULD_SHOW_HINT, simulate(base.withElapsedMillis(HINT_INTERVAL_MS)).outcome);
++        eq(WOULD_SHOW_HINT, simulate(base.withElapsedMillis(Long.MAX_VALUE)).outcome);
++        eq(0L, simulate(base.withElapsedMillis(Long.MAX_VALUE)).cooldownRemainingMillis);
++        eq(BLOCKED, simulate(base.withMasks(Event.CHATS.bit, Event.PROFILE.bit | Long.MIN_VALUE)).outcome);
++        eq(BLOCKED, simulate(base.withMasks(0, Event.CHAT.bit)).outcome);
++        eq(WOULD_SHOW_HINT, simulate(base.withMasks(-1L, -1L)).outcome);
++        eq(BLOCKED, simulate(preset(Event.CHAT, DRAFT_READY)).outcome);
++        eq(WOULD_SHOW_HINT, simulate(base).outcome);
++    }
++
++    private static void draft() {
++        Scenario base = preset(Event.DRAFT_TRIM, DRAFT_READY);
++        Result expected = simulate(base);
++        eq(Source.MANUAL_DRAFT_PREVIEW, expected.source);
++        eq(WOULD_OFFER_DRAFT_PREVIEW, expected.outcome);
++        eq(0, expected.blockerCount);
++        eq(List.of(DRAFT_READY, DRAFT_UNAVAILABLE, DRAFT_CLEAN), presets(Event.DRAFT_TRIM));
++        eq(BLOCKED, simulate(preset(Event.DRAFT_TRIM, DRAFT_UNAVAILABLE)).outcome);
++        eq(BLOCKED, simulate(preset(Event.DRAFT_TRIM, SCREEN_READY)).outcome);
++        Result clean = simulate(preset(Event.DRAFT_TRIM, DRAFT_CLEAN));
++        eq(WOULD_REPORT_NO_CHANGE, clean.outcome);
++        eq(CheckState.NO_CHANGE, state(clean, DRAFT_HAS_TRIM_RANGE));
++        eq(0, clean.blockerCount);
++        Result unavailable = simulate(base.with(DRAFT_HAS_TRIM_RANGE, false).with(MANUALLY_INVOKED, false));
++        eq(BLOCKED, unavailable.outcome);
++        eq(1, unavailable.blockerCount);
++        for (Condition gate : List.of(DECLARED, GRANTED, HOST_AVAILABLE, MANUALLY_INVOKED, DRAFT_CONTEXT_READY, TOP_SCREEN)) {
++            Result result = simulate(base.with(gate, false));
++            eq(BLOCKED, result.outcome);
++            eq(1, result.blockerCount);
++            eq(CheckState.BLOCK, state(result, gate));
++        }
++        for (Condition absent : List.of(VISIBLE_VIEW, BULLETIN_AVAILABLE, NO_DIALOG, NOT_SHOWN_THIS_RUN, COOLDOWN_MET)) {
++            Result result = simulate(base.with(absent, false));
++            eq(WOULD_OFFER_DRAFT_PREVIEW, result.outcome);
++            eq(CheckState.NOT_APPLICABLE, state(result, absent));
++            eq(0L, result.cooldownRemainingMillis);
++        }
++    }
++
++    public static void main(String[] args) {
++        allKnownEvents();
++        screen();
++        draft();
++        System.out.println("SafeHookInspector: " + checks + " checks passed");
++    }
++}
+
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/inspect/SafeGramHookInspectorActivity.kt
+@@ -0,0 +1,419 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.inspect
++
++import android.content.Context
++import android.os.Bundle
++import android.text.InputFilter
++import android.util.TypedValue
++import android.view.Gravity
++import android.view.View
++import android.widget.Button
++import android.widget.EditText
++import android.widget.LinearLayout
++import android.widget.TextView
++import com.exteragram.messenger.preferences.BasePreferencesActivity
++import io.safegram.SafeGramStrings.format
++import io.safegram.SafeGramStrings.text
++import io.safegram.plugins.SafeHookPolicy.Event
++import io.safegram.plugins.SafeHookUi
++import io.safegram.plugins.SafePermissionReadiness
++import io.safegram.plugins.SafePermissionReadiness.Pack
++import io.safegram.plugins.SafePermissionReadiness.Quality
++import io.safegram.plugins.SafePermissionReadiness.State
++import io.safegram.plugins.SafePermissionReadiness.Status
++import io.safegram.plugins.hooks.SafeHookInspector
++import io.safegram.plugins.hooks.SafeHookInspector.CheckState
++import io.safegram.plugins.hooks.SafeHookInspector.Condition
++import io.safegram.plugins.hooks.SafeHookInspector.Outcome
++import io.safegram.plugins.hooks.SafeHookInspector.Preset
++import io.safegram.plugins.hooks.SafeHookInspector.Result
++import io.safegram.plugins.hooks.SafeHookInspector.Scenario
++import io.safegram.plugins.hooks.SafeHookInspector.Source
++import java.util.ArrayList
++import java.util.Locale
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.AndroidUtilities.dp
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.ActionBarMenuItem
++import org.telegram.ui.ActionBar.Theme
++import org.telegram.ui.Components.RecyclerListView
++import org.telegram.ui.Components.UItem
++import org.telegram.ui.Components.UniversalAdapter
++import org.telegram.ui.Components.UniversalRecyclerView
++
++private fun eventTitle(event: Event) = text(SafeHookUi.label(event))
++private fun sourceTitle(source: Source) = text(when (source) {
++    Source.SCREEN_HINT -> R.string.SafeGramInspectorScreen
++    Source.MANUAL_DRAFT_PREVIEW -> R.string.SafeGramInspectorDraft
++})
++
++/** Fixed event catalog, not a history of screens opened or a subscription to live events. */
++class SafeGramHookInspectorActivity : BasePreferencesActivity() {
++    private var query = ""
++    private var restoring = false
++    private var catalog: List<Entry> = emptyList()
++    private data class Entry(val event: Event, val title: String, val searchable: String)
++
++    override fun getTitle() = text(R.string.SafeGramInspectorTitle)
++
++    override fun saveSelfArgs(args: Bundle) {
++        super.saveSelfArgs(args)
++        args.putString(KEY_QUERY, query)
++    }
++
++    override fun restoreSelfArgs(args: Bundle) {
++        super.restoreSelfArgs(args)
++        query = args.getString(KEY_QUERY).orEmpty().take(MAX_QUERY)
++    }
++
++    override fun createView(context: Context): View {
++        catalog = SafeHookInspector.events().map { event ->
++            val localized = eventTitle(event)
++            Entry(event, localized, normalize("$localized ${event.key} ${sourceTitle(SafeHookInspector.source(event))}"))
++        }
++        val root = super.createView(context)
++        val menu = actionBar.createMenu()
++        val item = menu.addItem(SEARCH_ICON, R.drawable.outline_header_search).setIsSearchField(true)
++            .setActionBarMenuItemSearchListener(object : ActionBarMenuItem.ActionBarMenuItemSearchListener() {
++                override fun onSearchCollapse() { updateQuery("") }
++                override fun onTextChanged(editText: EditText) {
++                    if (!restoring) updateQuery(editText.text.toString())
++                }
++                override fun onSearchPressed(editText: EditText) {
++                    AndroidUtilities.hideKeyboard(editText)
++                }
++            })
++        item.setSearchFieldHint(text(R.string.SafeGramInspectorSearchHint))
++        item.contentDescription = text(R.string.SafeGramInspectorSearch)
++        val search = item.getSearchField()
++        search.filters = search.filters + InputFilter.LengthFilter(MAX_QUERY)
++        actionBar.setSearchTextColor(getThemedColor(Theme.key_windowBackgroundWhiteBlackText), false)
++        actionBar.setSearchTextColor(getThemedColor(Theme.key_windowBackgroundWhiteGrayText), true)
++        actionBar.setSearchCursorColor(getThemedColor(Theme.key_windowBackgroundWhiteBlackText))
++        if (query.isNotEmpty()) {
++            val saved = query
++            actionBar.post {
++                if (fragmentView === root && query == saved && !actionBar.isSearchFieldVisible) {
++                    restoring = true
++                    try { menu.openSearchField(true, false, saved, false) }
++                    finally { restoring = false }
++                }
++            }
++        }
++        return root
++    }
++
++    private fun updateQuery(value: String) {
++        val next = value.take(MAX_QUERY)
++        if (query == next) return
++        query = next
++        listView.adapter?.update(false)
++        layoutManager.scrollToPositionWithOffset(0, 0)
++    }
++
++    override fun fillItems(items: ArrayList<UItem>, adapter: UniversalAdapter) {
++        items.add(UItem.asHeader(text(R.string.SafeGramInspectorCatalog)))
++        if (query.isBlank()) {
++            items.add(UItem.asShadow(text(R.string.SafeGramInspectorIntro)))
++            items.add(InspectorFactory.item(SEARCH_ROW, text(R.string.SafeGramInspectorSearch),
++                text(R.string.SafeGramInspectorSearchHint)))
++        }
++        val normalized = normalize(query)
++        val terms = normalized.split(' ').filter { it.isNotEmpty() }
++        val matches = when {
++            query.isBlank() -> catalog
++            terms.isEmpty() -> emptyList()
++            else -> catalog.filter { entry -> terms.all { entry.searchable.contains(it) } }
++        }
++        if (matches.isEmpty()) {
++            items.add(UItem.asHeader(text(R.string.SafeGramInspectorEmpty)))
++            items.add(UItem.asShadow(text(R.string.SafeGramInspectorEmptyBody)))
++            items.add(uButton(CLEAR, text(R.string.SafeGramInspectorClear), searchable = false))
++            return
++        }
++        items.add(UItem.asShadow(format(R.string.SafeGramInspectorCount, matches.size)))
++        for (entry in matches) {
++            items.add(InspectorFactory.item(FIRST_EVENT + entry.event.ordinal, entry.title, entry.event.key))
++        }
++    }
++
++    override fun onClick(item: UItem, view: View, position: Int, x: Float, y: Float) {
++        when (item.id) {
++            SEARCH_ROW -> actionBar.openSearchField(query, true)
++            CLEAR -> {
++                if (actionBar.isSearchFieldVisible) actionBar.closeSearchField()
++                updateQuery("")
++            }
++            else -> {
++                val event = Event.values().getOrNull(item.id - FIRST_EVENT) ?: return
++                val chosen = catalog.firstOrNull { it.event == event && it.event.key == item.textValue } ?: return
++                AndroidUtilities.hideKeyboard(actionBar.findFocus() ?: view)
++                presentFragment(SafeGramHookDetailsActivity.forEvent(chosen.event))
++            }
++        }
++    }
++
++    private companion object {
++        const val MAX_QUERY = 120
++        const val KEY_QUERY = "sg.inspector.query"
++        const val SEARCH_ICON = 1
++        const val SEARCH_ROW = 2
++        const val CLEAR = 3
++        const val FIRST_EVENT = 100
++        val separators = Regex("[^\\p{L}\\p{M}\\p{N}]+")
++        fun normalize(value: String): String =
++            separators.replace(value.lowercase(Locale.ROOT).replace('ё', 'е'), " ").trim()
++    }
++}
++
++/** Hypothetical inputs and pure model results, with a separately labelled read-only live configuration. */
++class SafeGramHookDetailsActivity : BasePreferencesActivity() {
++    private data class Installed(val status: Status, val declared: Long = 0L, val approved: Long = 0L)
++    private var selected: Event? = null
++    private var scenario: Scenario? = null
++    private var result: Result? = null
++    private var installedLoaded = false
++
++    override fun getTitle() = text(R.string.SafeGramInspectorDetail)
++
++    override fun saveSelfArgs(args: Bundle) {
++        super.saveSelfArgs(args)
++        args.putString(KEY_EVENT, selected?.name)
++    }
++
++    override fun restoreSelfArgs(args: Bundle) {
++        super.restoreSelfArgs(args)
++        selected = SafeHookInspector.events().firstOrNull { it.name == args.getString(KEY_EVENT) }
++        scenario = selected?.let { SafeHookInspector.defaults(it) }
++        result = null
++        installedLoaded = false
++    }
++
++    override fun fillItems(items: ArrayList<UItem>, adapter: UniversalAdapter) {
++        val event = selected
++        val working = scenario
++        if (event == null || working == null) {
++            items.add(UItem.asShadow(text(R.string.SafeGramInspectorEventUnavailable)))
++            return
++        }
++        val context = parentActivity?.applicationContext ?: return
++        val source = SafeHookInspector.source(event)
++        val actual = installed(context, event)
++        items.add(UItem.asHeader(eventTitle(event)))
++        items.add(UItem.asShadow(format(R.string.SafeGramInspectorSourceKey, sourceTitle(source), event.key)))
++        items.add(UItem.asShadow(text(when (source) {
++            Source.SCREEN_HINT -> R.string.SafeGramInspectorScreenBody
++            Source.MANUAL_DRAFT_PREVIEW -> R.string.SafeGramInspectorDraftBody
++        })))
++        items.add(UItem.asHeader(text(R.string.SafeGramInspectorInstalled)))
++        items.add(UItem.asShadow(text(when (actual.status) {
++            Status.ACTIVE -> R.string.SafeGramInspectorActive
++            Status.DISABLED -> R.string.SafeGramInspectorDisabled
++            Status.UNCONFIGURED -> R.string.SafeGramInspectorUnconfigured
++            Status.UNAVAILABLE -> R.string.SafeGramInspectorStateUnavailable
++        })))
++        items.add(UItem.asHeader(text(R.string.SafeGramInspectorExample)))
++        items.add(UItem.asShadow(text(R.string.SafeGramInspectorExampleBody)))
++        items.add(InspectorFactory.item(CHOOSE_PRESET, text(R.string.SafeGramInspectorPickPreset),
++            text(R.string.SafeGramInspectorPresetHint)))
++        if (actual.status != Status.UNAVAILABLE) {
++            items.add(uButton(LOAD_PERMISSION, text(R.string.SafeGramInspectorUseCurrent), searchable = false))
++        }
++        if (installedLoaded) items.add(UItem.asShadow(text(R.string.SafeGramInspectorCurrentCopied)))
++        items.add(UItem.asHeader(text(R.string.SafeGramInspectorAssumptions)))
++        for (condition in conditions(source)) {
++            items.add(InspectorFactory.item(CONDITION + condition.ordinal, conditionName(condition),
++                text(if (working.value(condition)) R.string.SafeGramInspectorExampleYes else R.string.SafeGramInspectorExampleNo)))
++        }
++        items.add(uButton(SIMULATE, text(R.string.SafeGramInspectorSimulate), searchable = false, accent = true))
++        items.add(UItem.asHeader(text(R.string.SafeGramInspectorResult)))
++        val outcome = result
++        if (outcome == null) {
++            items.add(UItem.asShadow(text(R.string.SafeGramInspectorAwaiting)))
++            return
++        }
++        items.add(UItem.asShadow(text(outcomeName(outcome.outcome))))
++        if (outcome.cooldownRemainingMillis > 0) {
++            items.add(UItem.asShadow(format(R.string.SafeGramInspectorRemaining, outcome.cooldownRemainingMillis)))
++        }
++        for (check in outcome.checks) {
++            if (check.state != CheckState.NOT_APPLICABLE) {
++                items.add(UItem.asShadow(format(R.string.SafeGramInspectorResultLine,
++                    conditionName(check.condition), text(checkLabel(check.state)))))
++            }
++        }
++    }
++
++    override fun onClick(item: UItem, view: View, position: Int, x: Float, y: Float) {
++        val event = selected ?: return
++        val current = scenario ?: return
++        val context = parentActivity?.applicationContext ?: return
++        when (item.id) {
++            CHOOSE_PRESET -> {
++                val options = SafeHookInspector.presets(event)
++                showListDialog(item, options.map { text(presetName(it)) }.toTypedArray(),
++                    text(R.string.SafeGramInspectorPickPreset), -1) { index ->
++                    options.getOrNull(index)?.let { change(SafeHookInspector.preset(event, it), loaded = false) }
++                }
++                return
++            }
++            LOAD_PERMISSION -> {
++                val latest = installed(context, event)
++                if (latest.status != Status.UNAVAILABLE) {
++                    change(current.withMasks(latest.declared, latest.approved), loaded = true)
++                }
++                return
++            }
++            SIMULATE -> {
++                result = SafeHookInspector.simulate(current)
++                listView.adapter?.update(false)
++                view.announceForAccessibility(text(outcomeName(requireNotNull(result).outcome)))
++                return
++            }
++        }
++        val changed = Condition.values().getOrNull(item.id - CONDITION) ?: return
++        if (changed in conditions(SafeHookInspector.source(event))) {
++            change(current.with(changed, !current.value(changed)), loaded = false)
++        }
++    }
++
++    private fun change(value: Scenario, loaded: Boolean) {
++        scenario = value
++        result = null
++        installedLoaded = loaded
++        listView.adapter?.update(false)
++    }
++
++    private fun installed(context: Context, event: Event): Installed {
++        return try {
++            val declared = SafeHookUi.configured(context)
++            val approved = SafeHookUi.enabled(context)
++            val report = SafePermissionReadiness.inspect(Pack.SCREENS, event.bit,
++                State.of(Pack.SCREENS, declared, approved))
++            val row = report.rows.firstOrNull()
++            if (row == null || report.quality != Quality.COMPLETE) Installed(Status.UNAVAILABLE)
++            else Installed(row.status, declared, approved)
++        } catch (_: RuntimeException) {
++            Installed(Status.UNAVAILABLE)
++        }
++    }
++
++    private fun conditions(source: Source) = when (source) {
++        Source.SCREEN_HINT -> listOf(Condition.DECLARED, Condition.GRANTED, Condition.HOST_AVAILABLE,
++            Condition.VISIBLE_VIEW, Condition.BULLETIN_AVAILABLE, Condition.NO_DIALOG,
++            Condition.NOT_SHOWN_THIS_RUN, Condition.COOLDOWN_MET)
++        Source.MANUAL_DRAFT_PREVIEW -> listOf(Condition.DECLARED, Condition.GRANTED, Condition.HOST_AVAILABLE,
++            Condition.MANUALLY_INVOKED, Condition.DRAFT_CONTEXT_READY, Condition.TOP_SCREEN, Condition.DRAFT_HAS_TRIM_RANGE)
++    }
++
++    private fun conditionName(condition: Condition): String = text(when (condition) {
++        Condition.DECLARED -> R.string.SafeGramInspectorDeclared
++        Condition.GRANTED -> R.string.SafeGramInspectorGranted
++        Condition.HOST_AVAILABLE -> R.string.SafeGramInspectorHost
++        Condition.VISIBLE_VIEW -> R.string.SafeGramInspectorView
++        Condition.BULLETIN_AVAILABLE -> R.string.SafeGramInspectorBulletin
++        Condition.NO_DIALOG -> R.string.SafeGramInspectorNoDialog
++        Condition.NOT_SHOWN_THIS_RUN -> R.string.SafeGramInspectorFirst
++        Condition.COOLDOWN_MET -> R.string.SafeGramInspectorCooldown
++        Condition.MANUALLY_INVOKED -> R.string.SafeGramInspectorInvoked
++        Condition.DRAFT_CONTEXT_READY -> R.string.SafeGramInspectorDraftReady
++        Condition.TOP_SCREEN -> R.string.SafeGramInspectorTop
++        Condition.DRAFT_HAS_TRIM_RANGE -> R.string.SafeGramInspectorHasTrim
++    })
++
++    private fun presetName(preset: Preset): Int = when (preset) {
++        Preset.SCREEN_READY -> R.string.SafeGramInspectorPresetScreen
++        Preset.SCREEN_DIALOG_VISIBLE -> R.string.SafeGramInspectorPresetDialog
++        Preset.SCREEN_COOLDOWN -> R.string.SafeGramInspectorPresetCooldown
++        Preset.SCREEN_ALREADY_SHOWN -> R.string.SafeGramInspectorPresetRepeat
++        Preset.DRAFT_READY -> R.string.SafeGramInspectorPresetDraft
++        Preset.DRAFT_UNAVAILABLE -> R.string.SafeGramInspectorPresetUnavailable
++        Preset.DRAFT_CLEAN -> R.string.SafeGramInspectorPresetClean
++    }
++
++    private fun outcomeName(outcome: Outcome): Int = when (outcome) {
++        Outcome.WOULD_SHOW_HINT -> R.string.SafeGramInspectorWouldHint
++        Outcome.WOULD_OFFER_DRAFT_PREVIEW -> R.string.SafeGramInspectorWouldTrim
++        Outcome.WOULD_REPORT_NO_CHANGE -> R.string.SafeGramInspectorWouldKeep
++        Outcome.BLOCKED -> R.string.SafeGramInspectorWouldBlock
++    }
++
++    private fun checkLabel(value: CheckState): Int = when (value) {
++        CheckState.PASS -> R.string.SafeGramInspectorPass
++        CheckState.BLOCK -> R.string.SafeGramInspectorBlock
++        CheckState.NOT_APPLICABLE -> R.string.SafeGramInspectorNotApplicable
++        CheckState.NO_CHANGE -> R.string.SafeGramInspectorNoChange
++    }
++
++    companion object {
++        private const val KEY_EVENT = "sg.inspector.event"
++        private const val CHOOSE_PRESET = 1
++        private const val LOAD_PERMISSION = 2
++        private const val SIMULATE = 3
++        private const val CONDITION = 100
++
++        fun forEvent(event: Event) = SafeGramHookDetailsActivity().apply {
++            selected = event
++            scenario = SafeHookInspector.defaults(event)
++        }
++    }
++}
++
++/** Recycled two-line controls; unlike a trailing value slot, both lines can wrap. */
++private class InspectorRow(context: Context, private val provider: Theme.ResourcesProvider?) :
++    LinearLayout(context), Theme.Colorable {
++    private val title = caption(context, 16f)
++    private val detail = caption(context, 14f)
++    init {
++        orientation = VERTICAL
++        gravity = Gravity.CENTER_VERTICAL
++        setPaddingRelative(dp(16f), dp(8f), dp(16f), dp(8f))
++        minimumHeight = dp(52f)
++        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
++        addView(title, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
++        addView(detail, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
++        updateColors()
++    }
++
++    fun bind(name: CharSequence, value: CharSequence) {
++        title.text = name
++        detail.text = value
++        contentDescription = "$name. $value"
++    }
++
++    private fun caption(context: Context, size: Float) = TextView(context).apply {
++        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
++        gravity = Gravity.START
++        setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
++    }
++
++    override fun getAccessibilityClassName(): CharSequence = Button::class.java.name
++
++    override fun updateColors() {
++        val ink = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, provider)
++        title.setTextColor(ink)
++        detail.setTextColor(ink)
++    }
++}
++
++private class InspectorFactory : UItem.UItemFactory<InspectorRow>() {
++    override fun createView(context: Context, listView: RecyclerListView?, currentAccount: Int, classGuid: Int,
++        resourcesProvider: Theme.ResourcesProvider?): InspectorRow = InspectorRow(context, resourcesProvider)
++
++    override fun bindView(view: View, item: UItem, divider: Boolean, adapter: UniversalAdapter,
++        listView: UniversalRecyclerView?) {
++        val row = view as InspectorRow
++        row.bind(item.text, item.textValue)
++        row.updateColors()
++    }
++
++    companion object {
++        init { UItem.UItemFactory.setup(InspectorFactory()) }
++
++        fun item(itemId: Int, label: String, value: String) = UItem.ofFactory(InspectorFactory::class.java).apply {
++            id = itemId
++            text = label
++            textValue = value
++        }
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_hook_inspector.xml
+@@ -0,0 +1,65 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramInspectorTitle">Hook inspector</string>
++    <string name="SafeGramInspectorDetail">Hook details</string>
++    <string name="SafeGramInspectorCatalog">Built-in events</string>
++    <string name="SafeGramInspectorIntro">Find an event by its name or key. This is a catalog, not a history of the screens you opened. Nothing is run.</string>
++    <string name="SafeGramInspectorSearch">Find an event</string>
++    <string name="SafeGramInspectorSearchHint">Name or key</string>
++    <string name="SafeGramInspectorEmpty">No matches</string>
++    <string name="SafeGramInspectorEmptyBody">Try part of the name or the exact hook key.</string>
++    <string name="SafeGramInspectorClear">Clear search</string>
++    <string name="SafeGramInspectorCount">Events found: %1$d</string>
++    <string name="SafeGramInspectorScreen">Hint when a screen opens</string>
++    <string name="SafeGramInspectorDraft">Manual draft trim preview</string>
++    <string name="SafeGramInspectorSourceKey">Source: %1$s · Key: %2$s</string>
++    <string name="SafeGramInspectorScreenBody">The SafeGram screen handler can show a built-in hint. It never runs instructions from the pack. This page does not observe screen openings.</string>
++    <string name="SafeGramInspectorDraftBody">The command is chosen manually in a supported draft context. It can show a whitespace trim preview. The inspector never reads or changes a draft.</string>
++    <string name="SafeGramInspectorInstalled">Installed pack, read only</string>
++    <string name="SafeGramInspectorActive">This hook is requested and currently enabled. That does not mean it has already run.</string>
++    <string name="SafeGramInspectorDisabled">This hook is requested but currently disabled.</string>
++    <string name="SafeGramInspectorUnconfigured">This hook is not requested by the installed pack.</string>
++    <string name="SafeGramInspectorStateUnavailable">The current permission state is not available. No state was changed.</string>
++    <string name="SafeGramInspectorEventUnavailable">The selected event is not available. Open an event from the catalog.</string>
++    <string name="SafeGramInspectorExample">Simulation only</string>
++    <string name="SafeGramInspectorExampleBody">Change assumptions to test a hypothetical situation. These controls do not grant permissions, trigger a hook, open another screen, or modify a draft.</string>
++    <string name="SafeGramInspectorPickPreset">Choose an example</string>
++    <string name="SafeGramInspectorPresetHint">Pre-filled settings for a hypothetical situation</string>
++    <string name="SafeGramInspectorUseCurrent">Use current grants in the example</string>
++    <string name="SafeGramInspectorCurrentCopied">The installed permission bits were copied into the example. The real configuration did not change.</string>
++    <string name="SafeGramInspectorAssumptions">Assumptions in the example</string>
++    <string name="SafeGramInspectorExampleYes">In the example: yes</string>
++    <string name="SafeGramInspectorExampleNo">In the example: no</string>
++    <string name="SafeGramInspectorDeclared">Pack requests this hook</string>
++    <string name="SafeGramInspectorGranted">Permission is enabled</string>
++    <string name="SafeGramInspectorHost">App context is available</string>
++    <string name="SafeGramInspectorView">Screen is visible</string>
++    <string name="SafeGramInspectorBulletin">Hint can be displayed</string>
++    <string name="SafeGramInspectorNoDialog">No dialog covers the screen</string>
++    <string name="SafeGramInspectorFirst">This hint has not appeared in this run</string>
++    <string name="SafeGramInspectorCooldown">At least 4 seconds since the last hint</string>
++    <string name="SafeGramInspectorInvoked">User chose the command</string>
++    <string name="SafeGramInspectorDraftReady">Draft context is suitable</string>
++    <string name="SafeGramInspectorTop">This chat is the active screen</string>
++    <string name="SafeGramInspectorHasTrim">Example text has spaces to remove</string>
++    <string name="SafeGramInspectorPresetScreen">First opening, no obstacles</string>
++    <string name="SafeGramInspectorPresetDialog">A dialog is open</string>
++    <string name="SafeGramInspectorPresetCooldown">A recent hint is still throttling new hints</string>
++    <string name="SafeGramInspectorPresetRepeat">Hint already shown in this run</string>
++    <string name="SafeGramInspectorPresetDraft">Manual trim with an eligible draft</string>
++    <string name="SafeGramInspectorPresetUnavailable">Draft context is not suitable</string>
++    <string name="SafeGramInspectorPresetClean">Draft needs no trimming</string>
++    <string name="SafeGramInspectorSimulate">Calculate hypothetical result</string>
++    <string name="SafeGramInspectorResult">Expected result in this example</string>
++    <string name="SafeGramInspectorAwaiting">Choose assumptions, then calculate the result. No real event is triggered.</string>
++    <string name="SafeGramInspectorWouldHint">The built-in hint would appear. This is an estimate, not a recorded screen event.</string>
++    <string name="SafeGramInspectorWouldTrim">A trim preview would open. Example: «  draft  » → «draft». Nothing would be changed without a separate confirmation.</string>
++    <string name="SafeGramInspectorWouldKeep">The app would report no changes. The example has no edge whitespace to remove.</string>
++    <string name="SafeGramInspectorWouldBlock">The conditions below would block this hook. No real action was taken.</string>
++    <string name="SafeGramInspectorRemaining">Remaining interval in the example: %1$d ms.</string>
++    <string name="SafeGramInspectorResultLine">%1$s — %2$s</string>
++    <string name="SafeGramInspectorPass">met</string>
++    <string name="SafeGramInspectorBlock">not met</string>
++    <string name="SafeGramInspectorNotApplicable">not applicable</string>
++    <string name="SafeGramInspectorNoChange">no change needed</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_hook_inspector.xml
+@@ -0,0 +1,65 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramInspectorTitle">Инспектор хуков</string>
++    <string name="SafeGramInspectorDetail">Карточка хука</string>
++    <string name="SafeGramInspectorCatalog">Встроенные события</string>
++    <string name="SafeGramInspectorIntro">Найди событие по названию или ключу. Это справочник, а не история открытых экранов. Он ничего не запускает.</string>
++    <string name="SafeGramInspectorSearch">Найти событие</string>
++    <string name="SafeGramInspectorSearchHint">Название или ключ</string>
++    <string name="SafeGramInspectorEmpty">Ничего не найдено</string>
++    <string name="SafeGramInspectorEmptyBody">Введи часть названия или точный ключ хука.</string>
++    <string name="SafeGramInspectorClear">Сбросить поиск</string>
++    <string name="SafeGramInspectorCount">Найдено событий: %1$d</string>
++    <string name="SafeGramInspectorScreen">Подсказка при открытии экрана</string>
++    <string name="SafeGramInspectorDraft">Ручной предпросмотр черновика</string>
++    <string name="SafeGramInspectorSourceKey">Источник: %1$s · Ключ: %2$s</string>
++    <string name="SafeGramInspectorScreenBody">Обработчик SafeGram может показать встроенную подсказку при открытии экрана. Код из файла не запускается. Инспектор не следит за открытием экранов.</string>
++    <string name="SafeGramInspectorDraftBody">Команду выбирают вручную, когда доступен черновик. Она может показать предпросмотр удаления пробелов по краям. Инспектор не читает и не меняет черновик.</string>
++    <string name="SafeGramInspectorInstalled">Установленный набор · только чтение</string>
++    <string name="SafeGramInspectorActive">Хук запрошен и сейчас включён. Это не означает, что событие уже происходило.</string>
++    <string name="SafeGramInspectorDisabled">Хук запрошен, но сейчас выключен.</string>
++    <string name="SafeGramInspectorUnconfigured">Установленный набор не запрашивает этот хук.</string>
++    <string name="SafeGramInspectorStateUnavailable">Действующее разрешение прочитать не удалось. Никакие настройки не изменены.</string>
++    <string name="SafeGramInspectorEventUnavailable">Выбранное событие недоступно. Открой событие из справочника.</string>
++    <string name="SafeGramInspectorExample">Только симуляция</string>
++    <string name="SafeGramInspectorExampleBody">Меняй условия, чтобы проверить вымышленную ситуацию. Эти кнопки не выдают права, не запускают хук, не открывают другой экран и не меняют черновик.</string>
++    <string name="SafeGramInspectorPickPreset">Выбрать пример</string>
++    <string name="SafeGramInspectorPresetHint">Готовые условия вымышленной ситуации</string>
++    <string name="SafeGramInspectorUseCurrent">Подставить текущие права в пример</string>
++    <string name="SafeGramInspectorCurrentCopied">Текущие права подставлены в пример. Настоящие настройки не изменились.</string>
++    <string name="SafeGramInspectorAssumptions">Условия в примере</string>
++    <string name="SafeGramInspectorExampleYes">В примере: да</string>
++    <string name="SafeGramInspectorExampleNo">В примере: нет</string>
++    <string name="SafeGramInspectorDeclared">Набор запрашивает хук</string>
++    <string name="SafeGramInspectorGranted">Разрешение включено</string>
++    <string name="SafeGramInspectorHost">Контекст приложения доступен</string>
++    <string name="SafeGramInspectorView">Экран виден</string>
++    <string name="SafeGramInspectorBulletin">Подсказку можно показать</string>
++    <string name="SafeGramInspectorNoDialog">Диалог не закрывает экран</string>
++    <string name="SafeGramInspectorFirst">Подсказка ещё не появлялась за запуск</string>
++    <string name="SafeGramInspectorCooldown">С последней подсказки прошло не меньше 4 секунд</string>
++    <string name="SafeGramInspectorInvoked">Пользователь выбрал команду</string>
++    <string name="SafeGramInspectorDraftReady">Подходящий контекст черновика</string>
++    <string name="SafeGramInspectorTop">Чат открыт на переднем плане</string>
++    <string name="SafeGramInspectorHasTrim">В примере есть пробелы по краям</string>
++    <string name="SafeGramInspectorPresetScreen">Первое открытие без препятствий</string>
++    <string name="SafeGramInspectorPresetDialog">Открыто диалоговое окно</string>
++    <string name="SafeGramInspectorPresetCooldown">Недавняя подсказка, интервал не прошёл</string>
++    <string name="SafeGramInspectorPresetRepeat">Подсказка уже появлялась за запуск</string>
++    <string name="SafeGramInspectorPresetDraft">Ручная обрезка подходящего черновика</string>
++    <string name="SafeGramInspectorPresetUnavailable">Контекст черновика не подходит</string>
++    <string name="SafeGramInspectorPresetClean">В черновике нечего обрезать</string>
++    <string name="SafeGramInspectorSimulate">Рассчитать результат примера</string>
++    <string name="SafeGramInspectorResult">Ожидаемый результат в примере</string>
++    <string name="SafeGramInspectorAwaiting">Выбери условия и рассчитай результат. Само событие не запускается.</string>
++    <string name="SafeGramInspectorWouldHint">Появилась бы встроенная подсказка. Это прогноз, а не запись о событии.</string>
++    <string name="SafeGramInspectorWouldTrim">Открылся бы предпросмотр. Пример: «  черновик  » → «черновик». Без отдельного подтверждения текст не меняется.</string>
++    <string name="SafeGramInspectorWouldKeep">Приложение сообщило бы, что изменений нет. В примере нечего удалять по краям.</string>
++    <string name="SafeGramInspectorWouldBlock">Условия ниже не дали бы хуку сработать. Реальных действий не было.</string>
++    <string name="SafeGramInspectorRemaining">До окончания интервала в примере: %1$d мс.</string>
++    <string name="SafeGramInspectorResultLine">%1$s — %2$s</string>
++    <string name="SafeGramInspectorPass">выполнено</string>
++    <string name="SafeGramInspectorBlock">не выполнено</string>
++    <string name="SafeGramInspectorNotApplicable">не применяется</string>
++    <string name="SafeGramInspectorNoChange">изменение не требуется</string>
++</resources>
+
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/VisualProfileHost.java b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/VisualProfileHost.java
+new file mode 100644
+index 0000000..c04e166
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/VisualProfileHost.java
+@@ -0,0 +1,110 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe;
++
++import android.content.Context;
++import android.os.Looper;
++
++import io.safegram.plugins.SafeAbilityGrants;
++import io.safegram.plugins.SafeAbilityPolicy;
++import io.safegram.plugins.SafeVisualCapabilities.Entry;
++import io.safegram.plugins.SafeVisualCapabilityHost;
++
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.EnumMap;
++import java.util.EnumSet;
++import java.util.List;
++
++/** Applies a confirmed plan through the pre-existing visual-grant and app-owned setting gates. */
++public final class VisualProfileHost {
++    public static final class Review {
++        private final Context app;
++        private final SafeAbilityGrants.PackSnapshot pack;
++        public final VisualProfileLayers.State state;
++        public final boolean developerMode;
++        private Review(Context app, SafeAbilityGrants.PackSnapshot pack, VisualProfileLayers.State state,
++                boolean developerMode) {
++            this.app = app;
++            this.pack = pack;
++            this.state = state;
++            this.developerMode = developerMode;
++        }
++    }
++
++    private static final SafeAbilityPolicy.Group VISUAL = SafeAbilityPolicy.Group.VISUAL;
++
++    private VisualProfileHost() {}
++
++    public static Review snapshot(Context context) {
++        requireMainThread();
++        Context app = context.getApplicationContext();
++        synchronized (SafeAbilityGrants.class) {
++            return new Review(app, SafeAbilityGrants.snapshot(app, VISUAL), state(app),
++                SafeAbilityGrants.developerMode(app));
++        }
++    }
++
++    public static VisualProfileLayers.Result execute(Context context, VisualProfileLayers model, Review review,
++            VisualProfileLayers.Plan plan, Runnable refresh) {
++        requireMainThread();
++        Context app = context.getApplicationContext();
++        if (review == null || plan == null || review.app != app || plan.expected != review.state) {
++            return VisualProfileLayers.Result.STALE;
++        }
++        VisualProfileLayers.Result result;
++        synchronized (SafeAbilityGrants.class) {
++            if (review.developerMode || SafeAbilityGrants.developerMode(app)) return VisualProfileLayers.Result.BLOCKED;
++            result = model.execute(plan, new VisualProfileLayers.Access() {
++                @Override public VisualProfileLayers.State current() { return state(app); }
++
++                @Override public VisualProfileLayers.Result commit(List<VisualProfileLayers.Edit> changes) {
++                    // Guard the exact rendered grant-generation for every field before writing any.
++                    for (VisualProfileLayers.Edit e : changes) {
++                        if (!review.pack.applyIfGranted(app, e.entry.ordinal(),
++                                () -> e.before.equals(SafeVisualCapabilityHost.current(e.entry)))) {
++                            return VisualProfileLayers.Result.STALE;
++                        }
++                    }
++                    ArrayList<VisualProfileLayers.Edit> completed = new ArrayList<>();
++                    for (VisualProfileLayers.Edit e : changes) {
++                        if (!write(app, review.pack, e.entry, e.after)) {
++                            for (int i = completed.size() - 1; i >= 0; i--) {
++                                VisualProfileLayers.Edit prior = completed.get(i);
++                                if (prior.after.equals(SafeVisualCapabilityHost.current(prior.entry))) {
++                                    write(app, review.pack, prior.entry, prior.before);
++                                }
++                            }
++                            return VisualProfileLayers.Result.WRITE_FAILED;
++                        }
++                        completed.add(e);
++                    }
++                    return VisualProfileLayers.Result.APPLIED;
++                }
++            });
++        }
++        if (refresh != null && (result == VisualProfileLayers.Result.APPLIED
++                || result == VisualProfileLayers.Result.UNDONE)) refresh.run();
++        return result;
++    }
++
++    private static boolean write(Context app, SafeAbilityGrants.PackSnapshot pack, Entry entry, String value) {
++        return pack.applyIfGranted(app, entry.ordinal(),
++            () -> SafeVisualCapabilityHost.apply(entry, value, Collections.singleton(entry)));
++    }
++
++    private static VisualProfileLayers.State state(Context app) {
++        long enabled = SafeAbilityGrants.developerMode(app) ? 0 : SafeAbilityGrants.enabled(app, VISUAL);
++        EnumMap<Entry, String> values = new EnumMap<>(Entry.class);
++        EnumSet<Entry> granted = EnumSet.noneOf(Entry.class);
++        for (Entry e : VisualProfileLayers.supported()) {
++            String value = SafeVisualCapabilityHost.current(e);
++            if (e.accepts(value)) values.put(e, value);
++            if ((enabled & (1L << e.ordinal())) != 0) granted.add(e);
++        }
++        return new VisualProfileLayers.State(values, granted);
++    }
++
++    private static void requireMainThread() {
++        if (Looper.myLooper() != Looper.getMainLooper()) throw new IllegalStateException("visual settings thread");
++    }
++}
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/VisualProfileLayers.java b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/VisualProfileLayers.java
+new file mode 100644
+index 0000000..75a205f
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/VisualProfileLayers.java
+@@ -0,0 +1,260 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe;
++
++import io.safegram.plugins.SafeAbilityPolicy;
++import io.safegram.plugins.SafeRecipeCodec;
++import io.safegram.plugins.SafeVisualCapabilities;
++import io.safegram.plugins.SafeVisualCapabilities.Entry;
++
++import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.EnumMap;
++import java.util.EnumSet;
++import java.util.List;
++import java.util.Map;
++import java.util.Objects;
++import java.util.Set;
++
++/** Transient app-owned layers. Recipes supply requests, never values, permissions or code. */
++public final class VisualProfileLayers {
++    public static final int MAX_LAYERS = 6;
++    private static final Set<Entry> SUPPORTED = Collections.unmodifiableSet(EnumSet.of(
++        Entry.FOLDER_TAB_LABELS, Entry.SQUARE_ACTION_BUTTON, Entry.LOADING_STYLE, Entry.SLIDER_STYLE,
++        Entry.SWITCH_STYLE, Entry.CHAT_HEADER_STYLE, Entry.BOTTOM_NAV_STYLE, Entry.ACTION_BUTTON_STYLE,
++        Entry.PROFILE_ACTIONS_STYLE, Entry.PLAYER_STYLE, Entry.PLAYER_COVER_COLORS, Entry.AVATAR_ANIMATION));
++
++    public static Set<Entry> supported() { return SUPPORTED; }
++
++    public static final class Layer {
++        public final Set<Entry> requested;
++        public final Map<Entry, String> values;
++        public final int ignoredRequests;
++
++        private Layer(Set<Entry> requests, Map<Entry, String> values, int ignoredRequests) {
++            this.requested = Collections.unmodifiableSet(copy(requests));
++            EnumMap<Entry, String> safeValues = new EnumMap<>(Entry.class);
++            safeValues.putAll(values);
++            this.values = Collections.unmodifiableMap(safeValues);
++            this.ignoredRequests = ignoredRequests;
++        }
++
++        /** Only the existing visual controls declaration, canonicalized by the existing inert codec. */
++        public static Layer fromRecipe(String text) {
++            SafeRecipeCodec.Result recipe = SafeRecipeCodec.preflight(text);
++            if (!recipe.valid() || recipe.format != SafeRecipeCodec.Format.CONTROLS_V1) return null;
++            SafeAbilityPolicy.Group controls = SafeAbilityPolicy.Group.VISUAL;
++            long requests = controls.fromReview(SafeAbilityPolicy.review(recipe.canonicalText.getBytes(StandardCharsets.US_ASCII)));
++            EnumSet<Entry> selected = EnumSet.noneOf(Entry.class);
++            for (Entry e : SUPPORTED) if ((requests & (1L << e.ordinal())) != 0) selected.add(e);
++            return selected.isEmpty() ? null : new Layer(selected, Collections.emptyMap(), Long.bitCount(requests) - selected.size());
++        }
++
++        /** The value is a manual host choice, and clearing it leaves the lower layers in effect. */
++        public Layer withValue(Entry entry, String value) {
++            if (!requested.contains(entry) || (value != null && !entry.accepts(value))) {
++                throw new IllegalArgumentException("visual choice");
++            }
++            if (Objects.equals(values.get(entry), value)) return this;
++            EnumMap<Entry, String> next = new EnumMap<>(Entry.class);
++            next.putAll(values);
++            if (value == null) next.remove(entry);
++            else next.put(entry, value);
++            return new Layer(requested, next, ignoredRequests);
++        }
++    }
++
++    public static final class State {
++        public final Map<Entry, String> values;
++        public final Set<Entry> granted;
++
++        public State(Map<Entry, String> values, Set<Entry> granted) {
++            EnumMap<Entry, String> checked = new EnumMap<>(Entry.class);
++            EnumSet<Entry> scope = EnumSet.noneOf(Entry.class);
++            for (Entry e : SUPPORTED) {
++                String value = values.get(e);
++                if (e.accepts(value)) checked.put(e, value);
++                if (granted.contains(e)) scope.add(e);
++            }
++            this.values = Collections.unmodifiableMap(checked);
++            this.granted = Collections.unmodifiableSet(scope);
++        }
++    }
++
++    public enum Status { NEEDS_VALUE, NO_CHANGE, CHANGE, NOT_GRANTED, NOT_REVERSIBLE }
++    public enum Result { APPLIED, UNDONE, UNCHANGED, STALE, BLOCKED, WRITE_FAILED }
++
++    public static final class Row {
++        public final Entry entry;
++        public final String previous, suggested;
++        /** Zero-based index of the winning layer, or -1 when no layer has staged a value. */
++        public final int layerIndex;
++        public final Status status;
++
++        private Row(Entry entry, State state, String suggested, int layerIndex) {
++            this.entry = entry;
++            this.previous = state.values.get(entry);
++            this.suggested = suggested;
++            this.layerIndex = layerIndex;
++            if (!state.granted.contains(entry)) status = Status.NOT_GRANTED;
++            else if (previous == null) status = Status.NOT_REVERSIBLE;
++            else if (suggested == null) status = Status.NEEDS_VALUE;
++            else status = previous.equals(suggested) ? Status.NO_CHANGE : Status.CHANGE;
++        }
++    }
++
++    public static final class Edit {
++        public final Entry entry;
++        public final String before, after;
++        private Edit(Entry entry, String before, String after) {
++            this.entry = entry;
++            this.before = before;
++            this.after = after;
++        }
++    }
++
++    public static final class Plan {
++        private final VisualProfileLayers owner;
++        private final long revision;
++        public final State expected;
++        public final List<Edit> changes;
++        public final Set<Entry> blocked;
++        public final boolean undo;
++
++        private Plan(VisualProfileLayers owner, State expected, List<Edit> changes, Set<Entry> blocked, boolean undo) {
++            this.owner = owner;
++            this.revision = owner.revision;
++            this.expected = expected;
++            this.changes = Collections.unmodifiableList(new ArrayList<>(changes));
++            this.blocked = Collections.unmodifiableSet(copy(blocked));
++            this.undo = undo;
++        }
++    }
++
++    /** Production implementation verifies existing grants again inside its action boundary. */
++    public interface Access {
++        State current();
++        Result commit(List<Edit> exactChanges);
++    }
++
++    private final List<Layer> stack = new ArrayList<>();
++    private List<Edit> lastApplied = Collections.emptyList();
++    private long revision;
++    private boolean writing;
++
++    public VisualProfileLayers() {}
++
++    public VisualProfileLayers(List<Layer> layers) {
++        if (layers.size() > MAX_LAYERS) throw new IllegalArgumentException("layer count");
++        for (Layer layer : layers) stack.add(Objects.requireNonNull(layer));
++    }
++
++    public List<Layer> layers() { return Collections.unmodifiableList(new ArrayList<>(stack)); }
++    public boolean hasUndo() { return !lastApplied.isEmpty(); }
++
++    public boolean add(Layer layer) {
++        if (writing || layer == null || stack.size() >= MAX_LAYERS) return false;
++        stack.add(layer);
++        revision++;
++        return true;
++    }
++
++    public boolean replace(int index, Layer layer) {
++        if (writing || !index(index) || layer == null || stack.get(index) == layer) return false;
++        stack.set(index, layer);
++        revision++;
++        return true;
++    }
++
++    public boolean remove(int index) {
++        if (writing || !index(index)) return false;
++        stack.remove(index);
++        revision++;
++        return true;
++    }
++
++    public boolean move(int index, int delta) {
++        if (writing || (delta != -1 && delta != 1) || !index(index) || !index(index + delta)) return false;
++        Collections.swap(stack, index, index + delta);
++        revision++;
++        return true;
++    }
++
++    private boolean index(int position) { return position >= 0 && position < stack.size(); }
++
++    public List<Row> preview(State state) {
++        Objects.requireNonNull(state);
++        EnumSet<Entry> all = EnumSet.noneOf(Entry.class);
++        EnumMap<Entry, String> winners = new EnumMap<>(Entry.class);
++        EnumMap<Entry, Integer> sources = new EnumMap<>(Entry.class);
++        for (int i = 0; i < stack.size(); i++) {
++            Layer layer = stack.get(i);
++            all.addAll(layer.requested);
++            for (Map.Entry<Entry, String> e : layer.values.entrySet()) {
++                winners.put(e.getKey(), e.getValue());
++                sources.put(e.getKey(), i);
++            }
++        }
++        ArrayList<Row> rows = new ArrayList<>();
++        for (Entry entry : all) rows.add(new Row(entry, state, winners.get(entry), sources.getOrDefault(entry, -1)));
++        return Collections.unmodifiableList(rows);
++    }
++
++    public Plan plan(State state, Set<Entry> selected) {
++        EnumSet<Entry> blocked = copy(Objects.requireNonNull(selected));
++        ArrayList<Edit> changes = new ArrayList<>();
++        for (Row row : preview(state)) {
++            if (!selected.contains(row.entry)) continue;
++            if (row.status == Status.CHANGE) {
++                changes.add(new Edit(row.entry, row.previous, row.suggested));
++                blocked.remove(row.entry);
++            } else if (row.status == Status.NO_CHANGE) blocked.remove(row.entry);
++        }
++        return new Plan(this, state, blocked.isEmpty() ? changes : Collections.emptyList(), blocked, false);
++    }
++
++    public Plan undoPlan(State state) {
++        Objects.requireNonNull(state);
++        if (!hasUndo()) return null;
++        ArrayList<Edit> undo = new ArrayList<>();
++        EnumSet<Entry> blocked = EnumSet.noneOf(Entry.class);
++        for (Edit last : lastApplied) {
++            String live = state.values.get(last.entry);
++            if (last.before.equals(live)) continue;
++            if (!state.granted.contains(last.entry) || !last.after.equals(live)) blocked.add(last.entry);
++            else undo.add(new Edit(last.entry, last.after, last.before));
++        }
++        return new Plan(this, state, blocked.isEmpty() ? undo : Collections.emptyList(), blocked, true);
++    }
++
++    public Result execute(Plan plan, Access access) {
++        Objects.requireNonNull(access);
++        if (writing || plan == null || plan.owner != this || plan.revision != revision) return Result.STALE;
++        if (!plan.blocked.isEmpty()) return Result.BLOCKED;
++        if (plan.changes.isEmpty() && !plan.undo) return Result.UNCHANGED;
++        ArrayList<Edit> needed = new ArrayList<>();
++        writing = true;
++        try {
++            State live = Objects.requireNonNull(access.current());
++            for (Edit e : plan.changes) {
++                if (!live.granted.contains(e.entry)) return Result.STALE;
++                String liveValue = live.values.get(e.entry);
++                if (e.after.equals(liveValue)) continue;
++                if (!e.before.equals(liveValue)) return Result.STALE;
++                needed.add(e);
++            }
++            if (!needed.isEmpty()) {
++                Result result = access.commit(Collections.unmodifiableList(needed));
++                if (result != Result.APPLIED) return result;
++            }
++        } finally { writing = false; }
++        if (needed.isEmpty() && !plan.undo) return Result.UNCHANGED;
++        lastApplied = plan.undo ? Collections.emptyList() : Collections.unmodifiableList(needed);
++        revision++;
++        return plan.undo ? Result.UNDONE : Result.APPLIED;
++    }
++
++    private static EnumSet<Entry> copy(Set<Entry> set) {
++        return set.isEmpty() ? EnumSet.noneOf(Entry.class) : EnumSet.copyOf(set);
++    }
++}
+diff --git a/Tools/safegram/VisualProfileLayersTest.java b/Tools/safegram/VisualProfileLayersTest.java
+new file mode 100644
+index 0000000..7b82e9d
+--- /dev/null
++++ b/Tools/safegram/VisualProfileLayersTest.java
+@@ -0,0 +1,152 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe;
++
++import io.safegram.plugins.SafeVisualCapabilities.Entry;
++import io.safegram.plugins.recipe.VisualProfileLayers.Access;
++import io.safegram.plugins.recipe.VisualProfileLayers.Edit;
++import io.safegram.plugins.recipe.VisualProfileLayers.Layer;
++import io.safegram.plugins.recipe.VisualProfileLayers.Result;
++import io.safegram.plugins.recipe.VisualProfileLayers.Row;
++import io.safegram.plugins.recipe.VisualProfileLayers.State;
++import io.safegram.plugins.recipe.VisualProfileLayers.Status;
++
++import java.util.EnumMap;
++import java.util.EnumSet;
++import java.util.List;
++import java.util.Map;
++import java.util.Random;
++import java.util.Set;
++
++public final class VisualProfileLayersTest {
++    private static final Entry LOADING = Entry.LOADING_STYLE;
++    private static final Entry SWITCH = Entry.SWITCH_STYLE;
++    private static final Entry LABELS = Entry.FOLDER_TAB_LABELS;
++    private static final Entry UNSUPPORTED = Entry.SHARE_BUTTON_HIDDEN;
++    private static int checks;
++
++    public static void main(String[] args) {
++        check(Layer.fromRecipe("safegram-tools-v1\ntrim_spaces=request\n") == null);
++        check(Layer.fromRecipe("safegram-controls-v1\nloading_style=on\n") == null);
++        check(Layer.fromRecipe("safegram-controls-v1\nloading_style=request\nnetwork=request\n") == null);
++        check(Layer.fromRecipe("safegram-controls-v1\nshare_button_hidden=request\n") == null);
++        Layer base = Layer.fromRecipe(recipe(LOADING, SWITCH, LABELS, UNSUPPORTED));
++        Layer high = Layer.fromRecipe(recipe(LOADING));
++        check(base != null && high != null && base.requested.size() == 3 && base.ignoredRequests == 1);
++        check(base.values.isEmpty());
++        rejects(() -> base.withValue(UNSUPPORTED, "on"));
++        rejects(() -> base.withValue(LOADING, "arbitrary"));
++        rejects(() -> high.withValue(SWITCH, "on"));
++        Layer styled = base.withValue(LOADING, "on").withValue(SWITCH, "on").withValue(LABELS, "icons_only");
++        Layer winner = high.withValue(LOADING, "off");
++
++        Host live = new Host();
++        VisualProfileLayers model = new VisualProfileLayers(List.of(styled, winner));
++        Row row = row(model, live.current(), LOADING);
++        check(row.status == Status.NO_CHANGE && row.suggested.equals("off") && row.layerIndex == 1);
++        check(row(model, live.current(), LABELS).status == Status.NOT_REVERSIBLE);
++        check(row(model, live.current(), SWITCH).status == Status.NOT_GRANTED);
++        var blocked = model.plan(live.current(), Set.of(SWITCH, UNSUPPORTED));
++        check(blocked.blocked.equals(Set.of(SWITCH, UNSUPPORTED)) && blocked.changes.isEmpty());
++        check(model.execute(blocked, live) == Result.BLOCKED && live.writes == 0);
++        var untouched = model.plan(live.current(), Set.of(LOADING));
++        check(model.execute(untouched, live) == Result.UNCHANGED);
++        check(model.move(1, -1) && !model.move(0, -1));
++        check(model.execute(untouched, live) == Result.STALE);
++        row = row(model, live.current(), LOADING);
++        check(row.status == Status.CHANGE && row.suggested.equals("on") && row.layerIndex == 1);
++        var planned = model.plan(live.current(), Set.of(LOADING));
++        check(new VisualProfileLayers().execute(planned, live) == Result.STALE);
++        live.grants.remove(LOADING);
++        check(model.execute(planned, live) == Result.STALE && !model.hasUndo());
++        live.grants.add(LOADING);
++        live.values.put(SWITCH, "on");
++        check(model.execute(planned, live) == Result.APPLIED && model.hasUndo() && live.writes == 1);
++        check(live.values.get(LOADING).equals("on") && live.values.get(SWITCH).equals("on"));
++        check(model.execute(planned, live) == Result.STALE);
++
++        live.grants.remove(LOADING);
++        check(model.undoPlan(live.current()).blocked.equals(Set.of(LOADING)));
++        check(model.execute(model.undoPlan(live.current()), live) == Result.BLOCKED);
++        check(model.hasUndo());
++        live.grants.add(LOADING);
++        var undo = model.undoPlan(live.current());
++        live.values.put(SWITCH, "off");
++        check(model.execute(undo, live) == Result.UNDONE && !model.hasUndo());
++        check(live.values.get(LOADING).equals("off") && live.values.get(SWITCH).equals("off"));
++
++        live.values.put(LABELS, "titles_only");
++        var labels = model.plan(live.current(), Set.of(LABELS));
++        live.values.put(LABELS, "icons_and_titles");
++        check(model.execute(labels, live) == Result.STALE && live.writes == 2);
++        var updated = model.plan(live.current(), Set.of(LABELS));
++        check(model.execute(updated, live) == Result.APPLIED);
++        live.values.put(LABELS, "titles_only");
++        check(model.execute(model.undoPlan(live.current()), live) == Result.BLOCKED);
++        live.values.put(LABELS, "icons_and_titles");
++        check(model.execute(model.undoPlan(live.current()), live) == Result.UNDONE && live.writes == 3);
++
++        check(model.replace(0, high));
++        check(row(model, live.current(), LOADING).suggested.equals("on"));
++        check(model.remove(1));
++        check(row(model, live.current(), LOADING).status == Status.NEEDS_VALUE);
++        while (model.layers().size() < VisualProfileLayers.MAX_LAYERS) check(model.add(high));
++        check(!model.add(high) && model.layers().size() == VisualProfileLayers.MAX_LAYERS);
++        check(!model.remove(-1));
++        check(!model.replace(Integer.MAX_VALUE, high));
++        try { model.layers().clear(); throw new AssertionError("mutable stack snapshot"); }
++        catch (UnsupportedOperationException expected) { checks++; }
++
++        Random random = new Random(79571);
++        for (int i = 0; i < 500; ++i) {
++            VisualProfileLayers m = new VisualProfileLayers();
++            int count = random.nextInt(VisualProfileLayers.MAX_LAYERS) + 1;
++            String expected = null;
++            int source = -1;
++            for (int j = 0; j < count; ++j) {
++                String next = random.nextBoolean() ? null : random.nextBoolean() ? "on" : "off";
++                check(m.add(high.withValue(LOADING, next)));
++                if (next != null) { expected = next; source = j; }
++            }
++            Row seen = row(m, new Host().current(), LOADING);
++            check(java.util.Objects.equals(expected, seen.suggested) && seen.layerIndex == source);
++            Host disabled = new Host();
++            disabled.grants.clear();
++            check(m.execute(m.plan(disabled.current(), Set.of(LOADING)), disabled) == Result.BLOCKED);
++            check(disabled.writes == 0);
++        }
++        System.out.println("VisualProfileLayers: " + checks + " checks passed");
++    }
++
++    private static String recipe(Entry... entries) {
++        StringBuilder text = new StringBuilder("safegram-controls-v1\n");
++        for (Entry e : entries) text.append(e.id).append("=request\n");
++        return text.toString();
++    }
++
++    private static Row row(VisualProfileLayers m, State state, Entry entry) {
++        return m.preview(state).stream().filter(r -> r.entry == entry).findFirst().orElseThrow();
++    }
++
++    private static void rejects(Runnable invalid) {
++        try { invalid.run(); throw new AssertionError("invalid layer value allowed"); }
++        catch (IllegalArgumentException expected) { checks++; }
++    }
++
++    private static void check(boolean condition) {
++        if (!condition) throw new AssertionError("check " + checks);
++        checks++;
++    }
++
++    private static final class Host implements Access {
++        final Map<Entry, String> values = new EnumMap<>(Map.of(LOADING, "off", SWITCH, "off"));
++        final Set<Entry> grants = EnumSet.of(LOADING, LABELS, UNSUPPORTED);
++        int writes;
++        @Override public State current() { return new State(values, grants); }
++        @Override public Result commit(List<Edit> edits) {
++            for (Edit e : edits) if (!grants.contains(e.entry) || !e.before.equals(values.get(e.entry))) return Result.STALE;
++            for (Edit e : edits) values.put(e.entry, e.after);
++            writes++;
++            return Result.APPLIED;
++        }
++    }
++}
+
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramVisualLayersActivity.kt
+@@ -0,0 +1,353 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe
++
++import android.content.Context
++import android.view.View
++import android.view.accessibility.AccessibilityManager
++import android.view.accessibility.AccessibilityNodeInfo
++import android.widget.CheckBox
++import android.widget.LinearLayout
++import android.widget.TextView
++import io.safegram.SafeGramStrings.format as sf
++import io.safegram.SafeGramStrings.isRussian
++import io.safegram.SafeGramStrings.text as sr
++import io.safegram.plugins.SafeRecipeCodec
++import io.safegram.plugins.SafeVisualCapabilities.Entry
++import io.safegram.plugins.recipe.VisualProfileLayers.Layer
++import io.safegram.plugins.recipe.VisualProfileLayers.Plan
++import io.safegram.plugins.recipe.VisualProfileLayers.Result
++import io.safegram.plugins.recipe.VisualProfileLayers.Row
++import io.safegram.plugins.recipe.VisualProfileLayers.Status
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.AlertDialog
++import org.telegram.ui.ActionBar.Theme
++import java.util.EnumSet
++
++/** Layered preview of explicit, typed visual values. Never imports, enables, or grants a recipe. */
++class SafeGramVisualLayersActivity : SafeGramRecipeShelfScreen() {
++    private val model = VisualProfileLayers()
++    private val names = mutableListOf<String>()
++    private val selected = EnumSet.noneOf(Entry::class.java)
++    private var review: VisualProfileHost.Review? = null
++    private var noticeText: String? = null
++    private var body: LinearLayout? = null
++    private var counts: TextView? = null
++    private var reviewButton: View? = null
++    private var busy = false
++
++    override fun createView(context: Context): View = page(context, R.string.sg_visual_layers_title) {
++        body = it
++        if (review == null) readCurrent(context)
++        render()
++    }
++
++    override fun clearViews() {
++        body = null
++        counts = null
++        reviewButton = null
++        super.clearViews()
++    }
++
++    private fun readCurrent(context: Context) {
++        review = VisualProfileHost.snapshot(context.applicationContext)
++        selected.clear()
++    }
++
++    private fun render(focusNotice: Boolean = false) {
++        val root = body ?: return
++        val context = root.context
++        root.removeAllViews()
++        counts = null
++        reviewButton = null
++        root.addView(card(context).apply {
++            addView(label(context, sr(R.string.sg_visual_layers_intro)))
++            addView(label(context, sr(R.string.sg_visual_layers_scope)))
++            if (review?.developerMode == true) addView(label(context, sr(R.string.sg_visual_layers_preview_only)))
++            addView(button(context, sr(R.string.sg_visual_layers_add)) { chooseRecipe() }.apply {
++                isEnabled = !busy && model.layers().size < VisualProfileLayers.MAX_LAYERS
++            })
++            addView(button(context, sr(R.string.sg_visual_layers_refresh)) {
++                readCurrent(context)
++                noticeText = sr(R.string.sg_visual_layers_refreshed)
++                render(focusNotice = true)
++            }.apply { isEnabled = !busy })
++            val message = if (busy) sr(R.string.sg_visual_layers_loading) else noticeText
++            if (message != null) {
++                val status = notice(context, message)
++                addView(status)
++                if (focusNotice) status.post {
++                    if (!status.isAttachedToWindow) return@post
++                    val a11y = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
++                    if (a11y?.isTouchExplorationEnabled == true) {
++                        status.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
++                    }
++                }
++            }
++        })
++        val layers = model.layers()
++        if (layers.isEmpty()) root.addView(card(context).apply {
++            addView(label(context, sr(R.string.sg_visual_layers_empty), true))
++        })
++        layers.forEachIndexed { index, layer ->
++            root.addView(card(context).apply {
++                val name = layerName(index)
++                addView(label(context, name, true))
++                addView(label(context, sf(R.string.sg_visual_layers_layer_stats, layer.values.size, layer.requested.size)))
++                if (layer.ignoredRequests > 0) {
++                    addView(label(context, sf(R.string.sg_visual_layers_ignored, layer.ignoredRequests)))
++                }
++                addView(button(context, sr(R.string.sg_visual_layers_edit)) { editLayer(index, layer) }.apply {
++                    isEnabled = !busy
++                    contentDescription = sf(R.string.sg_visual_layers_edit_named, name)
++                })
++                addView(button(context, sr(R.string.sg_visual_layers_priority)) { priority(index, layer) }.apply {
++                    isEnabled = !busy
++                    contentDescription = sf(R.string.sg_visual_layers_priority_named, name)
++                })
++            })
++        }
++        if (!busy) renderPreview(root, context)
++    }
++
++    private fun renderPreview(root: LinearLayout, context: Context) {
++        val current = review ?: return
++        val rows = model.preview(current.state)
++        selected.retainAll(rows.filter { it.status == Status.CHANGE }.map { it.entry }.toSet())
++        if (rows.isNotEmpty()) {
++            root.addView(card(context).apply {
++                addView(label(context, sr(R.string.sg_visual_layers_preview), true))
++                addView(label(context, sr(R.string.sg_visual_layers_select_note)))
++                val differences = rows.count { it.status == Status.CHANGE }
++                if (differences > 0) {
++                    addView(button(context, sr(R.string.sg_visual_layers_select_all)) {
++                        selected.clear()
++                        selected.addAll(rows.filter { it.status == Status.CHANGE }.map { it.entry })
++                        render()
++                    })
++                }
++            })
++            rows.forEach { root.addView(previewRow(context, it)) }
++        }
++        if (rows.isNotEmpty() || model.hasUndo()) {
++            root.addView(card(context).apply {
++                if (rows.isNotEmpty()) {
++                    counts = notice(context, "").also(::addView)
++                    reviewButton = button(context, sr(R.string.sg_visual_layers_review)) {
++                        reviewApply(undo = false)
++                    }.also(::addView)
++                }
++                if (model.hasUndo()) {
++                    addView(label(context, sr(R.string.sg_visual_layers_undo_note)))
++                    addView(button(context, sr(R.string.sg_visual_layers_undo)) { reviewApply(undo = true) })
++                }
++            })
++            updateCount()
++        }
++    }
++
++    private fun previewRow(context: Context, row: Row): View = card(context).apply {
++        val name = title(row.entry)
++        val before = value(row.previous)
++        val after = value(row.suggested)
++        addView(label(context, name, true))
++        val beforeLabel = label(context, sf(R.string.sg_visual_layers_current, before))
++        val afterLabel = label(context, sf(R.string.sg_visual_layers_proposed, after))
++        addView(beforeLabel)
++        addView(afterLabel)
++        if (row.layerIndex >= 0) addView(label(context, sf(R.string.sg_visual_layers_origin, layerName(row.layerIndex))))
++        val description = when (row.status) {
++            Status.NEEDS_VALUE -> R.string.sg_visual_layers_needs_value
++            Status.NO_CHANGE -> R.string.sg_visual_layers_no_diff
++            Status.CHANGE -> 0
++            Status.NOT_GRANTED -> R.string.sg_visual_layers_locked
++            Status.NOT_REVERSIBLE -> R.string.sg_visual_layers_not_reversible
++        }
++        if (description != 0) addView(label(context, sr(description)))
++        if (row.status == Status.CHANGE) {
++            beforeLabel.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
++            afterLabel.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
++            addView(CheckBox(context).apply {
++                text = sr(R.string.sg_visual_layers_include)
++                textSize = 15f
++                minHeight = AndroidUtilities.dp(52f)
++                setTextColor(getThemedColor(Theme.key_windowBackgroundWhiteBlackText))
++                isChecked = row.entry in selected
++                contentDescription = sf(R.string.sg_visual_layers_include_named, name, before, after)
++                setOnCheckedChangeListener { _, checked ->
++                    if (checked) selected.add(row.entry) else selected.remove(row.entry)
++                    updateCount()
++                }
++            })
++        }
++    }
++
++    private fun chooseRecipe() {
++        val context = parentActivity ?: return
++        if (busy || model.layers().size >= VisualProfileLayers.MAX_LAYERS) return
++        busy = true
++        render()
++        SafeGramRecipeShelfAccess.run(context, { shelf ->
++            shelf.load().entries.filter { it.format == SafeRecipeCodec.Format.CONTROLS_V1 }
++        }) { rows, error ->
++            busy = false
++            if (!isFinished) {
++                if (error != null || rows == null) {
++                    noticeText = SafeGramRecipeShelfAccess.message(error ?: SafeRecipeShelf.Code.IO)
++                    render(focusNotice = true)
++                } else if (rows.isEmpty()) {
++                    noticeText = sr(R.string.sg_visual_layers_no_recipes)
++                    render(focusNotice = true)
++                } else {
++                    render()
++                    showDialog(AlertDialog.Builder(context, resourceProvider)
++                        .setTitle(sr(R.string.sg_visual_layers_choose_recipe))
++                        .setItems(rows.map { it.title }.toTypedArray()) { _, picked ->
++                            rows.getOrNull(picked)?.let { entry ->
++                                val layer = Layer.fromRecipe(entry.source)
++                                if (layer != null && model.add(layer)) {
++                                    names.add(entry.title)
++                                    changed(context)
++                                } else notice(sr(R.string.sg_visual_layers_invalid))
++                            }
++                        }.create())
++                }
++            }
++        }
++    }
++
++    private fun editLayer(index: Int, layer: Layer) {
++        val context = parentActivity ?: return
++        if (model.layers().getOrNull(index) !== layer) return
++        val requested = layer.requested.toList()
++        if (requested.isEmpty()) {
++            notice(sr(R.string.sg_visual_layers_no_values))
++            return
++        }
++        showDialog(AlertDialog.Builder(context, resourceProvider)
++            .setTitle(layerName(index))
++            .setItems(requested.map { sf(R.string.sg_visual_layers_field_pick, title(it), value(layer.values[it])) }.toTypedArray()) { _, picked ->
++                requested.getOrNull(picked)?.let { entry ->
++                    body?.post { if (!isFinished) chooseValue(index, layer, entry) }
++                }
++            }.create())
++    }
++
++    private fun chooseValue(index: Int, layer: Layer, entry: Entry) {
++        val context = parentActivity ?: return
++        if (model.layers().getOrNull(index) !== layer) return
++        val choices = listOf<String?>(null) + entry.choices()
++        showDialog(AlertDialog.Builder(context, resourceProvider)
++            .setTitle(title(entry))
++            .setItems(choices.map { it?.let(::value) ?: sr(R.string.sg_visual_layers_inherit) }.toTypedArray()) { _, picked ->
++                if (picked in choices.indices && model.layers().getOrNull(index) === layer) {
++                    if (model.replace(index, layer.withValue(entry, choices[picked]))) changed(context)
++                }
++            }.create())
++    }
++
++    private enum class LayerAction { HIGHER, LOWER, REMOVE }
++
++    private fun priority(index: Int, layer: Layer) {
++        val context = parentActivity ?: return
++        if (model.layers().getOrNull(index) !== layer) return
++        val actions = mutableListOf<Pair<LayerAction, Int>>()
++        if (index < model.layers().lastIndex) actions += LayerAction.HIGHER to R.string.sg_visual_layers_raise
++        if (index > 0) actions += LayerAction.LOWER to R.string.sg_visual_layers_lower
++        actions += LayerAction.REMOVE to R.string.sg_visual_layers_remove
++        showDialog(AlertDialog.Builder(context, resourceProvider)
++            .setTitle(layerName(index))
++            .setItems(actions.map { sr(it.second) }.toTypedArray()) { _, picked ->
++                if (model.layers().getOrNull(index) !== layer) return@setItems
++                when (actions.getOrNull(picked)?.first) {
++                    LayerAction.HIGHER -> if (model.move(index, 1)) swapNames(index, index + 1, context)
++                    LayerAction.LOWER -> if (model.move(index, -1)) swapNames(index, index - 1, context)
++                    LayerAction.REMOVE -> if (model.remove(index)) { names.removeAt(index); changed(context) }
++                    null -> Unit
++                }
++            }.create())
++    }
++
++    private fun swapNames(index: Int, other: Int, context: Context) {
++        val first = names[index]
++        names[index] = names[other]
++        names[other] = first
++        changed(context)
++    }
++
++    private fun changed(context: Context) {
++        readCurrent(context)
++        noticeText = sr(R.string.sg_visual_layers_draft)
++        render()
++    }
++
++    private fun reviewApply(undo: Boolean) {
++        val context = parentActivity ?: return
++        val baseline = review ?: return
++        val plan = (if (undo) model.undoPlan(baseline.state) else model.plan(baseline.state, selected)) ?: return
++        if (plan.blocked.isNotEmpty()) {
++            notice(sf(R.string.sg_visual_layers_blocked_named, plan.blocked.joinToString(", ", transform = ::title)))
++            return
++        }
++        if (plan.changes.isEmpty()) {
++            notice(sr(R.string.sg_visual_layers_empty_plan))
++            return
++        }
++        val lines = plan.changes.joinToString("\n") { edit ->
++            sf(R.string.sg_visual_layers_confirm_row, title(edit.entry), value(edit.before), value(edit.after))
++        }
++        showDialog(AlertDialog.Builder(context, resourceProvider)
++            .setTitle(sr(if (undo) R.string.sg_visual_layers_undo else R.string.sg_visual_layers_review))
++            .setMessage(sr(R.string.sg_visual_layers_confirmation) + "\n\n" + lines)
++            .setNegativeButton(sr(R.string.sg_visual_layers_cancel), null)
++            .setPositiveButton(sr(if (undo) R.string.sg_visual_layers_undo else R.string.sg_visual_layers_apply)) { _, _ ->
++                execute(context, baseline, plan)
++            }.create())
++    }
++
++    private fun execute(context: Context, baseline: VisualProfileHost.Review, plan: Plan) {
++        val applied = VisualProfileHost.execute(context, model, baseline, plan, null)
++        val message = when (applied) {
++            Result.APPLIED -> R.string.sg_visual_layers_applied
++            Result.UNDONE -> R.string.sg_visual_layers_undone
++            Result.UNCHANGED -> R.string.sg_visual_layers_empty_plan
++            Result.STALE -> R.string.sg_visual_layers_stale
++            Result.BLOCKED -> R.string.sg_visual_layers_blocked
++            Result.WRITE_FAILED -> R.string.sg_visual_layers_failed
++        }
++        readCurrent(context)
++        noticeText = sr(message)
++        if (applied == Result.APPLIED || applied == Result.UNDONE) {
++            parentLayout?.rebuildFragments(0)
++        }
++        render(focusNotice = true)
++    }
++
++    private fun notice(message: String) {
++        noticeText = message
++        render(focusNotice = true)
++    }
++
++    private fun updateCount() {
++        counts?.text = sf(R.string.sg_visual_layers_count, selected.size)
++        reviewButton?.isEnabled = !busy && selected.isNotEmpty()
++    }
++
++    private fun layerName(index: Int): String = sf(R.string.sg_visual_layers_layer, index + 1, names.getOrElse(index) { "" })
++    private fun title(entry: Entry): String = entry.label(isRussian())
++    private fun value(value: String?): String = when (value) {
++        null -> sr(R.string.sg_visual_layers_unspecified)
++        "on" -> sr(R.string.sg_visual_layers_on)
++        "off" -> sr(R.string.sg_visual_layers_off)
++        "default" -> sr(R.string.sg_visual_layers_default)
++        "hidden" -> sr(R.string.sg_visual_layers_hidden)
++        "line" -> sr(R.string.sg_visual_layers_line)
++        "segments" -> sr(R.string.sg_visual_layers_segments)
++        "icons_and_titles" -> sr(R.string.sg_visual_layers_icons_and_titles)
++        "titles_only" -> sr(R.string.sg_visual_layers_titles_only)
++        "icons_only" -> sr(R.string.sg_visual_layers_icons_only)
++        "all" -> sr(R.string.sg_visual_layers_all)
++        "unmuted" -> sr(R.string.sg_visual_layers_unmuted)
++        else -> value
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_visual_layers.xml
+@@ -0,0 +1,68 @@
++<resources>
++    <string name="sg_visual_layers_title">Appearance layers</string>
++    <string name="sg_visual_layers_summary">Preview priorities and choose what to apply without adding permissions.</string>
++    <string name="sg_visual_layers_intro">Add a declarative visual controls recipe from the local library. A higher-numbered layer wins when two layers set the same value.</string>
++    <string name="sg_visual_layers_scope">Layers are a temporary draft. Only confirmed edits to existing, permitted visual settings are applied. No recipe is installed, enabled or granted access.</string>
++    <string name="sg_visual_layers_add">Add layer</string>
++    <string name="sg_visual_layers_refresh">Update current settings</string>
++    <string name="sg_visual_layers_refreshed">Current values refreshed. Check the list and select the edits again.</string>
++    <string name="sg_visual_layers_loading">Reading local recipes…</string>
++    <string name="sg_visual_layers_empty">No layers yet. Add a visual controls recipe.</string>
++    <string name="sg_visual_layers_layer">Layer %1$d · %2$s</string>
++    <string name="sg_visual_layers_layer_stats">Values chosen: %1$d of %2$d</string>
++    <string name="sg_visual_layers_ignored">Requests outside the appearance editor: %1$d. They are not included.</string>
++    <string name="sg_visual_layers_edit">Choose values</string>
++    <string name="sg_visual_layers_edit_named">Choose values in %1$s</string>
++    <string name="sg_visual_layers_priority">Move or remove layer</string>
++    <string name="sg_visual_layers_priority_named">Change priority: %1$s</string>
++    <string name="sg_visual_layers_preview">Compare current and proposed values</string>
++    <string name="sg_visual_layers_select_note">Select the changes you want. A value left unspecified is inherited from a lower layer.</string>
++    <string name="sg_visual_layers_select_all">Select all available changes</string>
++    <string name="sg_visual_layers_current">Current: %1$s</string>
++    <string name="sg_visual_layers_proposed">Proposed: %1$s</string>
++    <string name="sg_visual_layers_origin">Source: %1$s</string>
++    <string name="sg_visual_layers_needs_value">Choose a value in a layer to include this setting.</string>
++    <string name="sg_visual_layers_no_diff">Already matches.</string>
++    <string name="sg_visual_layers_locked">Not currently permitted. This setting cannot be changed here.</string>
++    <string name="sg_visual_layers_not_reversible">The current value cannot be restored safely, so this edit is unavailable.</string>
++    <string name="sg_visual_layers_include">Include this change</string>
++    <string name="sg_visual_layers_include_named">%1$s. Current: %2$s. Proposed: %3$s.</string>
++    <string name="sg_visual_layers_count">Selected changes: %1$d</string>
++    <string name="sg_visual_layers_choose_recipe">Pick a local visual controls recipe</string>
++    <string name="sg_visual_layers_no_recipes">No visual controls recipes in the local library.</string>
++    <string name="sg_visual_layers_invalid">This recipe cannot be used as a layer or the layer limit has been reached.</string>
++    <string name="sg_visual_layers_no_values">This layer has no supported visual values.</string>
++    <string name="sg_visual_layers_field_pick">%1$s: %2$s</string>
++    <string name="sg_visual_layers_inherit">Inherit from lower layer</string>
++    <string name="sg_visual_layers_raise">Raise priority</string>
++    <string name="sg_visual_layers_lower">Lower priority</string>
++    <string name="sg_visual_layers_remove">Remove from draft</string>
++    <string name="sg_visual_layers_draft">Draft updated. Nothing was applied.</string>
++    <string name="sg_visual_layers_review">Review selected changes</string>
++    <string name="sg_visual_layers_undo">Undo last application</string>
++    <string name="sg_visual_layers_undo_note">Undo is available while this screen is open. Newer edits and revoked permissions are respected.</string>
++    <string name="sg_visual_layers_blocked_named">No changes applied. Settings requiring another review: %1$s.</string>
++    <string name="sg_visual_layers_empty_plan">There are no settings to change.</string>
++    <string name="sg_visual_layers_confirm_row">%1$s: %2$s → %3$s</string>
++    <string name="sg_visual_layers_confirmation">Only the following visual settings will change. No new permissions are granted.</string>
++    <string name="sg_visual_layers_cancel">Cancel</string>
++    <string name="sg_visual_layers_apply">Apply</string>
++    <string name="sg_visual_layers_applied">Selected appearance changes applied.</string>
++    <string name="sg_visual_layers_undone">Previous appearance values restored.</string>
++    <string name="sg_visual_layers_stale">Settings changed after review. Check the refreshed values and select again.</string>
++    <string name="sg_visual_layers_blocked">An existing permission or safe rollback check prevented the edit.</string>
++    <string name="sg_visual_layers_failed">Could not save changes. Review the refreshed current values.</string>
++    <string name="sg_visual_layers_unspecified">Not set</string>
++    <string name="sg_visual_layers_on">On</string>
++    <string name="sg_visual_layers_off">Off</string>
++    <string name="sg_visual_layers_default">Default</string>
++    <string name="sg_visual_layers_hidden">Hidden</string>
++    <string name="sg_visual_layers_line">Line</string>
++    <string name="sg_visual_layers_segments">Segments</string>
++    <string name="sg_visual_layers_icons_and_titles">Icons and names</string>
++    <string name="sg_visual_layers_titles_only">Names only</string>
++    <string name="sg_visual_layers_icons_only">Icons only</string>
++    <string name="sg_visual_layers_all">All</string>
++    <string name="sg_visual_layers_unmuted">Unmuted only</string>
++    <string name="sg_visual_layers_preview_only">Only preview is available in the current mode. No new access is granted.</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_visual_layers.xml
+@@ -0,0 +1,68 @@
++<resources>
++    <string name="sg_visual_layers_title">Слои оформления</string>
++    <string name="sg_visual_layers_summary">Сравните приоритеты и выберите, что применить без выдачи новых прав.</string>
++    <string name="sg_visual_layers_intro">Добавьте декларативный набор оформления из локальной библиотеки. При совпадении параметров выигрывает слой с большим номером.</string>
++    <string name="sg_visual_layers_scope">Слои — временный черновик. Применяются только подтверждённые правки уже разрешённых параметров оформления. Наборы не устанавливаются, не включаются и не получают доступ.</string>
++    <string name="sg_visual_layers_add">Добавить слой</string>
++    <string name="sg_visual_layers_refresh">Обновить текущие значения</string>
++    <string name="sg_visual_layers_refreshed">Текущие значения обновлены. Проверьте список и выберите правки заново.</string>
++    <string name="sg_visual_layers_loading">Читаю локальные наборы…</string>
++    <string name="sg_visual_layers_empty">Слоёв пока нет. Добавьте набор параметров оформления.</string>
++    <string name="sg_visual_layers_layer">Слой %1$d · %2$s</string>
++    <string name="sg_visual_layers_layer_stats">Значений выбрано: %1$d из %2$d</string>
++    <string name="sg_visual_layers_ignored">Запросов вне редактора оформления: %1$d. Они не учитываются.</string>
++    <string name="sg_visual_layers_edit">Выбрать значения</string>
++    <string name="sg_visual_layers_edit_named">Выбрать значения: %1$s</string>
++    <string name="sg_visual_layers_priority">Переместить или убрать слой</string>
++    <string name="sg_visual_layers_priority_named">Изменить приоритет: %1$s</string>
++    <string name="sg_visual_layers_preview">Сравнение текущих и новых значений</string>
++    <string name="sg_visual_layers_select_note">Выберите нужные изменения. Незаданное значение берётся из нижнего слоя.</string>
++    <string name="sg_visual_layers_select_all">Выбрать все доступные изменения</string>
++    <string name="sg_visual_layers_current">Сейчас: %1$s</string>
++    <string name="sg_visual_layers_proposed">Будет: %1$s</string>
++    <string name="sg_visual_layers_origin">Источник: %1$s</string>
++    <string name="sg_visual_layers_needs_value">Выберите значение в одном из слоёв, чтобы учесть параметр.</string>
++    <string name="sg_visual_layers_no_diff">Уже совпадает.</string>
++    <string name="sg_visual_layers_locked">Нет действующего разрешения. Этот параметр здесь изменить нельзя.</string>
++    <string name="sg_visual_layers_not_reversible">Нельзя безопасно восстановить текущее значение, поэтому правка недоступна.</string>
++    <string name="sg_visual_layers_include">Включить это изменение</string>
++    <string name="sg_visual_layers_include_named">%1$s. Сейчас: %2$s. Будет: %3$s.</string>
++    <string name="sg_visual_layers_count">Выбрано изменений: %1$d</string>
++    <string name="sg_visual_layers_choose_recipe">Выберите локальный набор оформления</string>
++    <string name="sg_visual_layers_no_recipes">В локальной библиотеке нет наборов параметров оформления.</string>
++    <string name="sg_visual_layers_invalid">Набор нельзя использовать как слой или достигнут лимит слоёв.</string>
++    <string name="sg_visual_layers_no_values">В этом слое нет поддерживаемых параметров оформления.</string>
++    <string name="sg_visual_layers_field_pick">%1$s: %2$s</string>
++    <string name="sg_visual_layers_inherit">Взять из нижнего слоя</string>
++    <string name="sg_visual_layers_raise">Повысить приоритет</string>
++    <string name="sg_visual_layers_lower">Понизить приоритет</string>
++    <string name="sg_visual_layers_remove">Убрать из черновика</string>
++    <string name="sg_visual_layers_draft">Черновик обновлён. Ничего не применено.</string>
++    <string name="sg_visual_layers_review">Проверить выбранные изменения</string>
++    <string name="sg_visual_layers_undo">Отменить последнее применение</string>
++    <string name="sg_visual_layers_undo_note">Отмена доступна, пока открыт этот экран. Более свежие правки и отозванные разрешения учитываются.</string>
++    <string name="sg_visual_layers_blocked_named">Ничего не применено. Нужно заново проверить параметры: %1$s.</string>
++    <string name="sg_visual_layers_empty_plan">Нет параметров для изменения.</string>
++    <string name="sg_visual_layers_confirm_row">%1$s: %2$s → %3$s</string>
++    <string name="sg_visual_layers_confirmation">Изменятся только перечисленные параметры оформления. Новые разрешения не выдаются.</string>
++    <string name="sg_visual_layers_cancel">Отмена</string>
++    <string name="sg_visual_layers_apply">Применить</string>
++    <string name="sg_visual_layers_applied">Выбранные изменения оформления применены.</string>
++    <string name="sg_visual_layers_undone">Прежние параметры оформления восстановлены.</string>
++    <string name="sg_visual_layers_stale">Настройки изменились после проверки. Проверьте обновлённые значения и выберите правки заново.</string>
++    <string name="sg_visual_layers_blocked">Правка остановлена проверкой действующего разрешения или возможности безопасной отмены.</string>
++    <string name="sg_visual_layers_failed">Не удалось сохранить изменения. Проверьте обновлённые текущие значения.</string>
++    <string name="sg_visual_layers_unspecified">Не задано</string>
++    <string name="sg_visual_layers_on">Включено</string>
++    <string name="sg_visual_layers_off">Выключено</string>
++    <string name="sg_visual_layers_default">По умолчанию</string>
++    <string name="sg_visual_layers_hidden">Скрыто</string>
++    <string name="sg_visual_layers_line">Линия</string>
++    <string name="sg_visual_layers_segments">Сегменты</string>
++    <string name="sg_visual_layers_icons_and_titles">Значки и названия</string>
++    <string name="sg_visual_layers_titles_only">Только названия</string>
++    <string name="sg_visual_layers_icons_only">Только значки</string>
++    <string name="sg_visual_layers_all">Все</string>
++    <string name="sg_visual_layers_unmuted">Только со звуком</string>
++    <string name="sg_visual_layers_preview_only">В текущем режиме доступен только предпросмотр. Новый доступ не выдаётся.</string>
++</resources>
+--- /dev/null
++++ b/Tools/safegram-tests/SafeGramVisualLayerPreviewTest.kt
+@@ -0,0 +1,31 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe
++
++import io.safegram.plugins.SafeVisualCapabilities.Entry
++import io.safegram.plugins.recipe.VisualProfileLayers.Layer
++import io.safegram.plugins.recipe.VisualProfileLayers.State
++import io.safegram.plugins.recipe.VisualProfileLayers.Status
++
++fun main() {
++    val key = Entry.LOADING_STYLE
++    val source = "safegram-controls-v1\nloading_style=request\n"
++    val declared = checkNotNull(Layer.fromRecipe(source))
++    val model = VisualProfileLayers(listOf(declared.withValue(key, "on"), declared.withValue(key, "off")))
++    val granted = State(mapOf(key to "off"), setOf(key))
++    val blocked = State(mapOf(key to "off"), emptySet())
++    check(model.preview(granted).single().suggested == "off")
++    check(model.preview(granted).single().layerIndex == 1)
++    check(model.preview(granted).single().status == Status.NO_CHANGE)
++    check(model.move(1, -1))
++    val diff = model.preview(granted).single()
++    check(diff.previous == "off" && diff.suggested == "on" && diff.layerIndex == 1 && diff.status == Status.CHANGE)
++    val confirmed = model.plan(granted, setOf(key))
++    check(confirmed.changes.single().after == "on" && confirmed.blocked.isEmpty())
++    check(model.preview(blocked).single().status == Status.NOT_GRANTED)
++    val forbidden = model.plan(blocked, setOf(key))
++    check(forbidden.changes.isEmpty() && forbidden.blocked == setOf(key))
++    check(model.replace(1, declared))
++    check(model.preview(granted).single().layerIndex == 0)
++    check(model.preview(granted).single().suggested == "off")
++    println("PASS: 11 layer order, visible diff, lock and inherit checks against real typed model")
++}
+
+diff --git a/Tools/safegram/plugin-receipt-test/SafePluginReceiptTest.java b/Tools/safegram/plugin-receipt-test/SafePluginReceiptTest.java
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/plugin-receipt-test/SafePluginReceiptTest.java
+@@ -0,0 +1,161 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import android.content.Context;
++import io.safegram.plugins.SafePluginReceipt.Candidate;
++import io.safegram.plugins.SafePluginReceipt.Entry;
++import io.safegram.plugins.SafePluginReceipt.Match;
++import io.safegram.plugins.SafePluginReceipt.Origin;
++import io.safegram.plugins.SafeRecipeCodec.Format;
++import java.io.ByteArrayInputStream;
++import java.io.IOException;
++import java.io.InputStream;
++import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.List;
++
++public final class SafePluginReceiptTest {
++    private static final String HOOK = "safegram-hooks-v1\nopen_chats=hint\n";
++    private static final String PRESET = "safegram-visual-v2\noutline=glare\nheader=fade\nmenu=glass\ntitle=center\nsections=round\n";
++    private static int checks;
++
++    private static void check(boolean ok, String name) {
++        checks++;
++        if (!ok) throw new AssertionError(name);
++    }
++
++    private static byte[] bytes(String fixture) { return fixture.getBytes(StandardCharsets.US_ASCII); }
++
++    private static Entry approved(byte[] data, boolean pinned) {
++        Candidate candidate = SafePluginReceipt.prepare(data, pinned);
++        if (candidate == null) throw new AssertionError("expected valid local declarative candidate");
++        Entry entry = candidate.approved(SafePluginReview.inspect(data, true));
++        if (entry == null) throw new AssertionError("worker disagreed with local exact bytes");
++        return entry;
++    }
++
++    private static byte[] hooks(int pattern) {
++        String[] keys = {"open_chat", "open_profile", "open_settings", "open_appearance", "open_plugins"};
++        StringBuilder recipe = new StringBuilder(HOOK);
++        for (int i = 0; i < keys.length; i++)
++            recipe.append(keys[i]).append((pattern & (1 << i)) != 0 ? "=hint\n" : "=off\n");
++        return bytes(recipe.toString());
++    }
++
++    public static void main(String[] ignored) {
++        boolean verified = SafePluginProvenance.isChannelDocument(123L, 123L, "SafeGramPlugin", true, true, true);
++        check(verified, "real pinned context predicate");
++        check(!SafePluginProvenance.isChannelDocument(0L, 0L, "SafeGramPlugin", true, true, true)
++                && !SafePluginProvenance.isChannelDocument(123L, 456L, "SafeGramPlugin", true, true, true)
++                && !SafePluginProvenance.isChannelDocument(123L, 123L, "other", true, true, true)
++                && !SafePluginProvenance.isChannelDocument(123L, 123L, "SafeGramPlugin", false, true, true)
++                && !SafePluginProvenance.isChannelDocument(123L, 123L, "SafeGramPlugin", true, false, true)
++                && !SafePluginProvenance.isChannelDocument(123L, 123L, "SafeGramPlugin", true, true, false),
++                "no zero pin, spoofed handle/id, forwarded/imported context or mismatched attachment");
++
++        byte[] hook = bytes(HOOK);
++        Entry known = approved(hook, verified), unknown = approved(hook, false);
++        check(known.origin == Origin.PINNED_CHANNEL && unknown.origin == Origin.UNKNOWN
++                && known.format == Format.HOOKS_V1, "approved channel context never inferred from content");
++        check(known.sha256.equals("5091ef889df40cdef85597b09eb0fa31e1f8959ef0d280c6fd093229b73e12c8"),
++                "SHA-256 of exact bytes agrees with independent fixture digest");
++        check(SafePluginReceipt.compare(known, unknown) == Match.MATCH && known.origin != unknown.origin,
++                "identity match does not elevate copy origin");
++        check(SafePluginReceipt.compare(null, unknown) == Match.UNAVAILABLE, "missing receipt unavailable");
++
++        Entry golden = approved(bytes(PRESET), false);
++        Entry newline = approved(bytes(PRESET.replace("\n", "\r\n")), false);
++        check(golden.origin == Origin.REVIEWED_PRESET && newline.origin == Origin.UNKNOWN
++                && golden.format == Format.VISUAL_V2 && newline.format == Format.VISUAL_V2,
++                "reviewed preset exact bytes only");
++        check(SafePluginReceipt.compare(golden, newline) == Match.MISMATCH,
++                "semantic similarity cannot hide an exact-byte mismatch");
++
++        Candidate attempted = SafePluginReceipt.prepare(hook, true);
++        check(attempted.approved(SafePluginReview.UNAVAILABLE) == null
++                && attempted.approved(SafePluginReview.inspect(hooks(7), true)) == null,
++                "no receipt on unavailable or independent review mismatch");
++        for (String text : List.of("safegram-runtime-v1\nnetwork_probe=request\n", "print('inert fixture')",
++                "dex\n035\n", "safegram-hook-rules-v1\nexample=ignore\n", "safegram-hooks-v1\nopen_chat=off\n",
++                "safegram-controls-v1\nunknown=request\n", HOOK + "author=SafeGramPlugin\n")) {
++            check(SafePluginReceipt.prepare(bytes(text), true) == null, "pinned origin cannot approve unsupported content");
++        }
++        for (Format format : Format.values())
++            check(approved(bytes(SafeRecipeCodec.template(format)), false).format == format,
++                    "existing declarative format through both validators");
++        check(SafePluginReceipt.prepare(new byte[SafePluginReceipt.MAX_COMPARE_BYTES + 1], true) == null, "bounded review");
++
++        check(SafePluginReceipt.compareBytes(known, hook) == Match.MATCH
++                && SafePluginReceipt.compareBytes(known, hooks(0)) == Match.MISMATCH,
++                "raw-byte comparison");
++        check(SafePluginReceipt.compareBytes(known, new byte[0]) == Match.UNAVAILABLE
++                && SafePluginReceipt.compareBytes(known, new byte[SafePluginReceipt.MAX_COMPARE_BYTES + 1]) == Match.UNAVAILABLE,
++                "empty and oversized byte comparison");
++        check(SafePluginReceipt.compareStream(known, new ByteArrayInputStream(hook)) == Match.MATCH
++                && SafePluginReceipt.compareStream(known, new ByteArrayInputStream(hooks(31))) == Match.MISMATCH,
++                "only digest is computed for a newly selected stream");
++        check(SafePluginReceipt.compareStream(known, new ByteArrayInputStream(new byte[SafePluginReceipt.MAX_COMPARE_BYTES]))
++                == Match.MISMATCH, "exact cap accepted");
++        ByteArrayInputStream over = new ByteArrayInputStream(new byte[SafePluginReceipt.MAX_COMPARE_BYTES + 7]);
++        check(SafePluginReceipt.compareStream(known, over) == Match.UNAVAILABLE && over.available() == 6,
++                "provider read stops at cap plus one");
++        check(SafePluginReceipt.compareStream(known, new InputStream() {
++            @Override public int read() throws IOException { throw new IOException("fixture read failed"); }
++        }) == Match.UNAVAILABLE, "stream I/O denied");
++        check(SafePluginReceipt.compareStream(known, new InputStream() {
++            @Override public int read(byte[] b, int off, int len) { return 0; }
++            @Override public int read() { throw new AssertionError("should not spin"); }
++        }) == Match.UNAVAILABLE, "broken provider does not spin");
++        InputStream callerOwned = new ByteArrayInputStream(hook) {
++            @Override public void close() { throw new AssertionError("adapter must not close caller stream"); }
++        };
++        check(SafePluginReceipt.compareStream(known, callerOwned) == Match.MATCH, "stream ownership remains with UI");
++
++        String encoded = SafePluginReceiptCodec.write(List.of(known, unknown, golden));
++        check(SafePluginReceiptCodec.read(encoded).equals(List.of(known, unknown, golden)), "newest-first codec round trip");
++        check(!encoded.contains("open_chats") && !encoded.contains("123") && !encoded.contains("SafeGramPlugin"),
++                "no recipe, channel IDs or handles in storage");
++        for (String malformed : List.of("v9", encoded + "\n", encoded.replace("PINNED_CHANNEL", "some account"),
++                encoded.replace(known.sha256, "path/value"), encoded.replace("safegram-hooks-v1", "safegram-runtime-v1"),
++                encoded.replace("safegram-visual-v2", "safegram-hooks-v1"), encoded + encoded.substring(2))) {
++            check(SafePluginReceiptCodec.read(malformed).isEmpty(), "malformed store fails closed");
++        }
++        check(SafePluginReceiptCodec.read(SafePluginReceiptCodec.write(List.of(known, known))).isEmpty(), "duplicate persisted entries rejected");
++        check(SafePluginReceiptCodec.read("a".repeat(SafePluginReceiptCodec.MAX_SERIALIZED + 1)).isEmpty(), "store character cap");
++
++        Context context = new Context();
++        check(!SafePluginReceipts.isRecording(context) && !SafePluginReceipts.remember(context, known)
++                && SafePluginReceipts.list(context).isEmpty(), "off initially, no capture");
++        SafePluginReceipts.setRecording(context, true);
++        check(SafePluginReceipts.isRecording(context) && SafePluginReceipts.list(context).isEmpty(), "no backfill");
++        check(SafePluginReceipts.remember(context, known) && SafePluginReceipts.remember(context, unknown)
++                && SafePluginReceipts.list(context).equals(List.of(unknown, known)), "known and unknown same-byte receipts remain distinct");
++        check(SafePluginReceipts.remember(context, known) && SafePluginReceipts.list(context).equals(List.of(known, unknown)),
++                "duplicate moves to front instead of multiplying");
++        check(SafePluginReceipts.remove(context, known) && !SafePluginReceipts.remove(context, known)
++                && SafePluginReceipts.list(context).equals(List.of(unknown)), "explicit exact-row removal");
++        SafePluginReceipts.setRecording(context, true);
++        check(SafePluginReceipts.list(context).equals(List.of(unknown)), "enabling again is idempotent");
++
++        List<Entry> all = new ArrayList<>();
++        for (int i = 0; i < SafePluginReceiptCodec.MAX_ENTRIES + 2; i++) {
++            Entry next = approved(hooks(i), false);
++            all.add(next);
++            SafePluginReceipts.remember(context, next);
++        }
++        List<Entry> saved = SafePluginReceipts.list(context);
++        check(saved.size() == SafePluginReceiptCodec.MAX_ENTRIES && saved.get(0).equals(all.get(25))
++                && !saved.contains(all.get(0)), "actual storage bounded, newest retained");
++        try {
++            saved.clear();
++            throw new AssertionError("immutable list expected");
++        } catch (UnsupportedOperationException expected) { checks++; }
++        SafePluginReceipts.clear(context);
++        check(SafePluginReceipts.list(context).isEmpty() && SafePluginReceipts.isRecording(context), "clear preserves opt-in");
++        SafePluginReceipts.remember(context, golden);
++        SafePluginReceipts.setRecording(context, false);
++        SafePluginReceipts.setRecording(context, true);
++        check(SafePluginReceipts.list(context).isEmpty(), "turning off clears persisted receipts");
++        System.out.println("SafeGram plugin origin receipts: " + checks + " checks passed");
++    }
++}
+diff --git a/Tools/safegram/plugin-receipt-test/android/content/Context.java b/Tools/safegram/plugin-receipt-test/android/content/Context.java
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/plugin-receipt-test/android/content/Context.java
+@@ -0,0 +1,16 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// JVM test double. This directory is outside all Android source sets.
++package android.content;
++
++import java.util.HashMap;
++import java.util.Map;
++
++public final class Context {
++    public static final int MODE_PRIVATE = 0;
++    private final Map<String, SharedPreferences> files = new HashMap<>();
++    public Context getApplicationContext() { return this; }
++    public SharedPreferences getSharedPreferences(String name, int mode) {
++        if (mode != MODE_PRIVATE) throw new AssertionError("expected private preferences");
++        return files.computeIfAbsent(name, ignored -> new SharedPreferences());
++    }
++}
+diff --git a/Tools/safegram/plugin-receipt-test/android/content/SharedPreferences.java b/Tools/safegram/plugin-receipt-test/android/content/SharedPreferences.java
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/plugin-receipt-test/android/content/SharedPreferences.java
+@@ -0,0 +1,33 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Minimal in-memory model for the synchronous in-process effects of Editor.apply().
++package android.content;
++
++import java.util.HashMap;
++import java.util.HashSet;
++import java.util.Map;
++import java.util.Set;
++
++public final class SharedPreferences {
++    private final Map<String, Object> data = new HashMap<>();
++    public boolean getBoolean(String key, boolean fallback) {
++        return (Boolean) data.getOrDefault(key, fallback);
++    }
++    public String getString(String key, String fallback) { return (String) data.getOrDefault(key, fallback); }
++    @SuppressWarnings("unchecked")
++    public Set<String> getStringSet(String key, Set<String> fallback) {
++        return (Set<String>) data.getOrDefault(key, fallback);
++    }
++    public Editor edit() { return new Editor(); }
++    public final class Editor {
++        private final Map<String, Object> changes = new HashMap<>();
++        public Editor putString(String key, String value) { changes.put(key, value); return this; }
++        public Editor putBoolean(String key, boolean value) { changes.put(key, value); return this; }
++        public Editor putStringSet(String key, Set<String> value) {
++            changes.put(key, new HashSet<>(value)); return this;
++        }
++        public Editor remove(String key) { changes.put(key, null); return this; }
++        public void apply() {
++            changes.forEach((k, v) -> { if (v == null) data.remove(k); else data.put(k, v); });
++        }
++    }
++}
+diff --git a/Tools/safegram/plugin-receipt-test/check.sh b/Tools/safegram/plugin-receipt-test/check.sh
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/plugin-receipt-test/check.sh
+@@ -0,0 +1,14 @@
++#!/usr/bin/env bash
++# SPDX-License-Identifier: GPL-3.0-or-later
++set -eu
++here=$(cd "$(dirname "$0")" && pwd)
++root=$(cd "$here/../../.." && pwd)
++src="$root/TMessagesProj/src/main/java/io/safegram/plugins"
++out=$(mktemp -d)
++trap 'rm -rf -- "$out"' EXIT
++if command -v javac >/dev/null; then compiler=(javac); else compiler=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
++"${compiler[@]}" -encoding UTF-8 -d "$out" \
++    "$here/android/content/"*.java \
++    "$src/"{SafeAbilityPolicy,SafeDraftTools,SafeHookPolicy,SafeVisualCapabilities,SafeVisualPolicy,SafePluginReview,SafePluginProvenance,SafeRecipeCodec,SafePluginReceipt,SafePluginReceiptCodec,SafePluginReceipts}.java \
++    "$here/SafePluginReceiptTest.java"
++java -cp "$out" io.safegram.plugins.SafePluginReceiptTest
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReceipt.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReceipt.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReceipt.java
+@@ -0,0 +1,166 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import io.safegram.plugins.SafeAbilityPolicy.Group;
++import io.safegram.plugins.SafeRecipeCodec.Format;
++import java.io.IOException;
++import java.io.InputStream;
++import java.nio.charset.StandardCharsets;
++import java.security.MessageDigest;
++import java.security.NoSuchAlgorithmException;
++
++/** Descriptive local provenance evidence, never an execution, safety or permission verdict. */
++public final class SafePluginReceipt {
++    public static final int MAX_COMPARE_BYTES = SafeRecipeCodec.MAX_CHARS;
++    public enum Origin {
++        /** The app verified the direct post and attachment context using its pinned channel checks. */
++        PINNED_CHANNEL,
++        /** The exact bytes match the app's built-in reviewed appearance preset. */
++        REVIEWED_PRESET,
++        UNKNOWN
++    }
++
++    public enum Match { MATCH, MISMATCH, UNAVAILABLE }
++
++    public static final class Entry {
++        public final Format format;
++        public final Origin origin;
++        public final String sha256;
++
++        private Entry(Format format, Origin origin, String sha256) {
++            this.format = format;
++            this.origin = origin;
++            this.sha256 = sha256;
++        }
++
++        @Override public boolean equals(Object other) {
++            if (!(other instanceof Entry)) return false;
++            Entry entry = (Entry) other;
++            return format == entry.format && origin == entry.origin && sha256.equals(entry.sha256);
++        }
++
++        @Override public int hashCode() {
++            return (31 * format.hashCode() + origin.hashCode()) * 31 + sha256.hashCode();
++        }
++    }
++
++    static final class Candidate {
++        private final long localReview;
++        private final Entry entry;
++
++        private Candidate(long localReview, Entry entry) {
++            this.localReview = localReview;
++            this.entry = entry;
++        }
++
++        /** An unavailable, unrelated or disagreeing worker result creates no receipt. */
++        Entry approved(long workerReview) { return localReview == workerReview ? entry : null; }
++    }
++
++    private SafePluginReceipt() {}
++
++    /**
++     * Identity only: equality neither transfers provenance to a fresh file nor grants privileges.
++     * Byte-level differences (including line endings) are shown as different content.
++     */
++    public static Match compare(Entry saved, Entry freshlyReviewed) {
++        if (saved == null || freshlyReviewed == null) return Match.UNAVAILABLE;
++        return saved.format == freshlyReviewed.format && saved.sha256.equals(freshlyReviewed.sha256)
++                ? Match.MATCH : Match.MISMATCH;
++    }
++
++    /** Byte comparison only, with no parsing, storage, or provenance assigned to the new input. */
++    public static Match compareBytes(Entry saved, byte[] bytes) {
++        if (saved == null || bytes == null || bytes.length == 0 || bytes.length > MAX_COMPARE_BYTES)
++            return Match.UNAVAILABLE;
++        return compareDigest(saved, digest(bytes));
++    }
++
++    /** Bounded byte comparison for a caller-owned, explicitly selected stream. Does not close it. */
++    public static Match compareStream(Entry saved, InputStream input) {
++        if (saved == null || input == null) return Match.UNAVAILABLE;
++        try {
++            MessageDigest hash = MessageDigest.getInstance("SHA-256");
++            byte[] buffer = new byte[2048];
++            int size = 0;
++            while (true) {
++                int count = input.read(buffer, 0, Math.min(buffer.length, MAX_COMPARE_BYTES - size + 1));
++                if (count < 0) break;
++                if (count == 0 || size + count > MAX_COMPARE_BYTES) return Match.UNAVAILABLE;
++                hash.update(buffer, 0, count);
++                size += count;
++            }
++            return size == 0 ? Match.UNAVAILABLE : compareDigest(saved, hex(hash.digest()));
++        } catch (IOException | RuntimeException | NoSuchAlgorithmException unavailable) {
++            return Match.UNAVAILABLE;
++        }
++    }
++
++    private static Match compareDigest(Entry saved, String digest) {
++        if (digest == null) return Match.UNAVAILABLE;
++        return saved.sha256.equals(digest) ? Match.MATCH : Match.MISMATCH;
++    }
++
++    /**
++     * The caller owns the bounded byte array and passes the same bytes to isolated review.
++     * verifiedTelegramPost is only the existing SafePluginProvenance result, never a claim
++     * read from the recipe. It describes Telegram context, not a cryptographic author signature.
++     */
++    static Candidate prepare(byte[] bytes, boolean verifiedTelegramPost) {
++        if (bytes == null || bytes.length == 0 || bytes.length > MAX_COMPARE_BYTES) return null;
++        SafeRecipeCodec.Result recipe = SafeRecipeCodec.preflight(new String(bytes, StandardCharsets.ISO_8859_1));
++        if (!recipe.valid()) return null; // No executable, runtime or unknown formats enter this path.
++        long review;
++        switch (recipe.format) {
++            case VISUAL_V1: case VISUAL_V2: case VISUAL_V3:
++                int visual = SafeVisualPolicy.review(bytes);
++                if (!SafeVisualPolicy.isApprovedReview(visual)) return null;
++                review = visual;
++                break;
++            case HOOKS_V1:
++                review = SafeHookPolicy.review(bytes);
++                if (!SafeHookPolicy.isReview(review)) return null;
++                break;
++            case TOOLS_V1: case CONTROLS_V1:
++                review = SafeAbilityPolicy.review(bytes);
++                if (SafeAbilityPolicy.group(review) != (recipe.format == Format.TOOLS_V1 ? Group.DRAFT : Group.VISUAL))
++                    return null;
++                break;
++            default: return null;
++        }
++        Origin origin = verifiedTelegramPost ? Origin.PINNED_CHANNEL
++                : SafePluginReview.isVisualResult(review) && SafeVisualPolicy.isReviewedCatalogPreset((int) review)
++                ? Origin.REVIEWED_PRESET : Origin.UNKNOWN;
++        String digest = digest(bytes);
++        return digest == null ? null : new Candidate(review, new Entry(recipe.format, origin, digest));
++    }
++
++    static Entry restore(Format format, Origin origin, String digest) {
++        if (format == null || origin == null || digest == null || digest.length() != 64) return null;
++        for (int i = 0; i < digest.length(); i++) {
++            char c = digest.charAt(i);
++            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return null;
++        }
++        if (origin == Origin.REVIEWED_PRESET && format != Format.VISUAL_V2) return null;
++        return new Entry(format, origin, digest);
++    }
++
++    private static String digest(byte[] bytes) {
++        try {
++            return hex(MessageDigest.getInstance("SHA-256").digest(bytes));
++        } catch (NoSuchAlgorithmException unavailable) {
++            return null;
++        }
++    }
++
++    private static String hex(byte[] digest) {
++        final char[] digits = "0123456789abcdef".toCharArray();
++        char[] hex = new char[digest.length * 2];
++        for (int i = 0; i < digest.length; i++) {
++            int b = digest[i] & 0xff;
++            hex[i * 2] = digits[b >>> 4];
++            hex[i * 2 + 1] = digits[b & 15];
++        }
++        return new String(hex);
++    }
++}
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReceiptCodec.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReceiptCodec.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReceiptCodec.java
+@@ -0,0 +1,55 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import io.safegram.plugins.SafePluginReceipt.Entry;
++import io.safegram.plugins.SafePluginReceipt.Origin;
++import io.safegram.plugins.SafeRecipeCodec.Format;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.HashSet;
++import java.util.List;
++import java.util.Set;
++
++/** Internal fixed-shape storage codec. No data from names, paths, authors or accounts. */
++final class SafePluginReceiptCodec {
++    static final int MAX_ENTRIES = 24;
++    static final int MAX_SERIALIZED = 2500;
++    private static final String SCHEMA = "v1";
++    private SafePluginReceiptCodec() {}
++
++    static List<Entry> read(String saved) {
++        if (saved == null || saved.length() > MAX_SERIALIZED) return Collections.emptyList();
++        String[] lines = saved.split("\n", -1);
++        if (lines.length > MAX_ENTRIES + 1 || !SCHEMA.equals(lines[0])) return Collections.emptyList();
++        List<Entry> entries = new ArrayList<>(lines.length - 1);
++        Set<Entry> seen = new HashSet<>();
++        for (int i = 1; i < lines.length; i++) {
++            String[] columns = lines[i].split("\\|", -1);
++            if (columns.length != 3) return Collections.emptyList();
++            Origin origin;
++            try { origin = Origin.valueOf(columns[1]); }
++            catch (IllegalArgumentException failure) { return Collections.emptyList(); }
++            Entry entry = SafePluginReceipt.restore(Format.fromHeader(columns[0]), origin, columns[2]);
++            if (entry == null || !seen.add(entry)) return Collections.emptyList();
++            entries.add(entry);
++        }
++        return Collections.unmodifiableList(entries);
++    }
++
++    static String write(List<Entry> entries) {
++        StringBuilder result = new StringBuilder(SCHEMA);
++        for (Entry entry : entries) result.append('\n').append(entry.format.header).append('|')
++                .append(entry.origin.name()).append('|').append(entry.sha256);
++        return result.toString();
++    }
++
++    static List<Entry> prepend(List<Entry> previous, Entry entry) {
++        List<Entry> result = new ArrayList<>(MAX_ENTRIES);
++        result.add(entry);
++        for (Entry old : previous) {
++            if (result.size() >= MAX_ENTRIES) break;
++            if (!entry.equals(old)) result.add(old);
++        }
++        return result;
++    }
++}
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReceipts.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReceipts.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReceipts.java
+@@ -0,0 +1,63 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++import io.safegram.plugins.SafePluginReceipt.Entry;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.List;
++
++/** Explicitly enabled, small app-private receipt list. Never consulted by grant or execution logic. */
++public final class SafePluginReceipts {
++    private static final String ENABLED = "enabled";
++    private static final String ENTRIES = "entries";
++
++    private SafePluginReceipts() {}
++
++    private static SharedPreferences prefs(Context context) {
++        return context.getApplicationContext().getSharedPreferences("safegram_source_receipts_v1", Context.MODE_PRIVATE);
++    }
++
++    private static boolean enabled(SharedPreferences preferences) {
++        try { return preferences.getBoolean(ENABLED, false); }
++        catch (ClassCastException corrupt) { return false; }
++    }
++
++    private static List<Entry> entries(SharedPreferences preferences) {
++        try { return SafePluginReceiptCodec.read(preferences.getString(ENTRIES, null)); }
++        catch (ClassCastException corrupt) { return Collections.emptyList(); }
++    }
++
++    public static synchronized boolean isRecording(Context context) { return enabled(prefs(context)); }
++
++    public static synchronized void setRecording(Context context, boolean recording) {
++        SharedPreferences preferences = prefs(context);
++        if (recording && enabled(preferences)) return;
++        preferences.edit().putBoolean(ENABLED, recording).remove(ENTRIES).apply();
++    }
++
++    public static synchronized List<Entry> list(Context context) {
++        SharedPreferences preferences = prefs(context);
++        return enabled(preferences) ? entries(preferences) : Collections.emptyList();
++    }
++
++    public static synchronized boolean remove(Context context, Entry entry) {
++        List<Entry> remaining = new ArrayList<>(list(context));
++        if (!remaining.remove(entry)) return false;
++        prefs(context).edit().putString(ENTRIES, SafePluginReceiptCodec.write(remaining)).apply();
++        return true;
++    }
++
++    public static synchronized void clear(Context context) { prefs(context).edit().remove(ENTRIES).apply(); }
++
++    /** Host calls only after a successful, confirmed import; merely opening a file records nothing. */
++    public static synchronized boolean remember(Context context, Entry entry) {
++        if (entry == null) return false;
++        SharedPreferences preferences = prefs(context);
++        if (!enabled(preferences)) return false;
++        List<Entry> updated = SafePluginReceiptCodec.prepend(entries(preferences), entry);
++        preferences.edit().putString(ENTRIES, SafePluginReceiptCodec.write(updated)).apply();
++        return true;
++    }
++}
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java
+@@ -54,6 +54,16 @@
+         void accept(long result, PluginProgram program);
+     }
+ 
++    public interface ReceiptReview {
++        void accept(long result, PluginProgram program, SafePluginReceipt.Entry receipt);
++    }
++
++    /** fromPinnedChannel is the existing attachment/context provenance result, not file metadata. */
++    public static void inspectVisualOrExteraWithReceipt(Context context, File file, String name,
++            boolean fromPinnedChannel, ReceiptReview done) {
++        validateInput(context, () -> readFile(file), true, null, () -> name, true, fromPinnedChannel, done);
++    }
++
+     public static void inspectLegacy(Context context, File file, String name, Review done) {
+         validateInput(context, () -> readFile(file), false, null, () -> name, done);
+     }
+@@ -69,6 +79,14 @@
+     }
+ 
+     public static void validateDocument(Context context, Uri uri, Review done) {
++        validateDocument(context, uri, false, (result, program, receipt) -> done.accept(result, program));
++    }
++
++    public static void validateDocumentWithReceipt(Context context, Uri uri, ReceiptReview done) {
++        validateDocument(context, uri, true, done);
++    }
++
++    private static void validateDocument(Context context, Uri uri, boolean captureReceipt, ReceiptReview done) {
+         final Context app = context.getApplicationContext();
+         final CancellationSignal signal = new CancellationSignal();
+         validateInput(app, () -> {
+@@ -82,17 +100,24 @@
+             } catch (IOException | RuntimeException e) {
+                 return null;
+             }
+-        }, true, signal, () -> displayName(app, uri, signal), done);
++        }, true, signal, () -> displayName(app, uri, signal), captureReceipt, false, done);
+     }
+ 
+     private static void validateInput(Context context, Supplier<byte[]> reader, boolean allowAppearance,
+                                       CancellationSignal signal, Supplier<String> fileName, Review done) {
++        validateInput(context, reader, allowAppearance, signal, fileName, false, false,
++                (result, program, receipt) -> done.accept(result, program));
++    }
++
++    private static void validateInput(Context context, Supplier<byte[]> reader, boolean allowAppearance,
++                                      CancellationSignal signal, Supplier<String> fileName,
++                                      boolean captureReceipt, boolean fromPinnedChannel, ReceiptReview done) {
+         final Context app = context.getApplicationContext();
+         if (Build.VERSION.SDK_INT < 28 || !BUSY.compareAndSet(false, true)) {
+-            UI.post(() -> done.accept(SafePluginReview.UNAVAILABLE, null));
++            UI.post(() -> done.accept(SafePluginReview.UNAVAILABLE, null, null));
+             return;
+         }
+-        new ReadJob(app, done, allowAppearance, signal).start(reader, fileName);
++        new ReadJob(app, done, allowAppearance, signal, captureReceipt, fromPinnedChannel).start(reader, fileName);
+     }
+ 
+     private static byte[] readFile(File file) {
+@@ -120,16 +145,20 @@
+ 
+     private static final class ReadJob {
+         private final Context app;
+-        private final Review done;
++        private final ReceiptReview done;
+         private final boolean allowAppearance;
+         private final CancellationSignal signal;
++        private final boolean captureReceipt, fromPinnedChannel;
+         private boolean timedOut;
+ 
+-        private ReadJob(Context app, Review done, boolean allowAppearance, CancellationSignal signal) {
++        private ReadJob(Context app, ReceiptReview done, boolean allowAppearance, CancellationSignal signal,
++                        boolean captureReceipt, boolean fromPinnedChannel) {
+             this.app = app;
+             this.done = done;
+             this.allowAppearance = allowAppearance;
+             this.signal = signal;
++            this.captureReceipt = captureReceipt;
++            this.fromPinnedChannel = fromPinnedChannel;
+         }
+ 
+         private final Runnable timeout = this::onTimeout;
+@@ -138,7 +167,7 @@
+             timedOut = true;
+             // Cancellation may contact the provider. Keep it off the main thread and do not queue more reads.
+             if (signal != null) new Thread(signal::cancel, "safegram-document-cancel").start();
+-            done.accept(SafePluginReview.UNAVAILABLE, null);
++            done.accept(SafePluginReview.UNAVAILABLE, null, null);
+         }
+ 
+         private void start(Supplier<byte[]> reader, Supplier<String> fileName) {
+@@ -152,15 +181,19 @@
+                 final String name = fileName.get();
+                 final PluginProgram program = PluginProgram.prepare(name, data, client, revision);
+                 final boolean manifest = allowAppearance && !SafeVisualPolicy.isLegacyName(name);
++                // Same bounded bytes used by the worker; never reopen a path to compute a receipt.
++                final SafePluginReceipt.Candidate candidate = captureReceipt && manifest
++                        ? SafePluginReceipt.prepare(data, fromPinnedChannel) : null;
+                 UI.post(() -> {
+                     UI.removeCallbacks(timeout);
+                     if (timedOut) {
+                         BUSY.set(false);
+                     } else if (data == null || data.length > SafePluginReview.MAX_BYTES) {
+                         BUSY.set(false);
+-                        done.accept(data == null ? SafePluginReview.UNAVAILABLE : SafePluginReview.TOO_LARGE, null);
++                        done.accept(data == null ? SafePluginReview.UNAVAILABLE : SafePluginReview.TOO_LARGE, null, null);
+                     } else {
+-                        new Exchange(app, result -> done.accept(result, program), data, manifest).start();
++                        new Exchange(app, result -> done.accept(result, program,
++                                candidate == null ? null : candidate.approved(result)), data, manifest).start();
+                     }
+                 });
+             });
+
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/provenance/SafeGramPluginProvenanceActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/provenance/SafeGramPluginProvenanceActivity.kt
+new file mode 100644
+index 0000000..35757a4
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/provenance/SafeGramPluginProvenanceActivity.kt
+@@ -0,0 +1,243 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.provenance
++
++import android.app.Activity
++import android.content.ActivityNotFoundException
++import android.content.Context
++import android.content.Intent
++import android.net.Uri
++import android.view.View
++import android.widget.LinearLayout
++import io.safegram.SafeGramStrings.format
++import io.safegram.SafeGramStrings.text
++import io.safegram.plugins.SafePluginReceipt
++import io.safegram.plugins.SafePluginReceipt.Entry
++import io.safegram.plugins.SafePluginReceipt.Match
++import io.safegram.plugins.SafePluginReceipt.Origin
++import io.safegram.plugins.SafePluginReceipts
++import io.safegram.plugins.recipe.SafeGramRecipeShelfScreen
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.AlertDialog
++import java.io.IOException
++import java.util.concurrent.Executors
++
++/** Local provenance only. This screen cannot install a file, evaluate it or grant capabilities. */
++class SafeGramPluginProvenanceActivity : SafeGramRecipeShelfScreen() {
++    private data class Snapshot(val recording: Boolean, val entries: List<Entry>)
++    private data class Comparison(val receipt: Entry, val status: Match)
++    private data class Removal(val snapshot: Snapshot, val removed: Boolean)
++
++    private val picker = SafeGramPluginReceiptPicker<Entry>()
++    private var rows: LinearLayout? = null
++    private var snapshot: Snapshot? = null
++    private var comparison: Comparison? = null
++    private var status: String? = null
++    private var busy = false
++
++    override fun createView(context: Context): View = page(context, R.string.SafeGramPluginReceiptTitle) {
++        rows = it
++        render()
++    }
++
++    override fun onResume() {
++        super.onResume()
++        refresh()
++    }
++
++    override fun clearViews() {
++        rows = null
++        super.clearViews()
++    }
++
++    override fun onFragmentDestroy() {
++        picker.clear()
++        rows = null
++        comparison = null
++        super.onFragmentDestroy()
++    }
++
++    private fun locked() = busy || picker.awaiting
++
++    private fun render() {
++        val body = rows ?: return
++        val data = snapshot
++        val context = body.context
++        body.removeAllViews()
++        val intro = card(context)
++        intro.addView(label(context, text(R.string.SafeGramPluginReceiptPurpose), true))
++        intro.addView(label(context, text(R.string.SafeGramPluginReceiptBoundary)))
++        intro.addView(label(context, text(R.string.SafeGramPluginReceiptPrivacy)))
++        if (data != null) {
++            intro.addView(label(context, text(if (data.recording) R.string.SafeGramPluginReceiptOn else R.string.SafeGramPluginReceiptOff)))
++            val toggle = if (data.recording) R.string.SafeGramPluginReceiptDisable else R.string.SafeGramPluginReceiptEnable
++            intro.addView(button(context, text(toggle), data.recording) {
++                confirmRecording(!data.recording)
++            }.apply { isEnabled = !locked() })
++        }
++        intro.addView(button(context, text(R.string.SafeGramPluginReceiptRefresh)) { refresh() }.apply { isEnabled = !locked() })
++        status?.let { intro.addView(notice(context, it)) }
++        if (data != null) intro.addView(label(context, format(R.string.SafeGramPluginReceiptCount, data.entries.size)))
++        body.addView(intro)
++        if (data?.entries?.isEmpty() == true && !busy) {
++            body.addView(label(context, text(R.string.SafeGramPluginReceiptEmpty)))
++        }
++        for (entry in data?.entries.orEmpty()) {
++            val item = card(context)
++            val (title, detail) = when (entry.origin) {
++                Origin.PINNED_CHANNEL -> R.string.SafeGramPluginReceiptPinned to R.string.SafeGramPluginReceiptPinnedBody
++                Origin.REVIEWED_PRESET -> R.string.SafeGramPluginReceiptPreset to R.string.SafeGramPluginReceiptPresetBody
++                Origin.UNKNOWN -> R.string.SafeGramPluginReceiptUnknown to R.string.SafeGramPluginReceiptUnknownBody
++            }
++            item.addView(label(context, text(title), true))
++            item.addView(label(context, text(detail)))
++            item.addView(label(context, format(R.string.SafeGramPluginReceiptFormat, entry.format.header)))
++            item.addView(label(context, format(R.string.SafeGramPluginReceiptFingerprint, entry.sha256.take(12))))
++            comparison?.takeIf { sameRecord(entry, it.receipt) }?.let {
++                val (verdict, explanation) = when (it.status) {
++                    Match.MATCH -> R.string.SafeGramPluginReceiptMatch to R.string.SafeGramPluginReceiptMatchBody
++                    Match.MISMATCH -> R.string.SafeGramPluginReceiptMismatch to R.string.SafeGramPluginReceiptMismatchBody
++                    Match.UNAVAILABLE -> R.string.SafeGramPluginReceiptUnavailable to R.string.SafeGramPluginReceiptUnavailableBody
++                }
++                item.addView(notice(context, text(verdict)))
++                item.addView(label(context, text(explanation)))
++            }
++            item.addView(button(context, text(R.string.SafeGramPluginReceiptCheck)) {
++                chooseLocalFile(entry)
++            }.apply { isEnabled = !locked() })
++            item.addView(button(context, text(R.string.SafeGramPluginReceiptRemove), true) {
++                confirmRemoval(entry)
++            }.apply { isEnabled = !locked() })
++            body.addView(item)
++        }
++    }
++
++    private fun sameRecord(a: Entry, b: Entry) = a.sha256 == b.sha256 && a.format == b.format && a.origin == b.origin
++
++    private fun refresh() {
++        local(R.string.SafeGramPluginReceiptLoading, ::read) { fresh ->
++            if (fresh != null) snapshot = fresh
++        }
++    }
++
++    private fun read(context: Context) = Snapshot(SafePluginReceipts.isRecording(context), SafePluginReceipts.list(context))
++
++    private fun confirmRecording(enable: Boolean) {
++        val activity = parentActivity ?: return
++        if (locked()) return
++        val title = if (enable) R.string.SafeGramPluginReceiptEnable else R.string.SafeGramPluginReceiptDisable
++        showDialog(AlertDialog.Builder(activity, resourceProvider)
++            .setTitle(text(title))
++            .setMessage(text(if (enable) R.string.SafeGramPluginReceiptEnableConfirm else R.string.SafeGramPluginReceiptDisableConfirm))
++            .setNegativeButton(text(R.string.SafeGramPluginReceiptCancel), null)
++            .setPositiveButton(text(title)) { _, _ ->
++                local(R.string.SafeGramPluginReceiptLoading, { app ->
++                    SafePluginReceipts.setRecording(app, enable)
++                    read(app)
++                }) { result ->
++                    if (result != null) {
++                        snapshot = result
++                        if (!result.recording) comparison = null
++                    }
++                }
++            }
++            .create())
++    }
++
++    private fun confirmRemoval(entry: Entry) {
++        val activity = parentActivity ?: return
++        if (locked()) return
++        showDialog(AlertDialog.Builder(activity, resourceProvider)
++            .setTitle(text(R.string.SafeGramPluginReceiptRemoveTitle))
++            .setMessage(text(R.string.SafeGramPluginReceiptRemoveBody))
++            .setNegativeButton(text(R.string.SafeGramPluginReceiptCancel), null)
++            .setPositiveButton(text(R.string.SafeGramPluginReceiptRemove)) { _, _ ->
++                local(R.string.SafeGramPluginReceiptLoading, { app ->
++                    val removed = SafePluginReceipts.remove(app, entry)
++                    Removal(read(app), removed)
++                }) { result ->
++                    if (result != null) {
++                        snapshot = result.snapshot
++                        if (comparison?.receipt?.let { sameRecord(entry, it) } == true) comparison = null
++                        status = text(if (result.removed) R.string.SafeGramPluginReceiptRemoved else R.string.SafeGramPluginReceiptMissing)
++                    }
++                }
++            }
++            .create())
++    }
++
++    private fun chooseLocalFile(entry: Entry) {
++        if (locked() || parentActivity == null || !picker.begin(entry)) return
++        comparison = null
++        status = null
++        render()
++        try {
++            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
++                .addCategory(Intent.CATEGORY_OPENABLE)
++                .setType("*/*")
++                .putExtra(Intent.EXTRA_LOCAL_ONLY, true)
++                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), SafeGramPluginReceiptPicker.REQUEST_CODE)
++        } catch (_: ActivityNotFoundException) {
++            failedPicker()
++        } catch (_: SecurityException) {
++            failedPicker()
++        }
++    }
++
++    private fun failedPicker() {
++        picker.clear()
++        status = text(R.string.SafeGramPluginReceiptPickerError)
++        render()
++    }
++
++    override fun onActivityResultFragment(requestCode: Int, resultCode: Int, data: Intent?) {
++        super.onActivityResultFragment(requestCode, resultCode, data)
++        if (requestCode != SafeGramPluginReceiptPicker.REQUEST_CODE) return
++        val chosen = picker.complete(requestCode, resultCode == Activity.RESULT_OK)
++        if (chosen == null) {
++            render()
++            return
++        }
++        val uri = data?.data
++        if (uri == null || uri.scheme != "content" || uri.authority.isNullOrEmpty()) {
++            comparison = Comparison(chosen, Match.UNAVAILABLE)
++            render()
++            return
++        }
++        compare(chosen, uri)
++    }
++
++    private fun compare(record: Entry, uri: Uri) {
++        local(R.string.SafeGramPluginReceiptChecking, { app ->
++            try {
++                app.contentResolver.openInputStream(uri)?.use { SafePluginReceipt.compareStream(record, it) }
++                    ?: Match.UNAVAILABLE
++            } catch (_: IOException) {
++                Match.UNAVAILABLE
++            } catch (_: RuntimeException) {
++                Match.UNAVAILABLE
++            }
++        }) { result -> comparison = Comparison(record, result ?: Match.UNAVAILABLE) }
++    }
++
++    private fun <T : Any> local(progress: Int, job: (Context) -> T, result: (T?) -> Unit) {
++        val app = parentActivity?.applicationContext ?: return
++        if (locked()) return
++        busy = true
++        status = text(progress)
++        render()
++        io.execute {
++            val value = try { job(app) } catch (_: RuntimeException) { null }
++            AndroidUtilities.runOnUIThread {
++                busy = false
++                if (!isFinished) {
++                    status = if (value == null) text(R.string.SafeGramPluginReceiptIssue) else null
++                    result(value)
++                    render()
++                }
++            }
++        }
++    }
++
++    private companion object { val io = Executors.newSingleThreadExecutor() }
++}
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/provenance/SafeGramPluginReceiptPicker.kt b/TMessagesProj/src/main/java/io/safegram/plugins/provenance/SafeGramPluginReceiptPicker.kt
+new file mode 100644
+index 0000000..0b10f9b
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/provenance/SafeGramPluginReceiptPicker.kt
+@@ -0,0 +1,25 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.provenance
++
++/** A document result cannot compare against another receipt or survive cancellation. */
++internal class SafeGramPluginReceiptPicker<T : Any> {
++    private var target: T? = null
++    val awaiting: Boolean get() = target != null
++
++    fun begin(receipt: T): Boolean {
++        if (target != null) return false
++        target = receipt
++        return true
++    }
++
++    fun complete(request: Int, accepted: Boolean): T? {
++        if (request != REQUEST_CODE) return null
++        val chosen = target
++        clear()
++        return if (accepted) chosen else null
++    }
++
++    fun clear() { target = null }
++
++    companion object { const val REQUEST_CODE = 0x667a }
++}
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_plugin_receipts.xml b/TMessagesProj/src/main/res/values-ru/safegram_plugin_receipts.xml
+new file mode 100644
+index 0000000..d1b45e6
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_plugin_receipts.xml
+@@ -0,0 +1,41 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramPluginReceiptTitle">Происхождение плагина</string>
++    <string name="SafeGramPluginReceiptPurpose">Локальные квитанции</string>
++    <string name="SafeGramPluginReceiptBoundary">Квитанция хранит формат, источник и отпечаток проверенного файла. Она не доказывает безопасность и не меняет разрешения.</string>
++    <string name="SafeGramPluginReceiptPrivacy">Здесь нет имён файлов, чатов, аккаунтов или пользователей. Проверка выполняется на этом устройстве.</string>
++    <string name="SafeGramPluginReceiptOn">Запись новых квитанций включена.</string>
++    <string name="SafeGramPluginReceiptOff">Запись новых квитанций выключена.</string>
++    <string name="SafeGramPluginReceiptEnable">Включить запись квитанций</string>
++    <string name="SafeGramPluginReceiptDisable">Отключить запись и очистить квитанции</string>
++    <string name="SafeGramPluginReceiptEnableConfirm">SafeGram будет запоминать формат, источник и отпечаток только после будущих подтверждённых проверок. Прошлые проверки не добавятся.</string>
++    <string name="SafeGramPluginReceiptDisableConfirm">Все локальные квитанции будут удалены. Файлы, установленные плагины и их разрешения не изменятся.</string>
++    <string name="SafeGramPluginReceiptRefresh">Обновить список</string>
++    <string name="SafeGramPluginReceiptEmpty">Квитанций пока нет.</string>
++    <string name="SafeGramPluginReceiptLoading">Читаем локальные квитанции…</string>
++    <string name="SafeGramPluginReceiptCount">Квитанций на устройстве: %1$d.</string>
++    <string name="SafeGramPluginReceiptPinned">Публикация из закреплённого канала</string>
++    <string name="SafeGramPluginReceiptPreset">Известный встроенный образец</string>
++    <string name="SafeGramPluginReceiptUnknown">Источник неизвестен</string>
++    <string name="SafeGramPluginReceiptPinnedBody">Источник был определён при проверке оригинального вложения. Это отметка о происхождении, не оценка безопасности.</string>
++    <string name="SafeGramPluginReceiptPresetBody">Содержимое совпало с известным образцом. Это не подтверждает посторонний источник файла.</string>
++    <string name="SafeGramPluginReceiptUnknownBody">По этой квитанции источник подтвердить нельзя. Неизвестность сама по себе не означает, что файл опасен.</string>
++    <string name="SafeGramPluginReceiptFingerprint">Отпечаток, начало: %1$s</string>
++    <string name="SafeGramPluginReceiptFormat">Формат: %1$s</string>
++    <string name="SafeGramPluginReceiptCheck">Сверить с локальным файлом</string>
++    <string name="SafeGramPluginReceiptChecking">Сверяем содержимое…</string>
++    <string name="SafeGramPluginReceiptMatch">Содержимое совпало</string>
++    <string name="SafeGramPluginReceiptMatchBody">У файла такой же отпечаток, как в квитанции. Это не подтверждает, откуда пришла эта копия, и не говорит, безопасна ли она.</string>
++    <string name="SafeGramPluginReceiptMismatch">Содержимое отличается</string>
++    <string name="SafeGramPluginReceiptMismatchBody">Файл изменён или выбран другой файл. Отметка из квитанции на него не переносится.</string>
++    <string name="SafeGramPluginReceiptUnavailable">Не удалось сверить содержимое</string>
++    <string name="SafeGramPluginReceiptUnavailableBody">Файл недоступен, слишком большой или не читается. О его происхождении и безопасности вывода нет.</string>
++    <string name="SafeGramPluginReceiptPickerError">Не удалось открыть системный выбор файлов.</string>
++    <string name="SafeGramPluginReceiptRemove">Удалить квитанцию</string>
++    <string name="SafeGramPluginReceiptRemoveTitle">Удалить эту квитанцию?</string>
++    <string name="SafeGramPluginReceiptRemoveBody">Удалится только запись о происхождении. Файл, плагин и разрешения не изменятся.</string>
++    <string name="SafeGramPluginReceiptRemoved">Квитанция удалена.</string>
++    <string name="SafeGramPluginReceiptMissing">Квитанции уже нет. Список обновлён.</string>
++    <string name="SafeGramPluginReceiptCancel">Отмена</string>
++    <string name="SafeGramPluginReceiptIssue">Не удалось прочитать или изменить квитанции. Попробуй обновить список.</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values/safegram_plugin_receipts.xml b/TMessagesProj/src/main/res/values/safegram_plugin_receipts.xml
+new file mode 100644
+index 0000000..706ea23
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_plugin_receipts.xml
+@@ -0,0 +1,41 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramPluginReceiptTitle">Plugin provenance</string>
++    <string name="SafeGramPluginReceiptPurpose">Local receipts</string>
++    <string name="SafeGramPluginReceiptBoundary">A receipt stores the format, source and fingerprint of an inspected file. It does not prove safety or change permissions.</string>
++    <string name="SafeGramPluginReceiptPrivacy">No file names, chats, accounts or users are shown here. Comparison runs on this device.</string>
++    <string name="SafeGramPluginReceiptOn">Recording new receipts is on.</string>
++    <string name="SafeGramPluginReceiptOff">Recording new receipts is off.</string>
++    <string name="SafeGramPluginReceiptEnable">Enable receipt recording</string>
++    <string name="SafeGramPluginReceiptDisable">Turn off recording and clear receipts</string>
++    <string name="SafeGramPluginReceiptEnableConfirm">SafeGram will store the format, source and fingerprint only after future confirmed inspections. Past inspections will not be added.</string>
++    <string name="SafeGramPluginReceiptDisableConfirm">All local receipts will be deleted. Files, installed plugins and permissions will not change.</string>
++    <string name="SafeGramPluginReceiptRefresh">Refresh receipts</string>
++    <string name="SafeGramPluginReceiptEmpty">No receipts yet.</string>
++    <string name="SafeGramPluginReceiptLoading">Reading local receipts…</string>
++    <string name="SafeGramPluginReceiptCount">Receipts on this device: %1$d.</string>
++    <string name="SafeGramPluginReceiptPinned">Pinned channel publication</string>
++    <string name="SafeGramPluginReceiptPreset">Known built-in example</string>
++    <string name="SafeGramPluginReceiptUnknown">Source unknown</string>
++    <string name="SafeGramPluginReceiptPinnedBody">The source was identified when the original attachment was inspected. This is a provenance note, not a safety rating.</string>
++    <string name="SafeGramPluginReceiptPresetBody">The content matched a known example. This does not establish an outside source for the file.</string>
++    <string name="SafeGramPluginReceiptUnknownBody">The source cannot be confirmed from this receipt. That alone does not mean the file is unsafe.</string>
++    <string name="SafeGramPluginReceiptFingerprint">Fingerprint prefix: %1$s</string>
++    <string name="SafeGramPluginReceiptFormat">Format: %1$s</string>
++    <string name="SafeGramPluginReceiptCheck">Compare with a local file</string>
++    <string name="SafeGramPluginReceiptChecking">Comparing content…</string>
++    <string name="SafeGramPluginReceiptMatch">Content matches</string>
++    <string name="SafeGramPluginReceiptMatchBody">The file has the same fingerprint as the receipt. This does not confirm where this copy came from or whether it is safe.</string>
++    <string name="SafeGramPluginReceiptMismatch">Content differs</string>
++    <string name="SafeGramPluginReceiptMismatchBody">The file was changed or a different file was selected. The receipt’s source note does not transfer to it.</string>
++    <string name="SafeGramPluginReceiptUnavailable">Content could not be compared</string>
++    <string name="SafeGramPluginReceiptUnavailableBody">The file is unavailable, too large or unreadable. No conclusion about its origin or safety can be drawn.</string>
++    <string name="SafeGramPluginReceiptPickerError">Could not open the system file picker.</string>
++    <string name="SafeGramPluginReceiptRemove">Delete receipt</string>
++    <string name="SafeGramPluginReceiptRemoveTitle">Delete this receipt?</string>
++    <string name="SafeGramPluginReceiptRemoveBody">Only the provenance record will be deleted. The file, plugin and permissions will not change.</string>
++    <string name="SafeGramPluginReceiptRemoved">Receipt deleted.</string>
++    <string name="SafeGramPluginReceiptMissing">The receipt is already gone. The list was refreshed.</string>
++    <string name="SafeGramPluginReceiptCancel">Cancel</string>
++    <string name="SafeGramPluginReceiptIssue">Could not read or change the receipts. Try refreshing the list.</string>
++</resources>
+diff --git a/Tools/safegram-tests/SafeGramPluginReceiptPickerTest.kt b/Tools/safegram-tests/SafeGramPluginReceiptPickerTest.kt
+new file mode 100644
+index 0000000..ea45614
+--- /dev/null
++++ b/Tools/safegram-tests/SafeGramPluginReceiptPickerTest.kt
+@@ -0,0 +1,20 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.provenance
++
++fun main() {
++    val picker = SafeGramPluginReceiptPicker<String>()
++    val code = SafeGramPluginReceiptPicker.REQUEST_CODE
++    check(picker.complete(code, true) == null)
++    check(picker.begin("selected") && picker.awaiting)
++    check(!picker.begin("other"))
++    check(picker.complete(code + 1, true) == null && picker.awaiting)
++    check(picker.complete(code, false) == null && !picker.awaiting)
++    check(picker.complete(code, true) == null)
++    check(picker.begin("second"))
++    check(picker.complete(code, true) == "second")
++    check(!picker.awaiting && picker.complete(code, true) == null)
++    check(picker.begin("closed"))
++    picker.clear()
++    check(!picker.awaiting && picker.complete(code, true) == null)
++    println("provenance document gate: exact selection, cancellation, stale, replay and unrelated callbacks")
++}
+diff --git a/Tools/safegram-tests/check-safegram-plugin-provenance-ui.sh b/Tools/safegram-tests/check-safegram-plugin-provenance-ui.sh
+new file mode 100644
+index 0000000..7edc4b5
+--- /dev/null
++++ b/Tools/safegram-tests/check-safegram-plugin-provenance-ui.sh
+@@ -0,0 +1,11 @@
++#!/usr/bin/env bash
++# SPDX-License-Identifier: GPL-3.0-or-later
++set -euo pipefail
++here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
++root="$(cd "$here/../.." && pwd)"
++out="$(mktemp -d)"
++trap 'rm -rf "$out"' EXIT
++kotlinc -include-runtime -d "$out/check.jar" \
++    "$root/TMessagesProj/src/main/java/io/safegram/plugins/provenance/SafeGramPluginReceiptPicker.kt" \
++    "$here/SafeGramPluginReceiptPickerTest.kt"
++java -jar "$out/check.jar"
+
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -49,6 +49,8 @@
+ import io.safegram.plugins.SafeVisualCapabilities
+ import io.safegram.plugins.SafeVisualCapabilityHost
+ import io.safegram.plugins.SafeHookPolicy
++import io.safegram.plugins.SafePluginReceipt
++import io.safegram.plugins.SafePluginReceipts
+ import io.safegram.plugins.SafeHookUi
+ import io.safegram.plugins.SafeVisualPluginClient
+ import io.safegram.plugins.SafeVisualPolicy
+@@ -69,7 +71,7 @@
+     enum class PreferenceItem {
+         STYLE, INVENTORY, IMPORT, REMOVE_HOOKS, GRANT_HOOKS, REVOKE_HOOKS, SCREENS, DRAFTS, VISUAL,
+         REMOVE_DRAFTS, REMOVE_VISUAL, CHECK_LOCAL, CHECK_PYTHON, CHECK_DEX, REMOVE_RUNTIME,
+-        DEVELOPER, DIAGNOSTICS, WALLPAPER_PICK, WALLPAPER_REMOVE, REVOKE_DRAFTS, REVOKE_VISUAL, CATALOG, EXPLORER, RECIPE_EDITOR, PERMISSION_HISTORY, RECIPE_SHELF, RECIPE_BACKUP, TEXT_WORKSHOP, RECIPE_COMPARE, RECIPE_BUILDER, PERMISSION_MATRIX, DRAFT_OUTLINE, ANDROID_PERMISSIONS, RECIPE_SNAPSHOTS;
++        DEVELOPER, DIAGNOSTICS, WALLPAPER_PICK, WALLPAPER_REMOVE, REVOKE_DRAFTS, REVOKE_VISUAL, CATALOG, EXPLORER, RECIPE_EDITOR, PERMISSION_HISTORY, RECIPE_SHELF, RECIPE_BACKUP, TEXT_WORKSHOP, RECIPE_COMPARE, RECIPE_BUILDER, PERMISSION_MATRIX, DRAFT_OUTLINE, ANDROID_PERMISSIONS, RECIPE_SNAPSHOTS, PLUGIN_PROVENANCE, HOOK_INSPECTOR, VISUAL_LAYERS;
+         val id: Int get() = ordinal + 1
+     }
+ 
+@@ -167,6 +169,9 @@
+             items.add(uButton(PreferenceItem.RECIPE_SNAPSHOTS, safeString(R.string.sg_recipe_snapshots_title), R.drawable.msg_fave))
+             items.add(uButton(PreferenceItem.RECIPE_COMPARE, safeString(R.string.SafeGramRecipeCompareTitle), R.drawable.outline_shield_check))
+         }
++        items.add(uButton(PreferenceItem.PLUGIN_PROVENANCE, safeString(R.string.SafeGramPluginReceiptTitle), R.drawable.outline_shield_check))
++        items.add(uButton(PreferenceItem.HOOK_INSPECTOR, safeString(R.string.SafeGramInspectorTitle), R.drawable.outline_shield_check))
++        items.add(uButton(PreferenceItem.VISUAL_LAYERS, safeString(R.string.sg_visual_layers_title), R.drawable.msg_openin))
+         items.add(uButton(PreferenceItem.DRAFT_OUTLINE, safeString(R.string.SafeGramOutlineTitle), R.drawable.msg_discussion))
+         items.add(uButton(PreferenceItem.ANDROID_PERMISSIONS, safeString(R.string.SafeGramAndroidPermissionsTitle), R.drawable.outline_shield_check))
+         items.add(uButton(PreferenceItem.TEXT_WORKSHOP, safeString(R.string.SafeGramWorkshopTitle), R.drawable.msg_discussion))
+@@ -356,6 +361,18 @@
+                 presentFragment(io.safegram.plugins.recipe.SafeGramRecipeBuilderActivity())
+                 return
+             }
++            PreferenceItem.PLUGIN_PROVENANCE.id -> {
++                presentFragment(io.safegram.plugins.provenance.SafeGramPluginProvenanceActivity())
++                return
++            }
++            PreferenceItem.HOOK_INSPECTOR.id -> {
++                presentFragment(io.safegram.plugins.inspect.SafeGramHookInspectorActivity())
++                return
++            }
++            PreferenceItem.VISUAL_LAYERS.id -> {
++                presentFragment(io.safegram.plugins.recipe.SafeGramVisualLayersActivity())
++                return
++            }
+             PreferenceItem.DRAFT_OUTLINE.id -> {
+                 presentFragment(io.safegram.plugins.draft.SafeGramDraftOutlineActivity())
+                 return
+@@ -616,11 +633,11 @@
+             fragment: BaseFragment, file: File, name: String, fromPinnedChannel: Boolean, inChat: Boolean, save: Runnable?,
+         ) {
+             val activity = fragment.parentActivity ?: return
+-            SafeVisualPluginClient.inspectVisualOrExtera(activity, file, name) { review, program ->
++            SafeVisualPluginClient.inspectVisualOrExteraWithReceipt(activity, file, name, fromPinnedChannel) { review, program, receipt ->
+                 if (!activity.isFinishing && fragment.parentActivity === activity) {
+                     if (program != null && PluginLauncher.canLaunch(program, review))
+                         PluginLauncher.confirm(fragment, program, review, save, fromPinnedChannel)
+-                    else showVisualReview(fragment, activity, review, fromPinnedChannel, inChat, save)
++                    else showVisualReview(fragment, activity, review, fromPinnedChannel, inChat, save, receipt)
+                 }
+             }
+         }
+@@ -637,10 +654,10 @@
+ 
+         private fun reviewDocument(fragment: BaseFragment, uri: Uri) {
+             val activity = fragment.parentActivity ?: return
+-            SafeVisualPluginClient.validateDocument(activity, uri) { review, program ->
++            SafeVisualPluginClient.validateDocumentWithReceipt(activity, uri) { review, program, receipt ->
+                 if (!activity.isFinishing && fragment.parentActivity === activity) {
+                     if (program != null && PluginLauncher.canLaunch(program, review)) PluginLauncher.confirm(fragment, program, review, null)
+-                    else showVisualReview(fragment, activity, review, false, false, null)
++                    else showVisualReview(fragment, activity, review, false, false, null, receipt)
+                 }
+             }
+         }
+@@ -712,6 +729,7 @@
+ 
+         private fun showVisualReview(
+             fragment: BaseFragment, activity: Activity, review: Long, fromPinnedChannel: Boolean, inChat: Boolean, save: Runnable?,
++            receipt: SafePluginReceipt.Entry?,
+         ) {
+             val group = SafeAbilityPolicy.group(review)
+             if (group != null) {
+@@ -733,6 +751,7 @@
+                         if (fragment.parentActivity === activity && !activity.isFinishing &&
+                             (group == Group.RUNTIME || developer == SafeAbilityGrants.developerMode(activity))) {
+                             if (previous != null && !previous.replace(activity, review)) return@setPositiveButton
++                            if (previous != null && receipt != null) SafePluginReceipts.remember(activity, receipt)
+                             if (group == Group.RUNTIME) SafeAbilityGrants.install(activity, review)
+                             if (fragment is PluginsActivity) {
+                                 fragment.expandedGroup = when (group) {
+@@ -761,6 +780,7 @@
+                         if (fragment.parentActivity === activity && !activity.isFinishing &&
+                             developer == SafeAbilityGrants.developerMode(activity)) {
+                             SafeHookUi.install(activity, review)
++                            if (receipt != null) SafePluginReceipts.remember(activity, receipt)
+                             if (fragment is PluginsActivity) fragment.listView.adapter?.update(false)
+                         }
+                     }.create())
+@@ -819,6 +839,7 @@
+                         // Store approved bits only: never store executable or raw plugin bytes.
+                         activity.applicationContext.getSharedPreferences("safegram_visual", 0)
+                             .edit().putInt("style", style).apply()
++                        if (receipt != null) SafePluginReceipts.remember(activity, receipt)
+                     }
+                 }.create())
+         }
