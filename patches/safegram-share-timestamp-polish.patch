@@ -1,0 +1,163 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/ShareAlert.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/ShareAlert.java
+index 7a6e2d1..6679e14 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ShareAlert.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ShareAlert.java
+@@ -191,6 +191,9 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
+     private boolean includeStory;
+     public boolean includeStoryFromMessage;
+ 
++    private static final int TIMESTAMP_TOUCH_HEIGHT_DP = 48;
++    private static final int TIMESTAMP_GLASS_INSET_DP = 9;
++
+     public int timestamp;
+     public FrameLayout timestampFrameLayout;
+     public LinearLayout timestampLayout;
+@@ -707,7 +710,13 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
+                     }
+                 }
+                 int padding = (contentSize < availableHeight ? 0 : availableHeight - (availableHeight / 5 * 3));
+-                int bottomPadding = dp(100 + (timestampFrameLayout != null ? 48 : 0)) + systemInsets.bottom;
++                if (timestampFrameLayout != null) {
++                    // Reserve the wrapped option's real height before setting either grid's bottom inset.
++                    measureChildWithMargins(timestampFrameLayout, widthMeasureSpec, 0,
++                            MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED), 0);
++                }
++                final int timestampHeight = getTimestampFooterHeight();
++                int bottomPadding = dp(100) + timestampHeight + systemInsets.bottom;
+                 if (gridView.getPaddingTop() != padding || gridView.getPaddingBottom() != bottomPadding) {
+                     ignoreLayout = true;
+                     gridView.setPadding(0, padding, 0, bottomPadding);
+@@ -715,10 +724,20 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
+                     ignoreLayout = false;
+                 }
+ 
+-                if (keyboardVisible && getLayoutParams().height <= 0 && searchGridView.getPaddingTop() != padding) {
+-                    ignoreLayout = true;
+-                    searchGridView.setPadding(0, 0, 0, dp(60 + (timestampFrameLayout != null ? 48 : 0)) + systemInsets.bottom);
+-                    ignoreLayout = false;
++                if (keyboardVisible && getLayoutParams().height <= 0) {
++                    final int searchBottom = dp(60) + timestampHeight + systemInsets.bottom;
++                    if (searchGridView.getPaddingTop() != padding || searchGridView.getPaddingBottom() != searchBottom) {
++                        ignoreLayout = true;
++                        searchGridView.setPadding(0, 0, 0, searchBottom);
++                        ignoreLayout = false;
++                    }
++                } else if (timestampFrameLayout != null) {
++                    final int searchBottom = dp(48) + timestampHeight + systemInsets.bottom;
++                    if (searchGridView.getPaddingBottom() != searchBottom) {
++                        ignoreLayout = true;
++                        searchGridView.setPadding(0, 0, 0, searchBottom);
++                        ignoreLayout = false;
++                    }
+                 }
+                 fullHeight = contentSize >= totalHeight;
+                 topOffset = fullHeight ? 0 : totalHeight - contentSize;
+@@ -1782,12 +1801,30 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
+ 
+             timestampFrameLayout = new FrameLayout(context);
+ 
+-            timestampLayout = new LinearLayout(context);
+-            timestampLayout.setPadding(dp(12), dp(4), dp(12), dp(4));
++            timestampLayout = new LinearLayout(context) {
++                @Override
++                public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
++                    super.onInitializeAccessibilityNodeInfo(info);
++                    info.setClassName(android.widget.CheckBox.class.getName());
++                    info.setCheckable(true);
++                    info.setChecked(timestampCheckbox != null && timestampCheckbox.isChecked());
++                    if (timestampTextView != null) {
++                        info.setText(timestampTextView.getText());
++                    }
++                }
++            };
+             timestampLayout.setClipToPadding(false);
+             timestampLayout.setOrientation(LinearLayout.HORIZONTAL);
+-            ThemeBind.selectorBackground(timestampLayout, Theme.createRadSelectorDrawable(getThemedColor(Theme.key_listSelector), 6, 6), null, ThemeBind.of(Theme.key_listSelector), resourcesProvider);
++            timestampLayout.setGravity(Gravity.CENTER_VERTICAL);
++            timestampLayout.setMinimumHeight(dp(TIMESTAMP_TOUCH_HEIGHT_DP));
++            timestampLayout.setFocusable(true);
++            timestampLayout.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
++            ThemeBind.selectorBackground(timestampLayout, Theme.createSimpleSelectorRoundRectDrawable(14,
++                    getThemedColor(Theme.key_dialogBackground), getThemedColor(Theme.key_listSelector)),
++                    ThemeBind.of(Theme.key_dialogBackground), ThemeBind.of(Theme.key_listSelector), resourcesProvider);
++            timestampLayout.setPaddingRelative(dp(12), dp(6), dp(12), dp(6));
+             timestampCheckbox = new CheckBox2(context, 24, resourcesProvider);
++            timestampCheckbox.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+             timestampCheckbox.setColor(Theme.key_radioBackgroundChecked, Theme.key_checkboxDisabled, Theme.key_checkboxCheck);
+             timestampCheckbox.setDrawUnchecked(true);
+             timestampCheckbox.setChecked(false, false);
+@@ -1795,15 +1832,24 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
+             timestampLayout.addView(timestampCheckbox, LayoutHelper.createLinear(26, 26, Gravity.CENTER_VERTICAL, 0, 0, 0, 0));
+             timestampTextView = new TextView(context);
+             ThemeBind.textColor(timestampTextView, Theme.key_dialogTextBlack, resourcesProvider);
+-            timestampTextView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
++            timestampTextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
++            timestampTextView.setSingleLine(false);
++            timestampTextView.setHorizontallyScrolling(false);
++            timestampTextView.setMaxLines(Integer.MAX_VALUE);
++            timestampTextView.setEllipsize(null);
++            timestampTextView.setIncludeFontPadding(true);
++            timestampTextView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+             timestampTextView.setText(LocaleController.formatString(R.string.VideoShareAddTimestamp, AndroidUtilities.formatShortDuration(video_timestamp)));
+-            timestampLayout.addView(timestampTextView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 9, 0, 0, 0));
++            final LinearLayout.LayoutParams timestampTextParams = new LinearLayout.LayoutParams(
++                    0, LayoutHelper.WRAP_CONTENT, 1f);
++            timestampTextParams.setMarginStart(dp(9));
++            timestampLayout.addView(timestampTextView, timestampTextParams);
+             ScaleStateListAnimator.apply(timestampLayout, 0.025f, 1.5f);
+             timestampLayout.setOnClickListener(v -> {
+                 timestampCheckbox.setChecked(!timestampCheckbox.isChecked(), true);
+                 updateLinkTextView();
+             });
+-            timestampFrameLayout.addView(timestampLayout, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
++            timestampFrameLayout.addView(timestampLayout, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
+ 
+             if (pickerBottom == null) {
+                 View shadow = new View(context);
+@@ -1811,7 +1857,7 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
+                 timestampFrameLayout.addView(shadow, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, darkTheme ? 0.66f : 1.0f / AndroidUtilities.density, Gravity.FILL_HORIZONTAL | Gravity.TOP));
+             }
+ 
+-            containerView.addView(timestampFrameLayout, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 44 + 7 + 7, Gravity.LEFT | Gravity.BOTTOM));
++            containerView.addView(timestampFrameLayout, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.LEFT | Gravity.BOTTOM));
+ 
+             if (pickerBottom == null) {
+                 timestampFrameLayout.setAlpha(0.0f);
+@@ -1848,10 +1894,11 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
+ 
+         if (timestampFrameLayout != null) {
+             BlurredBackgroundDrawable d = iBlur3FactoryLiquidGlass.create(timestampFrameLayout, BlurredBackgroundProviderImpl.inputFieldShareAlert(resourcesProvider));
+-            d.setPadding(dp(9));
++            d.setPadding(dp(TIMESTAMP_GLASS_INSET_DP));
+             d.setRadius(dp(22));
+             timestampFrameLayout.setBackground(d);
+-            timestampFrameLayout.setPadding(dp(9), dp(9), dp(9), dp(9));
++            timestampFrameLayout.setPadding(dp(TIMESTAMP_GLASS_INSET_DP), dp(TIMESTAMP_GLASS_INSET_DP),
++                    dp(TIMESTAMP_GLASS_INSET_DP), dp(TIMESTAMP_GLASS_INSET_DP));
+         }
+ 
+         updateSelectedCount(0);
+@@ -4099,6 +4146,14 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
+         }
+     }
+ 
++    private int getTimestampFooterHeight() {
++        if (timestampFrameLayout == null) {
++            return 0;
++        }
++        return Math.max(timestampFrameLayout.getMeasuredHeight(),
++                dp(TIMESTAMP_TOUCH_HEIGHT_DP) + dp(TIMESTAMP_GLASS_INSET_DP) * 2);
++    }
++
+     private float keyboardT;
+     private int keyboardSize2;
+     public void updateBottomOverlay() {
+@@ -4113,7 +4168,7 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
+         float bottomMargin = 0;
+         if (timestampFrameLayout != null) {
+             timestampFrameLayout.setTranslationY(-bottomMargin);
+-            bottomMargin += dp(48);
++            bottomMargin += getTimestampFooterHeight();
+         }
+         if (pickerBottom != null) {
+             pickerBottom.setTranslationY(-bottomMargin); // sharesCountLayout is inside it

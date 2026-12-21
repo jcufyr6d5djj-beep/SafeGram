@@ -1,0 +1,228 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeAuditActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeAuditActivity.kt
+index 841a93f..7c2ace7 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeAuditActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeAuditActivity.kt
+@@ -23,32 +23,67 @@ import org.telegram.ui.ActionBar.AlertDialog
+ /** Shows declared settings and a schema-checked migration candidate as editable text only. */
+ class SafeGramRecipeAuditActivity : SafeGramRecipeShelfScreen() {
+     private var body: LinearLayout? = null
++    private var renderTicket: Any? = null
+     private var entry: SafeRecipeShelf.Entry? = null
+     private var report: Report? = null
+     private var target: Format? = null
+     private val choices = linkedMapOf<String, String>()
+     private var issue: String? = null
+     private var showOmitted = false
+-    private var busy = false
++    private var pendingRead: Any? = null
++    private val busy get() = pendingRead != null
++    private var renderOnResume = false
+ 
+     override fun createView(context: Context): View = page(context, R.string.sg_recipe_audit_title) {
+         body = it
+         render()
+     }
+ 
++    override fun onResume() {
++        super.onResume()
++        if (renderOnResume) render()
++    }
++
++    override fun onPause() {
++        if (busy) {
++            pendingRead = null
++            renderOnResume = true
++        }
++        super.onPause()
++    }
++
+     override fun clearViews() {
++        pendingRead = null
++        renderTicket = null
+         body = null
++        dismissCurrentDialog()
+         super.clearViews()
+     }
+ 
++    private fun active(): Boolean {
++        val activity = parentActivity ?: return false
++        return body != null && isLastFragment() && !isFinished && !isPaused() &&
++            !isFinishing() && !isRemovingFromStack && !activity.isFinishing && !activity.isDestroyed
++    }
++
++    private fun current(ticket: Any) = renderTicket === ticket && active() && !busy
++
++    private fun canTap(ticket: Any) = current(ticket) && visibleDialog?.isShowing != true
++
++    private fun currentDialog(ticket: Any, dialog: Any) =
++        current(ticket) && visibleDialog === dialog && visibleDialog?.isShowing == true
++
+     private fun render() {
+         val root = body ?: return
++        val ticket = Any()
++        renderTicket = ticket
++        renderOnResume = false
+         val context = root.context
+         root.removeAllViews()
+         root.addView(card(context).apply {
+             addView(label(context, sr(R.string.sg_recipe_audit_intro)))
+             addView(button(context, entry?.let { sf(R.string.sg_recipe_audit_selected, it.title) }
+-                ?: sr(R.string.sg_recipe_audit_choose)) { chooseRecipe() }.apply { isEnabled = !busy })
++                ?: sr(R.string.sg_recipe_audit_choose)) { chooseRecipe(ticket) }.apply { isEnabled = !busy })
+             entry?.let { addView(label(context, sf(R.string.sg_recipe_audit_source, it.format.header, it.revision))) }
+             val state = if (busy) sr(R.string.sg_recipe_audit_loading) else issue
+             if (state != null) addView(notice(context, state))
+@@ -68,9 +103,11 @@ class SafeGramRecipeAuditActivity : SafeGramRecipeShelfScreen() {
+             addView(label(context, sr(R.string.sg_recipe_audit_presence_note)))
+             if (result.omittedCount > 0) addView(button(context,
+                 sr(if (showOmitted) R.string.sg_recipe_audit_hide_omitted else R.string.sg_recipe_audit_show_omitted)) {
+-                showOmitted = !showOmitted
+-                render()
+-            })
++                if (canTap(ticket)) {
++                    showOmitted = !showOmitted
++                    render()
++                }
++            }.apply { isEnabled = !busy })
+             result.fields.asSequence().filter { showOmitted || it.presence != Presence.OMITTED }
+                 .forEach { addView(fieldLine(context, it)) }
+         })
+@@ -87,53 +124,62 @@ class SafeGramRecipeAuditActivity : SafeGramRecipeShelfScreen() {
+             else {
+                 addView(label(context, sr(R.string.sg_recipe_audit_migration_note)))
+                 addView(button(context, target?.let { sf(R.string.sg_recipe_audit_target, it.header) }
+-                    ?: sr(R.string.sg_recipe_audit_pick_target)) { chooseTarget(available) })
++                    ?: sr(R.string.sg_recipe_audit_pick_target)) { chooseTarget(ticket, available) }
++                    .apply { isEnabled = !busy })
+             }
+         })
+         val version = target
+         val source = entry
+         if (version != null && source != null) {
+             val conversion = RecipeConfigurationAudit.migrate(source.source, version, choices.toMap())
+-            root.addView(migrationCard(context, conversion))
++            root.addView(migrationCard(context, conversion, ticket))
+         }
+     }
+ 
+-    private fun chooseRecipe() {
++    private fun chooseRecipe(ticket: Any) {
+         val context = parentActivity ?: return
+-        if (busy) return
+-        busy = true
++        if (!canTap(ticket)) return
++        val request = Any()
++        pendingRead = request
+         render()
+         SafeGramRecipeShelfAccess.run(context, { shelf -> shelf.load().entries }) { values, error ->
+-            busy = false
+-            if (!isFinished) {
+-                issue = when {
+-                    error != null || values == null -> SafeGramRecipeShelfAccess.message(error ?: SafeRecipeShelf.Code.IO)
+-                    values.isEmpty() -> sr(R.string.sg_recipe_audit_empty)
+-                    else -> null
+-                }
+-                render()
+-                if (!values.isNullOrEmpty() && error == null) showDialog(AlertDialog.Builder(context, resourceProvider)
+-                    .setTitle(sr(R.string.sg_recipe_audit_choose))
+-                    .setItems(values.map { it.title + " · " + it.format.header }.toTypedArray()) { _, index ->
+-                        values.getOrNull(index)?.let {
+-                            entry = it
+-                            report = RecipeConfigurationAudit.inspect(it.source)
+-                            target = null
+-                            choices.clear()
+-                            showOmitted = false
+-                            render()
+-                        }
+-                    }.create())
++            if (pendingRead !== request) return@run
++            pendingRead = null
++            if (!active() || parentActivity !== context) {
++                renderOnResume = true
++                return@run
+             }
++            issue = when {
++                error != null || values == null -> SafeGramRecipeShelfAccess.message(error ?: SafeRecipeShelf.Code.IO)
++                values.isEmpty() -> sr(R.string.sg_recipe_audit_empty)
++                else -> null
++            }
++            render()
++            val reviewed = renderTicket ?: return@run
++            if (!values.isNullOrEmpty() && error == null) showDialog(AlertDialog.Builder(context, resourceProvider)
++                .setTitle(sr(R.string.sg_recipe_audit_choose))
++                .setItems(values.map { it.title + " · " + it.format.header }.toTypedArray()) { dialog, index ->
++                    if (!currentDialog(reviewed, dialog)) return@setItems
++                    values.getOrNull(index)?.let {
++                        entry = it
++                        report = RecipeConfigurationAudit.inspect(it.source)
++                        target = null
++                        choices.clear()
++                        showOmitted = false
++                        render()
++                    }
++                }.create())
+         }
+     }
+ 
+-    private fun chooseTarget(formats: List<Format>) {
++    private fun chooseTarget(ticket: Any, formats: List<Format>) {
+         val context = parentActivity ?: return
++        if (!canTap(ticket)) return
+         val next = formats.filter { it != report?.format }
+         showDialog(AlertDialog.Builder(context, resourceProvider)
+             .setTitle(sr(R.string.sg_recipe_audit_pick_target))
+-            .setItems(next.map { it.header }.toTypedArray()) { _, chosen ->
++            .setItems(next.map { it.header }.toTypedArray()) { dialog, chosen ->
++                if (!currentDialog(ticket, dialog)) return@setItems
+                 next.getOrNull(chosen)?.let {
+                     if (target != it) {
+                         target = it
+@@ -144,7 +190,7 @@ class SafeGramRecipeAuditActivity : SafeGramRecipeShelfScreen() {
+             }.create())
+     }
+ 
+-    private fun migrationCard(context: Context, move: Migration): View = card(context).apply {
++    private fun migrationCard(context: Context, move: Migration, ticket: Any): View = card(context).apply {
+         addView(label(context, sf(R.string.sg_recipe_audit_versions, move.from?.header.orEmpty(), move.to?.header.orEmpty()), true))
+         if (move.status != MigrationStatus.AVAILABLE) {
+             val error = when (move.status) {
+@@ -171,8 +217,8 @@ class SafeGramRecipeAuditActivity : SafeGramRecipeShelfScreen() {
+                 addView(label(context, sr(R.string.sg_recipe_audit_defaults)))
+                 add.forEach { row ->
+                     addView(button(context, sf(R.string.sg_recipe_audit_add_row, row.key,
+-                        value(row.after), value(row.defaultValue))) { pickValue(row) }.apply {
+-                        isEnabled = row.choices.isNotEmpty()
++                        value(row.after), value(row.defaultValue))) { pickValue(ticket, row) }.apply {
++                        isEnabled = !busy && row.choices.isNotEmpty()
+                     })
+                     if (!row.defaultMatchesFactory) {
+                         addView(label(context, sr(R.string.sg_recipe_audit_sections_nearest)))
+@@ -183,22 +229,20 @@ class SafeGramRecipeAuditActivity : SafeGramRecipeShelfScreen() {
+             if (candidate != null) {
+                 addView(label(context, sr(R.string.sg_recipe_audit_draft_note)))
+                 addView(button(context, sr(R.string.sg_recipe_audit_open_copy)) {
+-                    presentFragment(SafeGramRecipeSnapshotDraftActivity(candidate))
+-                })
++                    if (canTap(ticket)) presentFragment(SafeGramRecipeSnapshotDraftActivity(candidate))
++                }.apply { isEnabled = !busy })
+             }
+         }
+     }
+ 
+-    private fun pickValue(field: MigrationField) {
++    private fun pickValue(ticket: Any, field: MigrationField) {
+         val context = parentActivity ?: return
+-        val reviewedTarget = target
+-        val reviewedEntry = entry
+-        if (field.kind != FieldChange.ADD) return
++        if (!canTap(ticket) || field.kind != FieldChange.ADD) return
+         val values = field.choices
+         showDialog(AlertDialog.Builder(context, resourceProvider)
+             .setTitle(sf(R.string.sg_recipe_audit_pick_value, field.key))
+-            .setItems(values.map(::value).toTypedArray()) { _, index ->
+-                if (entry === reviewedEntry && target == reviewedTarget) values.getOrNull(index)?.let {
++            .setItems(values.map(::value).toTypedArray()) { dialog, index ->
++                if (currentDialog(ticket, dialog)) values.getOrNull(index)?.let {
+                     if (it == field.defaultValue) choices.remove(field.key) else choices[field.key] = it
+                     render()
+                 }

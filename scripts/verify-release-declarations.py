@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Host-only check for AGP's merged manifest and the same variant's BuildConfig.
+
+Pass the generated XML, not a source manifest or a manifest-merger report.
+This checks declarations only; it does not build, open, sign or run an APK.
+"""
+import argparse
+from pathlib import Path
+import re
+import sys
+import xml.etree.ElementTree as ET
+
+ANDROID = "{http://schemas.android.com/apk/res/android}"
+TOOLS = "{http://schemas.android.com/tools}"
+LIMIT = 2 * 1024 * 1024
+APPLICATION_LOADER = {".ApplicationLoader", "org.telegram.messenger.ApplicationLoader"}
+PRIVATE_WORKERS = {
+    "io.safegram.plugins.PluginWorker": ":safegram_plugin",
+    "io.safegram.plugins.SafeVisualPluginService": ":safegram_visual_parser",
+}
+BUNDLED_CHECKER = "io.safegram.runner.CheckService"
+RETIRED = {"FilesMigrationService", "HookInitProvider", "PluginAnalyzerService",
+           "PluginWorker$Client"}
+PACKAGE_RE = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)+")
+
+
+class VerificationError(Exception):
+    """Only fixed diagnostics are reported; never echo declaration contents."""
+
+
+def require(condition, message):
+    if not condition:
+        raise VerificationError(message)
+
+
+def read_input(path, label):
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(LIMIT + 1)
+        require(len(raw) <= LIMIT, f"{label} is too large.")
+        return raw.decode("utf-8")
+    except (OSError, UnicodeError):
+        raise VerificationError(f"{label} is not readable UTF-8.") from None
+
+
+def read_manifest(path):
+    raw = read_input(path, "Merged manifest")
+    require("<!DOCTYPE" not in raw and "<!ENTITY" not in raw, "Merged manifest contains unsupported declarations.")
+    try:
+        return ET.fromstring(raw)
+    except ET.ParseError:
+        raise VerificationError("Merged manifest XML is invalid.") from None
+
+
+def resolved_name(name, package):
+    if name.startswith("."):
+        return package + name
+    return package + "." + name if name and "." not in name else name
+
+
+def check_manifest(tree):
+    package = tree.get("package", "")
+    require(tree.tag == "manifest" and PACKAGE_RE.fullmatch(package),
+            "Expected an AGP merged AndroidManifest.xml with its resolved package.")
+    require(not tree.get(ANDROID + "sharedUserId"), "Merged manifest must not request a shared UID.")
+    apps = tree.findall("./application")
+    require(len(apps) == 1, "Merged manifest must declare one application.")
+    app = apps[0]
+    require(app.get(ANDROID + "name") in APPLICATION_LOADER, "Unexpected application bootstrap class.")
+    require(app.get(ANDROID + "allowBackup") == "false", "App backups must be disabled.")
+    require(app.get(ANDROID + "debuggable", "false") == "false", "This variant must not be debuggable.")
+
+    processes = set(PRIVATE_WORKERS.values())
+    processes |= {package + suffix for suffix in processes}
+    components = {"service", "provider", "activity", "activity-alias", "receiver"}
+    by_name = {}
+    for component in app:
+        if component.tag not in components:
+            continue
+        raw_name = component.get(ANDROID + "name", "")
+        name = resolved_name(raw_name, package)
+        leaf = name.rsplit(".", 1)[-1]
+        require(leaf not in RETIRED, "A retired migration or plugin component is present.")
+        if component.get(ANDROID + "process") in processes:
+            require(name in PRIVATE_WORKERS and component.tag == "service",
+                    "An unexpected component shares a plugin worker process.")
+        if name in PRIVATE_WORKERS or name == BUNDLED_CHECKER:
+            require(name not in by_name and component.tag == "service" and component.get(TOOLS + "node") is None,
+                    "A plugin service is duplicated or still carries a merge directive.")
+            require(component.get(ANDROID + "exported") == "false", "Plugin services must be explicitly private.")
+            require(component.find("./intent-filter") is None, "Plugin services must not be implicit intent targets.")
+            by_name[name] = component
+    require(set(by_name) == set(PRIVATE_WORKERS) | {BUNDLED_CHECKER}, "An expected plugin service is missing.")
+    for name, process in PRIVATE_WORKERS.items():
+        service = by_name[name]
+        require(service.get(ANDROID + "isolatedProcess") == "true", "Plugin workers must use isolated UIDs.")
+        require(service.get(ANDROID + "process") in {process, package + process},
+                "Plugin workers must keep their separate declared processes.")
+    checker = by_name[BUNDLED_CHECKER]
+    require(checker.get(ANDROID + "isolatedProcess", "false") == "false"
+            and not checker.get(ANDROID + "process"), "Bundled diagnostics must remain in the private app process.")
+    return package
+
+
+def check_build_config(text, package):
+    # Only project-selected public fields are inspected. Never format the text or their values into errors.
+    app_id = re.findall(r'^\s*public\s+static\s+final\s+String\s+APPLICATION_ID\s*=\s*"([^"\n]*)"\s*;', text, re.M)
+    require(app_id == [package], "BuildConfig and the merged manifest must belong to the same application ID.")
+    channel = re.findall(
+        r"^\s*public\s+static\s+final\s+(\w+)\s+SAFEGRAM_PLUGIN_CHANNEL_ID\s*=\s*([^;\n]+);",
+        text, re.M)
+    require(len(channel) == 1 and channel[0][0] == "long"
+            and re.fullmatch(r"(?:0|[1-9][0-9]{0,17})[lL]", channel[0][1].strip()),
+            "BuildConfig must declare the pinned channel as a single non-negative long.")
+
+
+def check_updater(text):
+    declarations = re.findall(
+        r"^\s*public\s+static\s+final\s+boolean\s+SAFEGRAM_UPSTREAM_UPDATER\s*=\s*(\w+)\s*;",
+        text, re.M)
+    require(declarations == ["false"], "The retired upstream updater must remain disabled in BuildVars.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest", required=True, type=Path, help="AGP merged AndroidManifest.xml")
+    parser.add_argument("--build-config", required=True, type=Path, help="generated BuildConfig.java for that variant")
+    parser.add_argument("--build-vars", required=True, type=Path, help="SafeGram source BuildVars.java")
+    args = parser.parse_args()
+    try:
+        package = check_manifest(read_manifest(args.manifest))
+        check_build_config(read_input(args.build_config, "BuildConfig"), package)
+        check_updater(read_input(args.build_vars, "BuildVars"))
+    except VerificationError as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    print("Release declaration checks passed (manifest, BuildConfig and upstream updater flag).")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
