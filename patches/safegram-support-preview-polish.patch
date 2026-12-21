@@ -1,0 +1,135 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/diagnostics/SafeGramSupportActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/diagnostics/SafeGramSupportActivity.kt
+index 4885887..cdd5900 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/diagnostics/SafeGramSupportActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/diagnostics/SafeGramSupportActivity.kt
+@@ -8,12 +8,10 @@ import android.content.Context
+ import android.content.res.ColorStateList
+ import android.graphics.Typeface
+ import android.graphics.drawable.GradientDrawable
+-import android.text.SpannableStringBuilder
+-import android.text.Spanned
+-import android.text.style.TypefaceSpan
+ import android.util.TypedValue
+ import android.view.Gravity
+ import android.view.View
++import android.widget.Button
+ import android.widget.ImageView
+ import android.widget.LinearLayout
+ import android.widget.TextView
+@@ -32,6 +30,7 @@ import org.telegram.messenger.BuildVars
+ import org.telegram.messenger.R
+ import org.telegram.ui.ActionBar.AlertDialog
+ import org.telegram.ui.ActionBar.Theme
++import org.telegram.ui.ActionBar.ThemeBind
+ import org.telegram.ui.Components.BulletinFactory
+ import org.telegram.ui.Components.UItem
+ import org.telegram.ui.Components.UniversalAdapter
+@@ -70,16 +69,86 @@ class SafeGramSupportActivity : BasePreferencesActivity() {
+         val activity = parentActivity ?: return
+         if (!active(activity)) return
+         val report = snapshot(activity).format()
+-        val message = SpannableStringBuilder(string(R.string.SafeGramSupportPreviewIntro)).append("\n\n")
+-        val start = message.length
+-        message.append(report).setSpan(TypefaceSpan("monospace"), start, message.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+-        showDialog(AlertDialog.Builder(activity, resourceProvider)
+-            .setTitle(string(R.string.SafeGramSupportPreviewTitle))
+-            .setMessage(message)
+-            .setNegativeButton(string(R.string.SafeGramSupportClose), null)
+-            .setPositiveButton(string(R.string.SafeGramSupportCopy)) { _, _ ->
+-                if (active(activity)) copyReviewedReport(activity, report)
+-            }.create())
++        showReportPreview(activity, report)
++    }
++
++    private fun showReportPreview(activity: Activity, report: String) {
++        val provider = resourceProvider
++        val title = string(R.string.SafeGramSupportPreviewTitle)
++        val ink = Theme.key_dialogTextBlack
++        val content = LinearLayout(activity).apply {
++            orientation = LinearLayout.VERTICAL
++            setPaddingRelative(dp(18f), 0, dp(18f), dp(14f))
++        }
++        ViewCompat.setAccessibilityPaneTitle(content, title)
++
++        fun append(view: View, top: Float = 0f) {
++            content.addView(view, matchWrap().apply { topMargin = dp(top) })
++        }
++
++        append(label(activity, title, 20f).apply {
++            setTypeface(typeface, Typeface.BOLD)
++            ThemeBind.textColor(this, ink, provider)
++            ViewCompat.setAccessibilityHeading(this, true)
++        })
++        append(label(activity, string(R.string.SafeGramSupportPreviewIntro), 15f).apply {
++            ThemeBind.textColor(this, ink, provider)
++            setLineSpacing(dp(2f).toFloat(), 1f)
++        }, 10f)
++        append(label(activity, report, 14f).apply {
++            // A locale-independent ASCII report; the preview never modifies its contents.
++            typeface = Typeface.MONOSPACE
++            gravity = Gravity.LEFT
++            textDirection = View.TEXT_DIRECTION_LTR
++            ThemeBind.textColor(this, ink, provider)
++            ThemeBind.fillBackground(this, Theme.createRoundRectDrawable(dp(12f),
++                Theme.multAlpha(Theme.getColor(ink, provider), .07f)),
++                ThemeBind.multAlpha(ink, .07f), provider)
++            setPaddingRelative(dp(12f), dp(10f), dp(12f), dp(10f))
++        }, 14f)
++
++        val close = previewAction(activity, R.string.SafeGramSupportClose, false)
++        val copy = previewAction(activity, R.string.SafeGramSupportCopy, true)
++        // Close comes first in keyboard traversal; no focus or copy is requested on opening.
++        append(close, 14f)
++        append(copy, 6f)
++        // AlertDialog already provides a bounded scroll view. The entire preview and both buttons
++        // grow naturally for narrow screens and large text instead of competing for fixed-width slots.
++        val dialog = AlertDialog.Builder(activity, provider).setView(content).create()
++        close.setOnClickListener { dialog.cancel() }
++        copy.setOnClickListener {
++            if (!dialog.isShowing || !active(activity)) return@setOnClickListener
++            copy.isEnabled = false
++            copyReviewedReport(activity, report)
++            dialog.dismiss()
++        }
++        showDialog(dialog)
++    }
++
++    private fun previewAction(context: Context, id: Int, emphasized: Boolean) = Button(context).apply {
++        val ink = Theme.key_dialogTextBlack
++        val provider = resourceProvider
++        val base = Theme.getColor(ink, provider)
++        val surfaceAlpha = if (emphasized) .10f else 0f
++        setAllCaps(false)
++        text = string(id)
++        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
++        setSingleLine(false)
++        setHorizontallyScrolling(false)
++        maxLines = Int.MAX_VALUE
++        ellipsize = null
++        includeFontPadding = true
++        gravity = Gravity.CENTER
++        minHeight = dp(48f)
++        minimumHeight = dp(48f)
++        isFocusable = true
++        stateListAnimator = null
++        backgroundTintList = null
++        ThemeBind.textColor(this, ink, provider)
++        ThemeBind.selectorBackground(this, Theme.createSimpleSelectorRoundRectDrawable(12,
++            Theme.multAlpha(base, surfaceAlpha), Theme.multAlpha(base, .12f)),
++            ThemeBind.multAlpha(ink, surfaceAlpha), ThemeBind.multAlpha(ink, .12f), provider)
++        setPaddingRelative(dp(12f), dp(10f), dp(12f), dp(10f))
+     }
+ 
+     private fun active(activity: Activity): Boolean =
+@@ -161,6 +230,11 @@ class SafeGramSupportActivity : BasePreferencesActivity() {
+     private fun label(context: Context, value: String, sizeSp: Float) = TextView(context).apply {
+         text = value
+         setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
++        setSingleLine(false)
++        setHorizontallyScrolling(false)
++        maxLines = Int.MAX_VALUE
++        ellipsize = null
++        includeFontPadding = true
+         gravity = Gravity.START
+     }
+ 

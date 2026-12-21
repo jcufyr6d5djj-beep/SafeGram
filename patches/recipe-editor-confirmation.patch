@@ -1,0 +1,138 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorActivity.kt
+index 0a6e927..d4f1b5f 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorActivity.kt
+@@ -43,6 +43,7 @@ import org.telegram.ui.Components.BulletinFactory
+ class SafeGramRecipeEditorActivity(private var savedRecipe: SafeRecipeShelf.Entry? = null) : BaseFragment() {
+     private var template = savedRecipe?.source ?: SafeRecipeCodec.template(Format.VISUAL_V3)
+     private var draft = template
++    private var editRevision = 0L
+     private var cursorStart = 0
+     private var cursorEnd = 0
+     private var scroll: ScrollView? = null
+@@ -108,10 +109,13 @@ class SafeGramRecipeEditorActivity(private var savedRecipe: SafeRecipeShelf.Entr
+             })
+             setText(draft)
+             setSelection(cursorStart.coerceIn(0, length()), cursorEnd.coerceIn(0, length()))
++            val field = this
+             addTextChangedListener(object : TextWatcher {
+                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+-                    editor?.removeCallbacks(check)
++                    if (editor !== field) return
++                    editRevision++
++                    field.removeCallbacks(check)
+                     // Until validation completes, prevent copying a preview of older input.
+                     copy?.isEnabled = false
+                     save?.isEnabled = false
+@@ -120,7 +124,7 @@ class SafeGramRecipeEditorActivity(private var savedRecipe: SafeRecipeShelf.Entr
+                     diagnostics?.visibility = View.GONE
+                     jump?.visibility = View.GONE
+                     status?.text = text(R.string.SafeGramRecipeEditorPending)
+-                    editor?.postDelayed(check, 220)
++                    field.postDelayed(check, 220)
+                 }
+                 override fun afterTextChanged(s: Editable?) = Unit
+             })
+@@ -175,6 +179,8 @@ class SafeGramRecipeEditorActivity(private var savedRecipe: SafeRecipeShelf.Entr
+ 
+     private fun chooseTemplate() {
+         val activity = parentActivity ?: return
++        val field = editor ?: return
++        if (!activeEditor(field) || visibleDialog?.isShowing == true) return
+         val options = Format.values()
+         val names = Array<CharSequence>(options.size) { index ->
+             val item = options[index]
+@@ -182,19 +188,17 @@ class SafeGramRecipeEditorActivity(private var savedRecipe: SafeRecipeShelf.Entr
+         }
+         showDialog(AlertDialog.Builder(activity, resourceProvider)
+             .setTitle(text(R.string.SafeGramRecipeEditorChoose))
+-            .setItems(names) { _, index ->
++            .setItems(names) { dialog, index ->
++                if (!currentEditorDialog(field, dialog)) return@setItems
+                 val choice = options.getOrNull(index) ?: return@setItems
+                 val replacement = SafeRecipeCodec.template(choice)
+-                val old = editor?.text?.toString() ?: return@setItems
++                val old = field.text.toString()
+                 if (old == replacement) return@setItems
+-                if (old.isNotBlank() && old != template) {
+-                    // Defer until the template chooser has dismissed its visible dialog.
+-                    editor?.post {
+-                        if (editor?.text?.toString() == old) confirmReplace(replacement)
+-                    }
+-                } else {
+-                    applyTemplate(replacement)
+-                }
++                val revision = editRevision
++                // Dismiss this chooser before showing confirmation. Nothing is posted to a later view.
++                dialog.dismiss()
++                if (old != template) confirmReplace(field, revision, replacement)
++                else applyTemplate(field, replacement)
+             }
+             .setNegativeButton(text(R.string.SafeGramRecipeEditorCancel), null)
+             .create())
+@@ -207,18 +211,33 @@ class SafeGramRecipeEditorActivity(private var savedRecipe: SafeRecipeShelf.Entr
+         Format.CONTROLS_V1 -> R.string.SafeGramRecipeEditorTemplateControls
+     }
+ 
+-    private fun confirmReplace(replacement: String) {
++    private fun confirmReplace(field: EditText, revision: Long, replacement: String) {
+         val activity = parentActivity ?: return
++        if (!activeEditor(field) || editRevision != revision || visibleDialog?.isShowing == true) return
+         showDialog(AlertDialog.Builder(activity, resourceProvider)
+             .setTitle(text(R.string.SafeGramRecipeEditorReplaceTitle))
+             .setMessage(text(R.string.SafeGramRecipeEditorReplaceBody))
+             .setNegativeButton(text(R.string.SafeGramRecipeEditorCancel), null)
+-            .setPositiveButton(text(R.string.SafeGramRecipeEditorReplace)) { _, _ -> applyTemplate(replacement) }
++            .setPositiveButton(text(R.string.SafeGramRecipeEditorReplace)) { dialog, _ ->
++                if (currentEditorDialog(field, dialog) && editRevision == revision) {
++                    dialog.dismiss()
++                    applyTemplate(field, replacement)
++                }
++            }
+             .create())
+     }
+ 
+-    private fun applyTemplate(value: String) {
+-        val entry = editor ?: return
++    private fun activeEditor(field: EditText): Boolean {
++        val activity = parentActivity ?: return false
++        return editor === field && isLastFragment() && !isFinished && !isPaused() &&
++            !isFinishing() && !isRemovingFromStack && !activity.isFinishing && !activity.isDestroyed
++    }
++
++    private fun currentEditorDialog(field: EditText, dialog: Any): Boolean =
++        activeEditor(field) && visibleDialog === dialog && visibleDialog?.isShowing == true
++
++    private fun applyTemplate(entry: EditText, value: String) {
++        if (!activeEditor(entry)) return
+         template = value
+         entry.setText(value)
+         entry.setSelection(0)
+@@ -317,15 +336,22 @@ class SafeGramRecipeEditorActivity(private var savedRecipe: SafeRecipeShelf.Entr
+ 
+     override fun onBackPressed(invoked: Boolean): Boolean {
+         if (!super.onBackPressed(invoked)) return false
+-        val entry = editor
+-        if (entry == null || entry.text.toString() == template) return true
++        val entry = editor ?: return true
++        if (!activeEditor(entry) || visibleDialog?.isShowing == true) return false
++        if (entry.text.toString() == template) return true
+         if (!invoked) return false
+-        val activity = parentActivity ?: return true
++        val activity = parentActivity ?: return false
++        val revision = editRevision
+         showDialog(AlertDialog.Builder(activity, resourceProvider)
+             .setTitle(text(R.string.SafeGramRecipeEditorExitTitle))
+             .setMessage(text(R.string.SafeGramRecipeEditorExitBody))
+             .setNegativeButton(text(R.string.SafeGramRecipeEditorStay), null)
+-            .setPositiveButton(text(R.string.SafeGramRecipeEditorExit)) { _, _ -> finishFragment() }
++            .setPositiveButton(text(R.string.SafeGramRecipeEditorExit)) { dialog, _ ->
++                if (currentEditorDialog(entry, dialog) && editRevision == revision) {
++                    dialog.dismiss()
++                    finishFragment()
++                }
++            }
+             .create())
+         return false
+     }

@@ -1,0 +1,197 @@
+--- a/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceProfilesActivity.java
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceProfilesActivity.java
+@@ -7,6 +7,7 @@
+ import android.graphics.Typeface;
+ import android.graphics.drawable.GradientDrawable;
+ import android.net.Uri;
++import android.os.Bundle;
+ import android.text.InputFilter;
+ import android.view.View;
+ import android.widget.Button;
+@@ -29,6 +30,7 @@
+ import java.io.InputStream;
+ import java.io.OutputStream;
+ import java.util.ArrayList;
++import java.util.Arrays;
+ import java.util.List;
+ import java.util.Objects;
+ 
+@@ -36,11 +38,15 @@
+ public final class AppearanceProfilesActivity extends BaseFragment {
+     private static final int READ_BACKUP = 36001;
+     private static final int WRITE_BACKUP = 36002;
++    private static final String PICKER_REQUEST = "sg_appearance_picker_request";
++    private static final String PICKER_EXPORT = "sg_appearance_picker_export";
++    private static final String PICKER_INTERRUPTED = "sg_appearance_picker_interrupted";
+     private AppearanceProfileStore store;
+     private LinearLayout body;
+     private int outstandingRequest;
+     private byte[] pendingExport;
+     private boolean readingOrWriting;
++    private boolean pickerInterrupted;
+ 
+     @Override public View createView(Context context) {
+         actionBar.setTitle(text(R.string.sg_profiles_title));
+@@ -49,7 +55,7 @@
+         actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
+             @Override public void onItemClick(int id) { if (id == -1) finishFragment(); }
+         });
+-        if (store == null) store = AppearanceSettingsBridge.store(context);
++        ensureStore(context);
+         ScrollView scroll = new ScrollView(context);
+         scroll.setFillViewport(true);
+         scroll.setBackgroundColor(getThemedColor(Theme.key_windowBackgroundGray));
+@@ -62,10 +68,65 @@
+         return fragmentView;
+     }
+ 
++    @Override public void clearViews() {
++        body = null;
++        super.clearViews();
++    }
++
++    /** LaunchActivity restores this screen only when file handling requires it. */
++    public boolean hasDocumentPickerState() {
++        return outstandingRequest != 0 || readingOrWriting || pickerInterrupted;
++    }
++
++    @Override public void saveSelfArgs(Bundle state) {
++        super.saveSelfArgs(state);
++        if (outstandingRequest != 0) {
++            state.putInt(PICKER_REQUEST, outstandingRequest);
++            if (outstandingRequest == WRITE_BACKUP && pendingExport != null) {
++                state.putByteArray(PICKER_EXPORT, pendingExport.clone());
++            }
++        } else if (readingOrWriting || pickerInterrupted) {
++            // An already consumed result is never replayed after process death.
++            state.putBoolean(PICKER_INTERRUPTED, true);
++        }
++    }
++
++    @Override public void restoreSelfArgs(Bundle state) {
++        super.restoreSelfArgs(state);
++        int request = state.getInt(PICKER_REQUEST, 0);
++        pickerInterrupted = state.getBoolean(PICKER_INTERRUPTED, false);
++        if (request == READ_BACKUP) {
++            outstandingRequest = READ_BACKUP;
++        } else if (request == WRITE_BACKUP) {
++            byte[] export = state.getByteArray(PICKER_EXPORT);
++            if (export != null && export.length <= AppearanceProfileCodec.MAX_BYTES) {
++                try {
++                    // Restore only the bounded, canonical profile snapshot that our export picker uses.
++                    if (Arrays.equals(export, AppearanceProfileCodec.encode(AppearanceProfileCodec.decode(export)))) {
++                        pendingExport = export.clone();
++                        outstandingRequest = WRITE_BACKUP;
++                        return;
++                    }
++                } catch (IllegalArgumentException invalidSnapshot) {
++                    // Tell the user to reselect rather than writing a damaged snapshot.
++                }
++            }
++            pickerInterrupted = true;
++        } else if (request != 0) {
++            pickerInterrupted = true;
++        }
++    }
++
++    private AppearanceProfileStore ensureStore(Context context) {
++        if (store == null) store = AppearanceSettingsBridge.store(context);
++        return store;
++    }
++
+     private void render() {
+         if (body == null || isFinished) return;
+         body.removeAllViews();
+         paragraph(R.string.sg_profiles_explanation);
++        if (pickerInterrupted) paragraph(R.string.sg_profile_layout_picker_interrupted);
+         paragraph(R.string.sg_profile_layout_builtins);
+         button(R.string.sg_profile_layout_soft, () -> AppearanceCompareDialog.showLayout(this,
+             text(R.string.sg_profile_layout_soft), 24, LayoutDensity.COMFORTABLE));
+@@ -176,6 +237,11 @@
+ 
+     private void openPicker(int action, byte[] export) {
+         if (outstandingRequest != 0 || readingOrWriting || getParentActivity() == null) return;
++        if ((action != READ_BACKUP && action != WRITE_BACKUP) || (action == WRITE_BACKUP && export == null)) return;
++        if (pickerInterrupted) {
++            pickerInterrupted = false;
++            render();
++        }
+         Intent intent = new Intent(action == READ_BACKUP ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_CREATE_DOCUMENT)
+             .addCategory(Intent.CATEGORY_OPENABLE).setType(action == READ_BACKUP ? "*/*" : "application/octet-stream");
+         if (action == WRITE_BACKUP) intent.putExtra(Intent.EXTRA_TITLE, "safegram-profiles" + AppearanceProfileCodec.FILE_EXTENSION);
+@@ -195,23 +261,25 @@
+         byte[] export = pendingExport;
+         pendingExport = null;
+         Activity host = getParentActivity();
+-        if (resultCode != Activity.RESULT_OK || data == null || host == null || isFinished) return;
+-        Uri uri = data.getData();
+-        if (uri == null || !"content".equals(uri.getScheme())) {
++        if (resultCode != Activity.RESULT_OK || host == null || isFinished) return;
++        Uri uri = data == null ? null : data.getData();
++        if (uri == null || !"content".equals(uri.getScheme()) || uri.getAuthority() == null || uri.getAuthority().isEmpty()) {
+             notice(R.string.sg_profiles_bad_file);
+             return;
+         }
+         if (requestCode == WRITE_BACKUP && export == null) return;
+         final android.content.ContentResolver resolver = host.getContentResolver();
++        // A pending result can be delivered before the reconstructed fragment draws.
++        final AppearanceProfileStore shelf = requestCode == READ_BACKUP ? ensureStore(host) : null;
+         readingOrWriting = true;
+         if (requestCode == READ_BACKUP) Utilities.globalQueue.postRunnable(() -> {
+             AppearanceProfileStore.ImportPreview preview = null;
+             int error = 0;
+             try (InputStream input = resolver.openInputStream(uri)) {
+                 if (input == null) throw new IOException("input");
+-                preview = store.previewImport(input);
++                preview = shelf.previewImport(input);
+             } catch (IllegalArgumentException ex) { error = R.string.sg_profiles_bad_file; }
+-            catch (IllegalStateException ex) { error = R.string.sg_profiles_storage_problem; }
++            catch (IllegalStateException | ClassCastException ex) { error = R.string.sg_profiles_storage_problem; }
+             catch (IOException | SecurityException ex) { error = R.string.sg_profiles_read_failed; }
+             final AppearanceProfileStore.ImportPreview result = preview;
+             final int problem = error;
+--- a/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
+@@ -687,6 +687,16 @@
+                                 settings.restoreSelfArgs(savedInstanceState);
+                                 break;
+                             }
++                            case "safegram_appearance_profiles": {
++                                if (UserConfig.getInstance(currentAccount).isClientActivated()) {
++                                    io.safegram.appearance.AppearanceProfilesActivity profiles =
++                                            new io.safegram.appearance.AppearanceProfilesActivity();
++                                    if (actionBarLayout.addFragmentToStack(profiles)) {
++                                        profiles.restoreSelfArgs(savedInstanceState);
++                                    }
++                                }
++                                break;
++                            }
+                             case "settings2": {
+                                 actionBarLayout.addFragmentToStack(new SettingsActivity());
+                                 break;
+@@ -8844,6 +8854,9 @@
+                     outState.putString("fragment", "channel");
+                 } else if (lastFragment instanceof SettingsActivity) {
+                     outState.putString("fragment", "settings2");
++                } else if (lastFragment instanceof io.safegram.appearance.AppearanceProfilesActivity profiles
++                        && profiles.hasDocumentPickerState()) {
++                    outState.putString("fragment", "safegram_appearance_profiles");
+                 }
+                 lastFragment.saveSelfArgs(outState);
+             }
+--- a/TMessagesProj/src/main/res/values-ru/safegram_profile_layout.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_profile_layout.xml
+@@ -14,4 +14,5 @@
+     <string name="sg_profile_layout_keep">При применении оставить как есть</string>
+     <string name="sg_profile_layout_export_v1">Формат 1: в этих профилях нет значений скругления и плотности.</string>
+     <string name="sg_profile_layout_export_v2">Формат 2: в копию входят скругление или плотность. Старые версии SafeGram могут её не открыть.</string>
++    <string name="sg_profile_layout_picker_interrupted">Операция с файлом прервалась. SafeGram не повторял её автоматически. Выберите файл ещё раз.</string>
+ </resources>
+--- a/TMessagesProj/src/main/res/values/safegram_profile_layout.xml
++++ b/TMessagesProj/src/main/res/values/safegram_profile_layout.xml
+@@ -14,4 +14,5 @@
+     <string name="sg_profile_layout_keep">Keep the current setting when applied</string>
+     <string name="sg_profile_layout_export_v1">Format 1: no corner radius or spacing values are saved in these profiles.</string>
+     <string name="sg_profile_layout_export_v2">Format 2 includes corner radius or spacing. Older SafeGram versions may not open it.</string>
++    <string name="sg_profile_layout_picker_interrupted">The file operation was interrupted. No operation was retried. Select a file again to continue.</string>
+ </resources>

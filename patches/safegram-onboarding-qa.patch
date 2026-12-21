@@ -1,0 +1,721 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/IntroActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/IntroActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/IntroActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/IntroActivity.java
+@@ -36,9 +36,7 @@
+ import android.opengl.GLUtils;
+ import android.os.Looper;
+ import android.os.Parcelable;
+-import android.text.SpannableStringBuilder;
+-import android.text.Spanned;
+-import android.text.style.ImageSpan;
++import android.text.TextUtils;
+ import android.util.TypedValue;
+ import android.view.Display;
+ import android.view.Gravity;
+@@ -47,12 +45,14 @@
+ import android.view.ViewGroup;
+ import android.view.WindowManager;
+ import android.widget.FrameLayout;
++import android.widget.LinearLayout;
+ import android.widget.ScrollView;
+ import android.widget.TextView;
+ 
+ import androidx.annotation.NonNull;
+ import androidx.core.content.ContextCompat;
+ import androidx.core.graphics.ColorUtils;
++import androidx.core.view.ViewCompat;
+ import androidx.viewpager.widget.PagerAdapter;
+ import androidx.viewpager.widget.ViewPager;
+ 
+@@ -106,6 +106,8 @@
+     private final int currentAccount = UserConfig.selectedAccount;
+ 
+     private ViewPager viewPager;
++    private IntroAdapter introAdapter;
++    private IntroPresentation.Positions introPositions;
+     private BottomPagesView bottomPages;
+     private TextView switchLanguageTextView;
+     private GradientDrawable startMessagingButtonBackground;
+@@ -165,38 +167,54 @@
+ 
+         RLottieImageView themeIconView = new RLottieImageView(context);
+         FrameLayout themeFrameLayout = new FrameLayout(context);
++        themeIconView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+         themeFrameLayout.addView(themeIconView, LayoutHelper.createFrame(28, 28, Gravity.CENTER));
+ 
+-        int themeMargin = 4;
++        final int themeMargin = dp(4);
+         frameContainerView = new FrameLayout(context) {
++            private int themeTop;
++
++            @Override
++            protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
++                final int width = MeasureSpec.getSize(widthMeasureSpec);
++                final int viewport = MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED ? 0 : MeasureSpec.getSize(heightMeasureSpec);
++                final int full = MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY);
++                final int naturalHeight = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
++                final int controlsWidth = IntroPresentation.controlWidth(width, dp(16), dp(320));
++                themeTop = themeMargin + (AndroidUtilities.isTablet() ? 0 : AndroidUtilities.statusBarHeight);
++                int themeSize = MeasureSpec.makeMeasureSpec(dp(64), MeasureSpec.EXACTLY);
++                themeFrameLayout.measure(themeSize, themeSize);
++                frameLayout2.measure(full, MeasureSpec.makeMeasureSpec(dp(ICON_HEIGHT_DP), MeasureSpec.EXACTLY));
++                bottomPages.measure(MeasureSpec.makeMeasureSpec(dp(66), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(5), MeasureSpec.EXACTLY));
++                startMessagingButton.measure(MeasureSpec.makeMeasureSpec(controlsWidth, MeasureSpec.EXACTLY), naturalHeight);
++                final boolean hasLanguage = switchLanguageTextView.getVisibility() != View.GONE;
++                if (hasLanguage) {
++                    switchLanguageTextView.measure(MeasureSpec.makeMeasureSpec(controlsWidth, MeasureSpec.AT_MOST), naturalHeight);
++                }
++                introPositions = IntroPresentation.layout(viewport, themeTop + themeFrameLayout.getMeasuredHeight(),
++                        frameLayout2.getMeasuredHeight(), introAdapter.measureTextHeight(full, naturalHeight),
++                        bottomPages.getMeasuredHeight(), hasLanguage ? switchLanguageTextView.getMeasuredHeight() : 0,
++                        startMessagingButton.getMeasuredHeight(), AndroidUtilities.density);
++                viewPager.measure(full, MeasureSpec.makeMeasureSpec(introPositions.pagerBottom, MeasureSpec.EXACTLY));
++                setMeasuredDimension(width, introPositions.contentHeight);
++            }
+ 
+             @Override
+             protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+-                super.onLayout(changed, left, top, right, bottom);
+-
+-                int oneFourth = (bottom - top) / 4;
+-
+-                int y = (oneFourth * 3 - dp(275)) / 2;
+-                frameLayout2.layout(0, y, frameLayout2.getMeasuredWidth(), y + frameLayout2.getMeasuredHeight());
+-                y += dp(ICON_HEIGHT_DP);
+-                y += dp(122 + 17);
+-                int x = (getMeasuredWidth() - bottomPages.getMeasuredWidth()) / 2;
+-                bottomPages.layout(x, y, x + bottomPages.getMeasuredWidth(), y + bottomPages.getMeasuredHeight());
++                layoutCentered(frameLayout2, introPositions.iconTop);
+                 viewPager.layout(0, 0, viewPager.getMeasuredWidth(), viewPager.getMeasuredHeight());
+-
+-                y = oneFourth * 3 + (oneFourth - startMessagingButton.getMeasuredHeight()) / 2;
+-                x = (getMeasuredWidth() - startMessagingButton.getMeasuredWidth()) / 2;
+-                startMessagingButton.layout(x, y, x + startMessagingButton.getMeasuredWidth(), y + startMessagingButton.getMeasuredHeight());
+-                y -= dp(30);
+-                x = (getMeasuredWidth() - switchLanguageTextView.getMeasuredWidth()) / 2;
+-                switchLanguageTextView.layout(x, y - switchLanguageTextView.getMeasuredHeight(), x + switchLanguageTextView.getMeasuredWidth(), y);
+-
+-                MarginLayoutParams marginLayoutParams = (MarginLayoutParams) themeFrameLayout.getLayoutParams();
+-                int newTopMargin = dp(themeMargin) + (AndroidUtilities.isTablet() ? 0 : AndroidUtilities.statusBarHeight);
+-                if (marginLayoutParams.topMargin != newTopMargin) {
+-                    marginLayoutParams.topMargin = newTopMargin;
+-                    themeFrameLayout.requestLayout();
+-                }
++                layoutCentered(bottomPages, introPositions.indicatorTop);
++                if (switchLanguageTextView.getVisibility() != View.GONE) {
++                    layoutCentered(switchLanguageTextView, introPositions.languageTop);
++                }
++                layoutCentered(startMessagingButton, introPositions.startTop);
++                final int x = getMeasuredWidth() - themeFrameLayout.getMeasuredWidth() - themeMargin;
++                themeFrameLayout.layout(x, themeTop, x + themeFrameLayout.getMeasuredWidth(), themeTop + themeFrameLayout.getMeasuredHeight());
++            }
++
++            private void layoutCentered(View child, int top) {
++                int x = (getMeasuredWidth() - child.getMeasuredWidth()) / 2;
++                child.layout(x, top, x + child.getMeasuredWidth(), top + child.getMeasuredHeight());
+             }
+         };
+         scrollView.addView(frameContainerView, LayoutHelper.createScroll(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.LEFT | Gravity.TOP));
+@@ -208,7 +226,8 @@
+ 
+         darkThemeDrawable.setCustomEndFrame(Theme.getCurrentTheme().isDark() ? darkThemeDrawable.getFramesCount() - 1 : 0);
+         darkThemeDrawable.setCurrentFrame(Theme.getCurrentTheme().isDark() ? darkThemeDrawable.getFramesCount() - 1 : 0, false);
+-        themeIconView.setContentDescription(LocaleController.getString(Theme.getCurrentTheme().isDark() ? R.string.AccDescrSwitchToDayTheme : R.string.AccDescrSwitchToNightTheme));
++        themeFrameLayout.setContentDescription(LocaleController.getString(Theme.getCurrentTheme().isDark() ? R.string.AccDescrSwitchToDayTheme : R.string.AccDescrSwitchToNightTheme));
++        themeFrameLayout.setFocusable(true);
+ 
+         themeIconView.setAnimation(darkThemeDrawable);
+         themeFrameLayout.setOnClickListener(v -> {
+@@ -239,11 +258,11 @@
+             pos[0] += themeIconView.getMeasuredWidth() / 2;
+             pos[1] += themeIconView.getMeasuredHeight() / 2;
+             NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.needSetDayNightTheme, themeInfo, false, pos, -1, toDark, themeIconView);
+-            themeIconView.setContentDescription(LocaleController.getString(toDark ? R.string.AccDescrSwitchToDayTheme : R.string.AccDescrSwitchToNightTheme));
++            themeFrameLayout.setContentDescription(LocaleController.getString(toDark ? R.string.AccDescrSwitchToDayTheme : R.string.AccDescrSwitchToNightTheme));
+         });
+ 
+         frameLayout2 = new FrameLayout(context);
+-        frameContainerView.addView(frameLayout2, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.LEFT | Gravity.TOP, 0, 78, 0, 0));
++        frameContainerView.addView(frameLayout2, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, ICON_HEIGHT_DP));
+ 
+         TextureView textureView = new TextureView(context);
+         frameLayout2.addView(textureView, LayoutHelper.createFrame(ICON_WIDTH_DP, ICON_HEIGHT_DP, Gravity.CENTER));
+@@ -291,7 +310,8 @@
+         });
+ 
+         viewPager = new ViewPager(context);
+-        viewPager.setAdapter(new IntroAdapter());
++        introAdapter = new IntroAdapter(context);
++        viewPager.setAdapter(introAdapter);
+         viewPager.setPageMargin(0);
+         viewPager.setOffscreenPageLimit(1);
+         frameContainerView.addView(viewPager, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+@@ -359,23 +379,15 @@
+                 invalidate();
+             }
+ 
+-            @Override
+-            protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+-                int size = MeasureSpec.getSize(widthMeasureSpec);
+-                if (size > dp(260)) {
+-                    super.onMeasure(MeasureSpec.makeMeasureSpec(dp(320), MeasureSpec.EXACTLY), heightMeasureSpec);
+-                } else {
+-                    super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+-                }
+-            }
+         };
+         ScaleStateListAnimator.apply(startMessagingButton, .02f, 1.2f);
+         startMessagingButton.setText(LocaleController.getString(R.string.StartMessaging));
+         startMessagingButton.setGravity(Gravity.CENTER);
+         startMessagingButton.setTypeface(AndroidUtilities.bold());
+-        startMessagingButton.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+-        startMessagingButton.setPadding(dp(34), 0, dp(34), 0);
+-        frameContainerView.addView(startMessagingButton, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 48, Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM, 16, 0, 16, 76));
++        startMessagingButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
++        startMessagingButton.setMinHeight(dp(48));
++        startMessagingButton.setPadding(dp(20), dp(10), dp(20), dp(10));
++        frameContainerView.addView(startMessagingButton, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+         startMessagingButton.setOnClickListener(view -> {
+             if (startPressed) {
+                 return;
+@@ -386,13 +398,17 @@
+             destroyed = true;
+         });
+ 
+-        bottomPages = new BottomPagesView(context, viewPager, 6);
+-        frameContainerView.addView(bottomPages, LayoutHelper.createFrame(66, 5, Gravity.TOP | Gravity.CENTER_HORIZONTAL, 0, ICON_HEIGHT_DP + 200, 0, 0));
++        bottomPages = new BottomPagesView(context, viewPager, titles.length);
++        bottomPages.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
++        frameContainerView.addView(bottomPages, LayoutHelper.createFrame(66, 5));
+ 
+         switchLanguageTextView = new TextView(context);
+         switchLanguageTextView.setGravity(Gravity.CENTER);
+-        switchLanguageTextView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
+-        frameContainerView.addView(switchLanguageTextView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, 30, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, 0, 0, 20));
++        switchLanguageTextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
++        switchLanguageTextView.setMinHeight(dp(48));
++        switchLanguageTextView.setPadding(dp(12), dp(8), dp(12), dp(8));
++        switchLanguageTextView.setVisibility(View.GONE);
++        frameContainerView.addView(switchLanguageTextView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+         switchLanguageTextView.setOnClickListener(v -> {
+             if (startPressed || localeInfo == null) {
+                 return;
+@@ -420,7 +436,7 @@
+             LocaleController.getInstance().applyLanguage(localeInfo, true, false, currentAccount);
+         });
+ 
+-        frameContainerView.addView(themeFrameLayout, LayoutHelper.createFrame(64, 64, Gravity.TOP | Gravity.RIGHT, 0, themeMargin, themeMargin, 0));
++        frameContainerView.addView(themeFrameLayout, LayoutHelper.createFrame(64, 64));
+ 
+         fragmentView = scrollView;
+ 
+@@ -524,6 +540,7 @@
+                     AndroidUtilities.runOnUIThread(() -> {
+                         if (!destroyed) {
+                             switchLanguageTextView.setText(string.value);
++                            switchLanguageTextView.setVisibility(TextUtils.isEmpty(string.value) ? View.GONE : View.VISIBLE);
+                             SharedPreferences preferences = MessagesController.getGlobalMainSettings();
+                             preferences.edit().putString("language_showed2", finalSystemLang.toLowerCase()).apply();
+                         }
+@@ -555,56 +572,76 @@
+         return null;
+     }
+ 
++    private class IntroPage extends FrameLayout {
++        private final LinearLayout textColumn;
++
++        IntroPage(Context context, int position) {
++            super(context);
++            textColumn = new LinearLayout(context);
++            textColumn.setOrientation(LinearLayout.VERTICAL);
++
++            TextView header = new TextView(context);
++            header.setTag(pagerHeaderTag);
++            ThemeBind.textColor(header, Theme.key_windowBackgroundWhiteBlackText);
++            ViewCompat.setAccessibilityHeading(header, true);
++            header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26);
++            header.setTypeface(AndroidUtilities.bold());
++            header.setGravity(Gravity.CENTER);
++            header.setText(titles[position]);
++            textColumn.addView(header, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 18, 0, 18, 0));
++
++            TextView message = new TextView(context);
++            message.setTag(pagerMessageTag);
++            ThemeBind.textColor(message, Theme.key_windowBackgroundWhiteBlackText);
++            message.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
++            message.setLineSpacing(dpf2(2.33f), 1f);
++            message.setTypeface(AndroidUtilities.regular());
++            message.setGravity(Gravity.CENTER);
++            message.setText(AndroidUtilities.replaceTags(messages[position]));
++            textColumn.addView(message, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 16, 12, 16, 0));
++            addView(textColumn, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
++        }
++
++        int measureTextHeight(int widthSpec, int heightSpec) {
++            textColumn.measure(widthSpec, heightSpec);
++            return textColumn.getMeasuredHeight();
++        }
++
++        @Override
++        protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
++            int y = introPositions.textTop;
++            textColumn.layout(0, y, getMeasuredWidth(), y + textColumn.getMeasuredHeight());
++        }
++    }
++
+     private class IntroAdapter extends PagerAdapter {
++        private final IntroPage[] pages = new IntroPage[titles.length];
++
++        IntroAdapter(Context context) {
++            for (int i = 0; i < pages.length; ++i) {
++                pages[i] = new IntroPage(context, i);
++            }
++        }
++
++        int measureTextHeight(int widthSpec, int heightSpec) {
++            int result = 0;
++            for (IntroPage page : pages) {
++                result = Math.max(result, page.measureTextHeight(widthSpec, heightSpec));
++            }
++            return result;
++        }
++
+         @Override
+         public int getCount() {
+-            return titles.length;
++            return pages.length;
+         }
+ 
+         @NonNull
+         @Override
+         public Object instantiateItem(ViewGroup container, int position) {
+-            TextView headerTextView = new TextView(container.getContext());
+-            headerTextView.setTag(pagerHeaderTag);
+-            TextView messageTextView = new TextView(container.getContext());
+-            messageTextView.setTag(pagerMessageTag);
+-
+-            FrameLayout frameLayout = new FrameLayout(container.getContext()) {
+-                @Override
+-                protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+-                    int oneFourth = (bottom - top) / 4;
+-                    int y = (oneFourth * 3 - dp(275)) / 2;
+-                    y += dp(ICON_HEIGHT_DP);
+-                    y += dp(16 + 9);
+-                    int x = dp(18);
+-                    headerTextView.layout(x, y, x + headerTextView.getMeasuredWidth(), y + headerTextView.getMeasuredHeight());
+-
+-                    y += (int) headerTextView.getTextSize();
+-                    y += dp(18);
+-                    x = dp(16);
+-                    messageTextView.layout(x, y, x + messageTextView.getMeasuredWidth(), y + messageTextView.getMeasuredHeight());
+-                }
+-            };
+-
+-            ThemeBind.textColor(headerTextView, Theme.key_windowBackgroundWhiteBlackText);
+-            headerTextView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 26);
+-            headerTextView.setTypeface(AndroidUtilities.bold());
+-            headerTextView.setGravity(Gravity.CENTER);
+-            frameLayout.addView(headerTextView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP | Gravity.LEFT, 18, 244, 18, 0));
+-
+-            ThemeBind.textColor(messageTextView, Theme.key_windowBackgroundWhiteBlackText);
+-            messageTextView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+-            messageTextView.setLineSpacing(dpf2(2.33f), 1f);
+-            messageTextView.setTypeface(AndroidUtilities.regular());
+-            messageTextView.setGravity(Gravity.CENTER);
+-            frameLayout.addView(messageTextView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP | Gravity.LEFT, 16, 286, 16, 0));
+-
+-            container.addView(frameLayout, 0);
+-
+-            headerTextView.setText(titles[position]);
+-            messageTextView.setText(AndroidUtilities.replaceTags(messages[position]));
+-
+-            return frameLayout;
++            View page = pages[position];
++            container.addView(page, 0);
++            return page;
+         }
+ 
+         @Override
+@@ -979,12 +1016,9 @@
+     }
+ 
+     private void updateColors(boolean fromTheme) {
+-        startMessagingButtonBackground.setColors(new int[]{getThemedColor(Theme.key_featuredStickers_addButton), getThemedColor(Theme.key_featuredStickers_addButton2)});
+-        fragmentView.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
+-        switchLanguageTextView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4));
+-        startMessagingButton.setTextColor(Theme.getColor(Theme.key_featuredStickers_buttonText));
+-        startMessagingButton.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(24), Color.TRANSPARENT, Theme.getColor(Theme.key_featuredStickers_addButtonPressed)));
+-        darkThemeDrawable.setColorFilter(new PorterDuffColorFilter(Theme.getColor(Theme.key_featuredStickers_addButton), PorterDuff.Mode.SRC_IN));
++        applyControlColors();
++        startMessagingButton.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(24), Color.TRANSPARENT,
++                IntroPresentation.shade(Theme.getColor(Theme.key_featuredStickers_addButtonPressed), startMessagingButton.getCurrentTextColor(), 4.5)));
+         bottomPages.invalidate();
+         glTexturesColor = Theme.getColor(Theme.key_windowBackgroundWhite);
+         if (fromTheme) {
+@@ -999,13 +1033,7 @@
+                     Intro.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
+                 });
+             }
+-            for (int i = 0; i < viewPager.getChildCount(); i++) {
+-                View ch = viewPager.getChildAt(i);
+-                TextView headerTextView = ch.findViewWithTag(pagerHeaderTag);
+-                headerTextView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+-                TextView messageTextView = ch.findViewWithTag(pagerMessageTag);
+-                messageTextView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+-            }
++            refreshPageTextColors();
+         } else Intro.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
+     }
+ 
+@@ -1017,8 +1045,45 @@
+         }
+     };
+ 
+-    // last colors applied by onThemeColorsChanged(): avoids per-frame allocations
+-    private int lastButtonColor1, lastButtonColor2, lastDarkThemeColor;
++    private int lastButtonColor1, lastButtonColor2, lastButtonText, lastDarkThemeColor;
++    private boolean buttonColorsSet, iconColorSet;
++
++    private void refreshPageTextColors() {
++        final int foreground = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText);
++        for (IntroPage page : introAdapter.pages) {
++            final TextView header = page.findViewWithTag(pagerHeaderTag);
++            final TextView message = page.findViewWithTag(pagerMessageTag);
++            header.setTextColor(foreground);
++            message.setTextColor(foreground);
++        }
++    }
++
++    private void applyControlColors() {
++        final int surface = Theme.getColor(Theme.key_windowBackgroundWhite);
++        final int first = getThemedColor(Theme.key_featuredStickers_addButton);
++        final int second = getThemedColor(Theme.key_featuredStickers_addButton2);
++        final int label = Theme.getColor(Theme.key_featuredStickers_buttonText);
++        fragmentView.setBackgroundColor(surface);
++        switchLanguageTextView.setTextColor(IntroPresentation.shade(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4), surface, 4.5));
++        if (!buttonColorsSet || first != lastButtonColor1 || second != lastButtonColor2 || label != lastButtonText) {
++            lastButtonColor1 = first;
++            lastButtonColor2 = second;
++            lastButtonText = label;
++            buttonColorsSet = true;
++            startMessagingButtonBackground.setColors(IntroPresentation.gradient(first, second, label));
++        }
++        startMessagingButton.setTextColor(label);
++        if (startMessagingButton.getBackground() != null) {
++            int pressed = IntroPresentation.shade(Theme.getColor(Theme.key_featuredStickers_addButtonPressed), label, 4.5);
++            Theme.setSelectorDrawableColor(startMessagingButton.getBackground(), pressed, true);
++        }
++        final int icon = IntroPresentation.shade(first, surface, 3.0);
++        if (!iconColorSet || icon != lastDarkThemeColor) {
++            lastDarkThemeColor = icon;
++            iconColorSet = true;
++            darkThemeDrawable.setColorFilter(new PorterDuffColorFilter(icon, PorterDuff.Mode.SRC_IN));
++        }
++    }
+ 
+     @Override
+     public void onThemeColorsChanged() {
+@@ -1026,41 +1091,12 @@
+             if (fragmentView == null) {
+                 return;
+             }
+-            final int buttonColor1 = getThemedColor(Theme.key_featuredStickers_addButton);
+-            final int buttonColor2 = getThemedColor(Theme.key_featuredStickers_addButton2);
+-            if (startMessagingButtonBackground != null && (buttonColor1 != lastButtonColor1 || buttonColor2 != lastButtonColor2)) {
+-                lastButtonColor1 = buttonColor1;
+-                lastButtonColor2 = buttonColor2;
+-                startMessagingButtonBackground.setColors(new int[]{buttonColor1, buttonColor2});
+-            }
+-            fragmentView.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
+-            if (switchLanguageTextView != null) {
+-                switchLanguageTextView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4));
+-            }
+-            if (startMessagingButton != null) {
+-                startMessagingButton.setTextColor(Theme.getColor(Theme.key_featuredStickers_buttonText));
+-                Theme.setSelectorDrawableColor(startMessagingButton.getBackground(), Theme.getColor(Theme.key_featuredStickers_addButtonPressed), true);
+-            }
+-            final int darkThemeColor = Theme.getColor(Theme.key_featuredStickers_addButton);
+-            if (darkThemeDrawable != null && darkThemeColor != lastDarkThemeColor) {
+-                lastDarkThemeColor = darkThemeColor;
+-                darkThemeDrawable.setColorFilter(new PorterDuffColorFilter(darkThemeColor, PorterDuff.Mode.SRC_IN));
+-            }
++            applyControlColors();
+             if (bottomPages != null) {
+                 bottomPages.invalidate();
+             }
+-            if (viewPager != null) {
+-                for (int i = 0; i < viewPager.getChildCount(); i++) {
+-                    View ch = viewPager.getChildAt(i);
+-                    TextView headerTextView = ch.findViewWithTag(pagerHeaderTag);
+-                    if (headerTextView != null) {
+-                        headerTextView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+-                    }
+-                    TextView messageTextView = ch.findViewWithTag(pagerMessageTag);
+-                    if (messageTextView != null) {
+-                        messageTextView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+-                    }
+-                }
++            if (introAdapter != null) {
++                refreshPageTextColors();
+             }
+             if (eglThread != null && glTexturesColor != Theme.getColor(Theme.key_windowBackgroundWhite)) {
+                 // textures are heavy: reload once the theme animation settled
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/LoginActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/LoginActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/LoginActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/LoginActivity.java
+@@ -1995,13 +1995,12 @@
+             countryButton.setFactory(() -> {
+                 TextView tv = new TextView(context);
+                 tv.setPadding(dp(16), dp(12), dp(16), dp(12));
+-                tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
++                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+                 ThemeBind.textColor(tv, Theme.key_windowBackgroundWhiteBlackText);
+                 ThemeBind.hintTextColor(tv, Theme.key_windowBackgroundWhiteHintText);
+-                tv.setMaxLines(1);
+-                tv.setSingleLine(true);
++                tv.setMaxLines(2);
+                 tv.setEllipsize(TextUtils.TruncateAt.END);
+-                tv.setGravity((LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT) | Gravity.CENTER_HORIZONTAL);
++                tv.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                 return tv;
+             });
+ 
+@@ -2011,6 +2010,8 @@
+ 
+             chevronRight = new ImageView(context);
+             chevronRight.setImageResource(R.drawable.msg_inputarrow);
++            chevronRight.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
++            countryButton.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+ 
+             LinearLayout countryButtonLinearLayout = new LinearLayout(context);
+             countryButtonLinearLayout.setOrientation(HORIZONTAL);
+@@ -2020,12 +2021,13 @@
+ 
+             countryOutlineView = new OutlineTextContainerView(context);
+             countryOutlineView.setText(getString(R.string.Country));
+-            countryOutlineView.addView(countryButtonLinearLayout, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.TOP, 0, 0, 0, 0));
++            countryOutlineView.setMinimumHeight(dp(58));
++            countryOutlineView.addView(countryButtonLinearLayout, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL));
+             countryOutlineView.setForceUseCenter(true);
+             countryOutlineView.setFocusable(true);
+             countryOutlineView.setContentDescription(getString(R.string.Country));
+             countryOutlineView.setOnFocusChangeListener((v, hasFocus) -> countryOutlineView.animateSelection(hasFocus ? 1 : 0));
+-            addView(countryOutlineView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 58, 16, 24, 16, 14));
++            addView(countryOutlineView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 16, 24, 16, 14));
+             countryOutlineView.setOnClickListener(view -> {
+                 CountrySelectActivity fragment = new CountrySelectActivity(true, countriesArray);
+                 fragment.setCountrySelectActivityDelegate((country) -> {
+@@ -2774,6 +2776,8 @@
+ 
+             CharSequence prevText = countryButton.getCurrentView().getText();
+             countryButton.setText(cs, !(TextUtils.isEmpty(cs) && TextUtils.isEmpty(prevText)) && !Objects.equals(prevText, cs));
++            final String countryLabel = getString(R.string.Country);
++            countryOutlineView.setContentDescription(TextUtils.isEmpty(cs) ? countryLabel : TextUtils.concat(countryLabel, ": ", cs));
+             countryOutlineView.animateSelection(cs != null ? 1f : 0f);
+         }
+ 
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/IntroPresentation.java b/TMessagesProj/src/main/java/org/telegram/ui/IntroPresentation.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/IntroPresentation.java
+@@ -0,0 +1,119 @@
++package org.telegram.ui;
++
++/** Geometry and contrast calculations for the welcome screen. No login state. */
++final class IntroPresentation {
++    private IntroPresentation() {}
++
++    static final class Positions {
++        final int iconTop, textTop, indicatorTop, pagerBottom, languageTop, startTop, contentHeight;
++
++        Positions(int iconTop, int textTop, int indicatorTop, int pagerBottom,
++                  int languageTop, int startTop, int contentHeight) {
++            this.iconTop = iconTop;
++            this.textTop = textTop;
++            this.indicatorTop = indicatorTop;
++            this.pagerBottom = pagerBottom;
++            this.languageTop = languageTop;
++            this.startTop = startTop;
++            this.contentHeight = contentHeight;
++        }
++    }
++
++    static int controlWidth(int parent, int margin, int cap) {
++        return Math.max(0, Math.min(cap, parent - margin * 2));
++    }
++
++    static Positions layout(int viewport, int toolbarBottom, int iconHeight, int textHeight,
++                            int indicatorHeight, int languageHeight, int startHeight, float density) {
++        final int top = toolbarBottom + dp(8, density);
++        final int iconGap = dp(20, density);
++        final int indicatorGap = dp(18, density);
++        final int footerGap = dp(16, density);
++        final int languageGap = languageHeight == 0 ? 0 : dp(6, density);
++        final int bottom = dp(16, density);
++        final int minimum = top + iconHeight + iconGap + textHeight + indicatorGap + indicatorHeight
++                + footerGap + languageHeight + languageGap + startHeight + bottom;
++        final int spare = Math.max(0, viewport - minimum);
++        final int iconTop = top + spare / 3;
++        final int textTop = iconTop + iconHeight + iconGap;
++        final int indicatorTop = textTop + textHeight + indicatorGap;
++        final int pagerBottom = indicatorTop + indicatorHeight;
++        final int languageTop = pagerBottom + footerGap + spare / 2;
++        return new Positions(iconTop, textTop, indicatorTop, pagerBottom, languageTop,
++                languageTop + languageHeight + languageGap, minimum + spare);
++    }
++
++    private static int dp(int amount, float density) {
++        return (int) Math.ceil(amount * density);
++    }
++
++    static int shade(int foreground, int paired, double minimum) {
++        if (contrast(foreground, paired) >= minimum) {
++            return foreground;
++        }
++        final int pole = contrast(0xff000000, paired) > contrast(0xffffffff, paired) ? 0xff000000 : 0xffffffff;
++        // Keep as much of the original accent as works against the active surface.
++        int low = 0, high = 256;
++        while (high - low > 1) {
++            final int middle = (high + low) / 2;
++            if (contrast(mix(foreground, pole, middle / 256.0), paired) >= minimum) high = middle;
++            else low = middle;
++        }
++        return mix(foreground, pole, high / 256.0);
++    }
++
++    static int[] gradient(int first, int second, int label) {
++        if (gradientPasses(first, second, label)) {
++            return new int[]{first, second};
++        }
++        final int pole = contrast(0xff000000, label) > contrast(0xffffffff, label) ? 0xff000000 : 0xffffffff;
++        int low = 0, high = 256;
++        while (high - low > 1) {
++            final int middle = (high + low) / 2;
++            if (gradientPasses(mix(first, pole, middle / 256.0), mix(second, pole, middle / 256.0), label)) high = middle;
++            else low = middle;
++        }
++        return new int[]{mix(first, pole, high / 256.0), mix(second, pole, high / 256.0)};
++    }
++
++    private static boolean gradientPasses(int first, int second, int label) {
++        // Every intermediate sRGB channel falls between the endpoint channels. Luminance
++        // increases monotonically in each, so these two corners also cover rounded stops.
++        int minimum = 0xff000000, maximum = 0xff000000;
++        for (int shift = 0; shift <= 16; shift += 8) {
++            int a = (first >> shift) & 255, b = (second >> shift) & 255;
++            minimum |= Math.min(a, b) << shift;
++            maximum |= Math.max(a, b) << shift;
++        }
++        final double lum = luminance(label), low = luminance(minimum), high = luminance(maximum);
++        return (low >= lum && ratio(low, lum) >= 4.5) || (high <= lum && ratio(high, lum) >= 4.5);
++    }
++
++    static int mix(int a, int b, double fraction) {
++        return 0xff000000
++                | (channel(a >> 16, b >> 16, fraction) << 16)
++                | (channel(a >> 8, b >> 8, fraction) << 8)
++                | channel(a, b, fraction);
++    }
++
++    private static int channel(int a, int b, double fraction) {
++        return (int) Math.round((a & 255) * (1 - fraction) + (b & 255) * fraction);
++    }
++
++    static double contrast(int a, int b) {
++        return ratio(luminance(a), luminance(b));
++    }
++
++    private static double ratio(double a, double b) {
++        return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
++    }
++
++    private static double luminance(int color) {
++        return .2126 * linear(color >> 16) + .7152 * linear(color >> 8) + .0722 * linear(color);
++    }
++
++    private static double linear(int channel) {
++        final double srgb = (channel & 255) / 255.0;
++        return srgb <= .04045 ? srgb / 12.92 : Math.pow((srgb + .055) / 1.055, 2.4);
++    }
++}
+diff --git a/Tools/safegram-tests/IntroPresentationTest.java b/Tools/safegram-tests/IntroPresentationTest.java
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram-tests/IntroPresentationTest.java
+@@ -0,0 +1,76 @@
++package org.telegram.ui;
++
++public final class IntroPresentationTest {
++    private static int assertions;
++
++    public static void main(String[] args) {
++        eq(288, IntroPresentation.controlWidth(320, 16, 320));
++        eq(320, IntroPresentation.controlWidth(720, 16, 320));
++        eq(0, IntroPresentation.controlWidth(29, 16, 320));
++        final var shorter = IntroPresentation.layout(380, 88, 150, 180, 5, 60, 58, 1f);
++        check(shorter.contentHeight > 380);
++        for (float d : new float[]{1, 1.25f, 1.5f, 2, 2.625f, 3, 3.5f, 4}) {
++            for (int width : new int[]{240, 320, 360, 428, 720}) {
++                int parent = px(width, d);
++                int ctrl = IntroPresentation.controlWidth(parent, px(16, d), px(320, d));
++                check(ctrl + px(16, d) * 2 <= parent);
++                for (int height : new int[]{320, 380, 460, 520, 720, 1024}) {
++                    for (int sample : new int[]{62, 110, 160, 206, 258, 420}) {
++                        for (int language : new int[]{0, 48, 62, 94}) {
++                            int vp = px(height, d), toolbar = px(88, d), icon = px(150, d);
++                            int text = px(sample, d), dots = px(5, d), secondary = px(language, d);
++                            int start = px(language > 60 ? 84 : 48, d);
++                            final var pos = IntroPresentation.layout(vp, toolbar, icon, text, dots, secondary, start, d);
++                            check(pos.iconTop > toolbar);
++                            check(pos.textTop > pos.iconTop + icon);
++                            check(pos.indicatorTop > pos.textTop + text);
++                            eq(pos.indicatorTop + dots, pos.pagerBottom);
++                            check(pos.languageTop > pos.pagerBottom);
++                            check(pos.startTop >= pos.languageTop + secondary);
++                            check(pos.contentHeight >= vp);
++                            check(pos.contentHeight - pos.startTop - start >= px(16, d));
++                            // When content doesn't fit, the scroll range can reveal the whole CTA.
++                            check(pos.startTop + start - Math.max(0, pos.contentHeight - vp) <= vp);
++                            if (language == 0) eq(pos.languageTop, pos.startTop);
++                        }
++                    }
++                }
++            }
++        }
++
++        int white = 0xffffffff, black = 0xff000000;
++        check(IntroPresentation.contrast(0xff56baf0, white) < 3.0);
++        int[] telegram = IntroPresentation.gradient(0xff50a8eb, 0xff56baf0, white);
++        checkGradient(telegram, white);
++        final var random = new java.util.Random(3784);
++        for (int i = 0; i < 1000; i++) {
++            int a = random.nextInt() | 0xff000000, b = random.nextInt() | 0xff000000;
++            int label = i % 3 == 0 ? white : i % 3 == 1 ? black : random.nextInt() | 0xff000000;
++            checkGradient(IntroPresentation.gradient(a, b, label), label);
++            check(IntroPresentation.contrast(IntroPresentation.shade(a, label, 4.5), label) >= 4.5);
++            check(IntroPresentation.contrast(IntroPresentation.shade(a, label, 3.0), label) >= 3.0);
++        }
++        System.out.println(assertions + " welcome layout, scrolling and contrast checks passed");
++    }
++
++    private static int px(int value, float density) {
++        return (int) Math.ceil(value * density);
++    }
++
++    private static void checkGradient(int[] colors, int label) {
++        for (int i = 0; i <= 32; i++) {
++            final int sampled = IntroPresentation.mix(colors[0], colors[1], i / 32.0);
++            check(IntroPresentation.contrast(sampled, label) >= 4.5);
++        }
++    }
++
++    private static void eq(int expected, int actual) {
++        if (expected != actual) throw new AssertionError("Expected " + expected + ", got " + actual);
++        assertions++;
++    }
++
++    private static void check(boolean ok) {
++        if (!ok) throw new AssertionError("Layout or contrast regression at check " + assertions);
++        assertions++;
++    }
++}
