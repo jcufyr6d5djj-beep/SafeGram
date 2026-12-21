@@ -1,0 +1,125 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramDraftOutlineActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramDraftOutlineActivity.kt
+index 9c32f80..3351828 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramDraftOutlineActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramDraftOutlineActivity.kt
+@@ -279,26 +279,55 @@ class SafeGramDraftOutlineActivity : BaseFragment() {
+ 
+     private fun showDetails(current: Preview, node: Node) {
+         val activity = parentActivity ?: return
+-        if (!isCurrent(current) || current.doc.nodes.getOrNull(node.index) !== node) return
++        val screen = fragmentView ?: return
++        if (!isCurrent(current) || !isLastFragment() || isFinishing() || isRemovingFromStack ||
++            visibleDialog?.isShowing == true || current.doc.nodes.getOrNull(node.index) !== node) return
+         val selection = current.doc.previewSelection(node.start, node.end)
+         val snippet = selection.text
+         if (selection.status != EditStatus.READY || snippet.isNullOrEmpty()) {
+             toast(text(R.string.SafeGramOutlineSelectionUnavailable))
+             return
+         }
+-        val line = marker(node)
+-        val note = if (node.kind == Kind.HEADING) {
+-            format(R.string.SafeGramOutlineHeadingLevel, node.level) + "\n\n"
+-        } else ""
+-        showDialog(AlertDialog.Builder(activity, resourceProvider)
++
++        // The dialog supplies the scrolling viewport. Its stock DIP message and fixed-height
++        // buttons do not scale with system text size; the action rows here can wrap.
++        val content = column(activity).apply {
++            setPaddingRelative(dp(12f), 0, dp(12f), dp(12f))
++        }
++        val meta = if (node.kind == Kind.HEADING) {
++            marker(node) + "\n" + format(R.string.SafeGramOutlineHeadingLevel, node.level)
++        } else marker(node)
++        content.addView(dialogLabel(activity, meta), width())
++
++        lateinit var dialog: AlertDialog
++        var consumed = false
++        fun act(action: () -> Unit) {
++            if (consumed || !dialog.isShowing || visibleDialog !== dialog || fragmentView !== screen ||
++                !isCurrent(current) || !isLastFragment() || isFinishing() || isRemovingFromStack) return
++            consumed = true
++            dialog.dismiss()
++            action()
++        }
++        content.addView(button(activity, text(R.string.SafeGramOutlineCopySnippet), primary = true, inDialog = true) {
++            act { copy(current, snippet, R.string.SafeGramOutlineSnippetCopied) }
++        }, width())
++        content.addView(button(activity, text(R.string.SafeGramOutlineFind), inDialog = true) {
++            act { jump(current, selection.start, selection.end) }
++        }, width())
++        content.addView(button(activity, text(R.string.SafeGramOutlineClose), inDialog = true) {
++            dialog.dismiss()
++        }, width())
++        content.addView(dialogLabel(activity, snippet).apply {
++            if (node.kind == Kind.CODE_BLOCK) {
++                typeface = Typeface.MONOSPACE
++                textDirection = View.TEXT_DIRECTION_LTR
++            }
++        }, width().apply { topMargin = dp(8f) })
++        dialog = AlertDialog.Builder(activity, resourceProvider)
+             .setTitle(text(R.string.SafeGramOutlinePartPreview))
+-            .setMessage("$line\n\n$note$snippet")
+-            .forceVerticalButtons()
+-            .setNegativeButton(text(R.string.SafeGramOutlineClose), null)
+-            .setNeutralButton(text(R.string.SafeGramOutlineFind)) { _, _ -> jump(current, selection.start, selection.end) }
+-            .setPositiveButton(text(R.string.SafeGramOutlineCopySnippet)) { _, _ ->
+-                copy(current, snippet, R.string.SafeGramOutlineSnippetCopied)
+-            }.create())
++            .setView(content)
++            .create()
++        showDialog(dialog)
+     }
+ 
+     private fun jump(current: Preview, first: Int, last: Int) {
+@@ -414,25 +443,46 @@ class SafeGramDraftOutlineActivity : BaseFragment() {
+         ViewCompat.setAccessibilityHeading(this, true)
+     }
+ 
+-    private fun button(context: Context, title: String, enabled: Boolean = true, primary: Boolean = false,
+-        action: () -> Unit) = Button(context).apply {
++    private fun dialogLabel(context: Context, value: String) = label(context, value).apply {
++        setTextColor(getThemedColor(Theme.key_dialogTextBlack))
++        setSingleLine(false)
++        setHorizontallyScrolling(false)
++        maxLines = Int.MAX_VALUE
++    }
++
++    private fun button(
++        context: Context,
++        title: String,
++        enabled: Boolean = true,
++        primary: Boolean = false,
++        inDialog: Boolean = false,
++        action: () -> Unit
++    ) = Button(context).apply {
+         text = title
+         isAllCaps = false
+         setSingleLine(false)
++        if (inDialog) setHorizontallyScrolling(false)
+         minHeight = dp(48f)
+         gravity = Gravity.START or Gravity.CENTER_VERTICAL
+         setPaddingRelative(dp(12f), dp(8f), dp(12f), dp(8f))
+         setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+-        setTextColor(ink())
+-        val shape = rounded(12f, getThemedColor(if (primary) Theme.key_windowBackgroundGray else Theme.key_windowBackgroundWhite))
++        setTextColor(if (inDialog) getThemedColor(Theme.key_dialogTextBlack) else ink())
++        val surface = when {
++            inDialog -> Theme.key_dialogBackground
++            primary -> Theme.key_windowBackgroundGray
++            else -> Theme.key_windowBackgroundWhite
++        }
++        val shape = rounded(12f, getThemedColor(surface))
+         if (primary) shape.setStroke(dp(1f), getThemedColor(Theme.key_windowBackgroundWhiteBlueText))
+-        background = RippleDrawable(ColorStateList.valueOf(getThemedColor(Theme.key_listSelector)), shape, null)
++        val ripple = getThemedColor(if (inDialog) Theme.key_dialogButtonSelector else Theme.key_listSelector)
++        background = RippleDrawable(ColorStateList.valueOf(ripple), shape, null)
+         isEnabled = enabled
+         alpha = if (enabled) 1f else .55f
+         setOnClickListener { action() }
+     }
+ 
+     override fun clearViews() {
++        dismissCurrentDialog()
+         input = null
+         inputCount = null
+         analyze = null

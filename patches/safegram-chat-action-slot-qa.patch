@@ -1,0 +1,220 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/chat/layouts/ChatActivityActionsButtonsLayout.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/chat/layouts/ChatActivityActionsButtonsLayout.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/chat/layouts/ChatActivityActionsButtonsLayout.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/chat/layouts/ChatActivityActionsButtonsLayout.java
+@@ -3,11 +3,14 @@
+ import static org.telegram.messenger.AndroidUtilities.dp;
+ import static org.telegram.messenger.AndroidUtilities.lerp;
+ 
++import android.animation.ValueAnimator;
+ import android.annotation.SuppressLint;
+ import android.content.Context;
+ import android.graphics.PorterDuff;
+ import android.graphics.PorterDuffColorFilter;
+ import android.graphics.drawable.Drawable;
++import android.os.Build;
++import android.text.TextUtils;
+ import android.util.TypedValue;
+ import android.view.Gravity;
+ import android.view.View;
+@@ -38,9 +41,11 @@
+ public class ChatActivityActionsButtonsLayout extends LinearLayout {
+     private final Theme.ResourcesProvider resourcesProvider;
+ 
+-    private final ButtonHolder replyButton = new ButtonHolder();
+-    private final ButtonHolder forwardButton = new ButtonHolder();
+-    private final ButtonHolder selectButton = new ButtonHolder();
++    private final ButtonHolder replyButton = new ButtonHolder(true);
++    private final ButtonHolder forwardButton = new ButtonHolder(true);
++    private final ButtonHolder selectButton = new ButtonHolder(false);
++    private boolean replyRequested = true;
++    private boolean selectRequested;
+ 
+     public ChatActivityActionsButtonsLayout(@NonNull Context context,
+                                             Theme.ResourcesProvider resourcesProvider,
+@@ -51,21 +56,15 @@
+ 
+         replyButton.button = ChatActivityBlurredRoundButton.create(context, blurredBackgroundDrawableViewFactory,
+                 colorProvider, resourcesProvider);
+-        replyButton.button.setOnClickListener(v -> {
+-        });
+-        ScaleStateListAnimator.apply(replyButton.button, .065f, 2f);
++        if (motionAllowed()) ScaleStateListAnimator.apply(replyButton.button, .065f, 2f);
+ 
+         forwardButton.button = ChatActivityBlurredRoundButton.create(context, blurredBackgroundDrawableViewFactory,
+                 colorProvider, resourcesProvider);
+-        forwardButton.button.setOnClickListener(v -> {
+-        });
+-        ScaleStateListAnimator.apply(forwardButton.button, .065f, 2f);
++        if (motionAllowed()) ScaleStateListAnimator.apply(forwardButton.button, .065f, 2f);
+ 
+         selectButton.button = ChatActivityBlurredRoundButton.create(context, blurredBackgroundDrawableViewFactory,
+                 colorProvider, resourcesProvider);
+-        selectButton.button.setOnClickListener(v -> {
+-        });
+-        ScaleStateListAnimator.apply(selectButton.button, .065f, 2f);
++        if (motionAllowed()) ScaleStateListAnimator.apply(selectButton.button, .065f, 2f);
+         selectButton.button.setVisibility(INVISIBLE);
+         selectButton.button.setAlpha(0f);
+ 
+@@ -82,25 +81,36 @@
+         leftButtonContainer.addView(replyButton.button, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+         leftButtonContainer.addView(selectButton.button, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+ 
+-        addView(leftButtonContainer, LayoutHelper.createLinear(0, 56, 1f, 1, 0, -1, 0));
+-
+-        addView(forwardButton.button, LayoutHelper.createLinear(0, 56, 1f, -1, 0, 1, 0));
++        addView(leftButtonContainer, LayoutHelper.createLinear(0, 56, 1f, 1, 0, 0, 0));
++        addView(forwardButton.button, LayoutHelper.createLinear(0, 56, 1f, 0, 0, 1, 0));
++        checkButtonsPositionsAndVisibility();
+     }
+ 
+     public void setReplyButtonOnClickListener(View.OnClickListener listener) {
+-        replyButton.button.setOnClickListener(listener);
++        setClickListener(replyButton, listener);
+     }
+ 
+     public void setForwardButtonOnClickListener(View.OnClickListener listener) {
+-        forwardButton.button.setOnClickListener(listener);
++        setClickListener(forwardButton, listener);
+     }
+ 
+     public void setForwardButtonOnLongClickListener(View.OnLongClickListener listener) {
+-        forwardButton.button.setOnLongClickListener(listener);
++        forwardButton.hasLongClick = listener != null;
++        forwardButton.button.setOnLongClickListener(listener == null ? null
++                : view -> forwardButton.canInvoke() && listener.onLongClick(view));
++        checkHolderPositionsAndVisibility(forwardButton);
+     }
+ 
+     public void setSelectButtonOnClickListener(View.OnClickListener listener) {
+-        selectButton.button.setOnClickListener(listener);
++        setClickListener(selectButton, listener);
++    }
++
++    private void setClickListener(ButtonHolder holder, View.OnClickListener listener) {
++        holder.hasClick = listener != null;
++        holder.button.setOnClickListener(listener == null ? null : view -> {
++            if (holder.canInvoke()) listener.onClick(view);
++        });
++        checkHolderPositionsAndVisibility(holder);
+     }
+ 
+     public View getForwardButton() {
+@@ -110,6 +120,10 @@
+     private void addTextView(ButtonHolder button, String text, @DrawableRes int iconRes, boolean iconLeft) {
+         TextView textView = new TextView(getContext());
+         textView.setText(text);
++        textView.setSingleLine(true);
++        textView.setEllipsize(TextUtils.TruncateAt.END);
++        textView.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
++        button.button.setContentDescription(text);
+         textView.setGravity(Gravity.CENTER_VERTICAL);
+         textView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+         textView.setPadding(AndroidUtilities.dp(21), 0, AndroidUtilities.dp(21), 0);
+@@ -126,27 +140,50 @@
+ 
+ 
+     public void showReplyButton(boolean visible, boolean animated) {
+-        replyButton.visibilityAnimator.setValue(visible, animated);
++        replyRequested = visible;
++        updateLeftSlot(animated);
+     }
+ 
+     public void showSelectButton(boolean visible, boolean animated) {
+-        selectButton.visibilityAnimator.setValue(visible, animated);
++        selectRequested = visible;
++        updateLeftSlot(animated);
++    }
++
++    private void updateLeftSlot(boolean animated) {
++        final ButtonHolder wanted = selectRequested ? selectButton : replyRequested ? replyButton : null;
++        if (wanted == null) {
++            replyButton.visibilityAnimator.setValue(false, animated && motionAllowed());
++            selectButton.visibilityAnimator.setValue(false, animated && motionAllowed());
++        } else {
++            final ButtonHolder other = wanted == replyButton ? selectButton : replyButton;
++            final boolean swapping = other.visibilityAnimator.getValue() || other.visibilityAnimator.getFloatValue() > 0f;
++            // Both views occupy the exact same slot. Replace an outgoing action before enabling its replacement.
++            other.visibilityAnimator.setValue(false, false);
++            wanted.visibilityAnimator.setValue(true, animated && motionAllowed() && !swapping);
++        }
++        checkButtonsPositionsAndVisibility();
+     }
+ 
+     public void setReplyButtonEnabled(boolean enabled, boolean animated) {
+-        replyButton.enabledAnimator.setValue(enabled, animated);
++        replyButton.enabledAnimator.setValue(enabled, animated && motionAllowed());
+         replyButton.button.setEnabled(enabled);
++        checkHolderPositionsAndVisibility(replyButton);
+     }
+ 
+     public void showForwardButton(boolean visible, boolean animated) {
+-        forwardButton.visibilityAnimator.setValue(visible, animated);
++        forwardButton.visibilityAnimator.setValue(visible, animated && motionAllowed());
++        checkHolderPositionsAndVisibility(forwardButton);
+     }
+ 
+     public void setForwardButtonEnabled(boolean enabled, boolean animated) {
+-        forwardButton.enabledAnimator.setValue(enabled, animated);
++        forwardButton.enabledAnimator.setValue(enabled, animated && motionAllowed());
+         forwardButton.button.setEnabled(enabled);
++        checkHolderPositionsAndVisibility(forwardButton);
+     }
+ 
++    private static boolean motionAllowed() {
++        return Build.VERSION.SDK_INT < 26 || ValueAnimator.areAnimatorsEnabled();
++    }
+ 
+     public void updateColors() {
+         replyButton.button.updateColors();
+@@ -177,8 +214,9 @@
+ 
+     private void checkHolderPositionsAndVisibility(ButtonHolder holder) {
+         final float visibility = totalVisibilityFactor * holder.visibilityAnimator.getFloatValue();
+-        final float offsetY = -dp(54) * (1f - visibility);
+-        float offsetX = (getMeasuredWidth() / 2f) * (1f - AnimatorUtils.DECELERATE_INTERPOLATOR.getInterpolation(visibility));
++        final boolean move = motionAllowed();
++        final float offsetY = move ? -dp(54) * (1f - visibility) : 0f;
++        float offsetX = move ? (getMeasuredWidth() / 2f) * (1f - AnimatorUtils.DECELERATE_INTERPOLATOR.getInterpolation(visibility)) : 0f;
+         if (holder == replyButton || holder == selectButton) {
+             offsetX *= -1;
+         }
+@@ -187,19 +225,31 @@
+         holder.button.setTranslationY(offsetY);
+         holder.button.setAlpha(visibility);
+ 
+-        if (visibility <= 0.05f) {
+-            holder.button.setVisibility(INVISIBLE);
+-        } else {
+-            holder.button.setVisibility(VISIBLE);
+-        }
++        final boolean onScreen = visibility > 0.05f;
++        final boolean active = onScreen && holder.visibilityAnimator.getValue();
++        holder.active = active;
++        holder.button.setVisibility(onScreen ? VISIBLE : INVISIBLE);
++        holder.button.setImportantForAccessibility(active ? IMPORTANT_FOR_ACCESSIBILITY_YES : IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
++        holder.button.setClickable(holder.canInvoke() && holder.hasClick);
++        holder.button.setLongClickable(holder.canInvoke() && holder.hasLongClick);
++        holder.button.setFocusable(active);
+     }
+ 
+     private class ButtonHolder implements FactorAnimator.Target {
+         public ChatActivityBlurredRoundButton button;
+         public TextView textView;
++        boolean active, hasClick, hasLongClick;
++
++        final BoolAnimator visibilityAnimator;
++        final BoolAnimator enabledAnimator = new BoolAnimator(1, this, CubicBezierInterpolator.EASE_OUT_QUINT, 320, true);
+ 
+-        public BoolAnimator visibilityAnimator = new BoolAnimator(0, this, CubicBezierInterpolator.EASE_OUT_QUINT, 320, true);
+-        public BoolAnimator enabledAnimator = new BoolAnimator(1, this, CubicBezierInterpolator.EASE_OUT_QUINT, 320, true);
++        ButtonHolder(boolean initiallyVisible) {
++            visibilityAnimator = new BoolAnimator(0, this, CubicBezierInterpolator.EASE_OUT_QUINT, 320, initiallyVisible);
++        }
++
++        boolean canInvoke() {
++            return active && button.isEnabled();
++        }
+ 
+         @Override
+         public void onFactorChanged(int id, float factor, float fraction, FactorAnimator callee) {
