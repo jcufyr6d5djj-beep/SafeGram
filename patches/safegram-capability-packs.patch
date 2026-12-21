@@ -1270,6 +1270,15 @@
  
          fun presetHint(context: android.content.Context?, event: io.safegram.plugins.SafePluginEvents.Event): String? {
              val app = context?.applicationContext ?: return null
+@@ -271,7 +383,7 @@
+         private fun showRejectedReview(
+             fragment: BaseFragment, activity: Activity, review: Int, inChat: Boolean, save: Runnable?,
+         ) {
+-            val capabilities = SafePluginReview.blockedCapabilities(review)
++            val capabilities = SafePluginReview.blockedCapabilities(review.toLong())
+             val title = if (capabilities != 0) R.string.SafeGramReviewBlockedTitle else when (review) {
+                 SafePluginReview.BLOCK_EXECUTION -> R.string.SafeGramReviewBlockedTitle
+                 SafePluginReview.SENSITIVE_REFERENCE -> R.string.SafeGramReviewCautionTitle
 @@ -329,6 +441,26 @@
          private fun showVisualReview(
              fragment: BaseFragment, activity: Activity, review: Long, fromPinnedChannel: Boolean, inChat: Boolean, save: Runnable?,
