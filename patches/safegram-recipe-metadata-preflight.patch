@@ -1,0 +1,261 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeSaveActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeSaveActivity.kt
+index 5728a54..d28b5aa 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeSaveActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeSaveActivity.kt
+@@ -8,6 +8,7 @@ import android.widget.EditText
+ import android.widget.TextView
+ import io.safegram.SafeGramStrings.format
+ import io.safegram.SafeGramStrings.text
++import io.safegram.plugins.recipe.RecipeShelfMetadata.Problem
+ import org.telegram.messenger.AndroidUtilities
+ import org.telegram.messenger.R
+ import org.telegram.ui.ActionBar.AlertDialog
+@@ -29,6 +30,7 @@ internal class SafeGramRecipeSaveActivity(
+     private var submit: Button? = null
+     private var busy = false
+     private var error: SafeRecipeShelf.Code? = null
++    private var metadataError: RecipeShelfMetadata.Check? = null
+ 
+     override fun createView(context: Context): View = page(context, heading()) { root ->
+         val form = card(context)
+@@ -73,9 +75,15 @@ internal class SafeGramRecipeSaveActivity(
+ 
+     private fun render() {
+         val failure = error
++        val fieldWarning = metadataError?.let(::metadataMessage)
+         status?.apply {
+-            visibility = if (busy || failure != null) View.VISIBLE else View.GONE
+-            text = if (failure == null) text(R.string.SafeGramRecipeShelfSaving) else SafeGramRecipeShelfAccess.message(failure)
++            visibility = if (busy || failure != null || fieldWarning != null) View.VISIBLE else View.GONE
++            text = when {
++                busy -> text(R.string.SafeGramRecipeShelfSaving)
++                fieldWarning != null -> fieldWarning
++                failure != null -> SafeGramRecipeShelfAccess.message(failure)
++                else -> ""
++            }
+         }
+         submit?.isEnabled = !busy && failure != SafeRecipeShelf.Code.STALE && failure != SafeRecipeShelf.Code.NOT_FOUND
+         titleField?.isEnabled = !busy
+@@ -83,34 +91,71 @@ internal class SafeGramRecipeSaveActivity(
+         tagsField?.isEnabled = !busy
+     }
+ 
++    private fun metadataMessage(checked: RecipeShelfMetadata.Check): String = when (checked.problem) {
++        Problem.NAME_REQUIRED -> text(R.string.SafeGramRecipeShelfNameRequired)
++        Problem.NAME_INVALID -> format(R.string.SafeGramRecipeShelfNameInvalid, SafeRecipeShelf.MAX_TITLE)
++        Problem.CATEGORY_INVALID -> format(R.string.SafeGramRecipeShelfCategoryInvalid, SafeRecipeShelf.MAX_CATEGORY)
++        Problem.TOO_MANY_TAGS -> format(R.string.SafeGramRecipeShelfTagsTooMany, SafeRecipeShelf.MAX_TAGS)
++        Problem.TAG_INVALID -> if (checked.tagNumber > 0) {
++            format(R.string.SafeGramRecipeShelfTagInvalid, checked.tagNumber, SafeRecipeShelf.MAX_TAG)
++        } else text(R.string.SafeGramRecipeShelfMetadataError)
++        null -> text(R.string.SafeGramRecipeShelfMetadataError)
++    }
++
++    private fun metadataField(problem: Problem): EditText? = when (problem) {
++        Problem.NAME_REQUIRED, Problem.NAME_INVALID -> titleField
++        Problem.CATEGORY_INVALID -> categoryField
++        Problem.TOO_MANY_TAGS, Problem.TAG_INVALID -> tagsField
++    }
++
++    private fun activeForm(): Boolean {
++        val activity = parentActivity ?: return false
++        return fragmentView != null && isLastFragment() && !isFinished && !isPaused() &&
++            !isFinishing() && !isRemovingFromStack && !activity.isFinishing && !activity.isDestroyed
++    }
++
+     private fun confirm() {
+         val activity = parentActivity ?: return
+-        if (busy) return
+-        val title = titleField?.text?.toString() ?: return
+-        if (title.isBlank()) {
+-            error = SafeRecipeShelf.Code.INVALID_METADATA
++        if (busy || !activeForm() || visibleDialog?.isShowing == true ||
++            error == SafeRecipeShelf.Code.STALE || error == SafeRecipeShelf.Code.NOT_FOUND) return
++        val field = titleField ?: return
++        val title = field.text.toString()
++        val category = categoryField?.text?.toString().orEmpty()
++        val tags = SafeGramRecipeShelfAccess.tags(tagsField?.text?.toString().orEmpty())
++        val checked = RecipeShelfMetadata.preflight(title, category, tags)
++        val problem = checked.problem
++        if (problem != null) {
++            metadataError = checked
++            error = null
+             render()
+-            titleField?.requestFocus()
++            metadataField(problem)?.requestFocus()
+             return
+         }
+-        val category = categoryField?.text?.toString().orEmpty()
+-        val tags = SafeGramRecipeShelfAccess.tags(tagsField?.text?.toString().orEmpty())
++        metadataError = null
++        error = null
+         if (!duplicate) {
+             write(title, category, tags)
+             return
+         }
+         val previous = original ?: return
++        render()
+         showDialog(AlertDialog.Builder(activity, resourceProvider)
+             .setTitle(text(R.string.SafeGramRecipeShelfDuplicateTitle))
+             .setMessage(format(R.string.SafeGramRecipeShelfDuplicateConfirm, previous.title, title))
+             .setNegativeButton(text(R.string.SafeGramRecipeShelfCancel), null)
+-            .setPositiveButton(text(R.string.SafeGramRecipeShelfDuplicate)) { _, _ -> write(title, category, tags) }
++            .setPositiveButton(text(R.string.SafeGramRecipeShelfDuplicate)) { dialog, _ ->
++                if (activeForm() && parentActivity === activity && visibleDialog === dialog &&
++                    visibleDialog?.isShowing == true && titleField === field && title.contentEquals(field.text)) {
++                    dialog.dismiss()
++                    write(title, category, tags)
++                }
++            }
+             .create())
+     }
+ 
+     private fun write(name: String, category: String, tags: List<String>) {
+         val activity = parentActivity ?: return
+-        if (busy) return
++        if (busy || !activeForm()) return
+         titleField?.let(AndroidUtilities::hideKeyboard)
+         busy = true
+         error = null
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/RecipeShelfMetadata.java b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/RecipeShelfMetadata.java
+index 35c897d..855985d 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/RecipeShelfMetadata.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/RecipeShelfMetadata.java
+@@ -24,19 +24,48 @@ final class RecipeShelfMetadata {
+         }
+     }
+ 
++    enum Problem { NAME_REQUIRED, NAME_INVALID, CATEGORY_INVALID, TOO_MANY_TAGS, TAG_INVALID }
++
++    static final class Check {
++        final Value value;
++        final Problem problem;
++        final int tagNumber;
++
++        private Check(Value value, Problem problem, int tagNumber) {
++            this.value = value;
++            this.problem = problem;
++            this.tagNumber = tagNumber;
++        }
++
++        private static Check invalid(Problem problem) { return new Check(null, problem, 0); }
++    }
++
+     static Value validate(String title, String category, List<String> tags) throws Failure {
++        Check checked = preflight(title, category, tags);
++        if (checked.value == null) throw new Failure(Code.INVALID_METADATA);
++        return checked.value;
++    }
++
++    /** Same constraints as a write, with a field-specific error and no storage access. */
++    static Check preflight(String title, String category, List<String> tags) {
+         String name = clean(title, MAX_TITLE);
++        if (name == null) return Check.invalid(Problem.NAME_INVALID);
++        if (name.isEmpty() || key(name).trim().isEmpty()) return Check.invalid(Problem.NAME_REQUIRED);
+         String section = clean(category == null ? "" : category, MAX_CATEGORY);
+-        if (name == null || name.isEmpty() || key(name).trim().isEmpty() || section == null
+-                || tags == null || tags.size() > MAX_TAGS) throw new Failure(Code.INVALID_METADATA);
++        if (section == null) return Check.invalid(Problem.CATEGORY_INVALID);
++        if (tags == null) return Check.invalid(Problem.TAG_INVALID);
++        if (tags.size() > MAX_TAGS) return Check.invalid(Problem.TOO_MANY_TAGS);
+         List<String> normalized = new ArrayList<>();
+         Set<String> seen = new HashSet<>();
++        int position = 0;
+         for (String value : tags) {
++            position++;
+             String tag = clean(value, MAX_TAG);
+-            if (tag == null || tag.isEmpty() || key(tag).trim().isEmpty()) throw new Failure(Code.INVALID_METADATA);
++            if (tag == null || tag.isEmpty() || key(tag).trim().isEmpty())
++                return new Check(null, Problem.TAG_INVALID, position);
+             if (seen.add(key(tag))) normalized.add(tag);
+         }
+-        return new Value(name, section, normalized);
++        return new Check(new Value(name, section, normalized), null, 0);
+     }
+ 
+     static String filter(String text, int limit) {
+diff --git a/TMessagesProj/src/main/res/values/safegram_recipe_shelf.xml b/TMessagesProj/src/main/res/values/safegram_recipe_shelf.xml
+index 33aa7c8..c6454ec 100644
+--- a/TMessagesProj/src/main/res/values/safegram_recipe_shelf.xml
++++ b/TMessagesProj/src/main/res/values/safegram_recipe_shelf.xml
+@@ -36,6 +36,11 @@
+     <string name="SafeGramRecipeShelfUpdateBody">This only updates the copy on the shelf. Nothing will be applied to the app.</string>
+     <string name="SafeGramRecipeShelfSaveBody">The shelf will store the checked text without installing it.</string>
+     <string name="SafeGramRecipeShelfSaving">Saving to shelf…</string>
++    <string name="SafeGramRecipeShelfNameRequired">Enter a recipe name.</string>
++    <string name="SafeGramRecipeShelfNameInvalid">Check the name: up to %1$d characters, without line breaks or hidden controls.</string>
++    <string name="SafeGramRecipeShelfCategoryInvalid">Check the category: up to %1$d characters, without line breaks or hidden controls.</string>
++    <string name="SafeGramRecipeShelfTagsTooMany">Use no more than %1$d tags separated by commas.</string>
++    <string name="SafeGramRecipeShelfTagInvalid">Check tag %1$d: up to %2$d characters, without line breaks or hidden controls.</string>
+     <string name="SafeGramRecipeShelfMetadataError">Check the name, category and tags. A name is required.</string>
+     <string name="SafeGramRecipeShelfRecipeError">The text did not pass validation. Return to the editor and fix it.</string>
+     <string name="SafeGramRecipeShelfDuplicateName">A recipe already uses this name. Enter a different name.</string>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_recipe_shelf.xml b/TMessagesProj/src/main/res/values-ru/safegram_recipe_shelf.xml
+index 0c962eb..552fde6 100644
+--- a/TMessagesProj/src/main/res/values-ru/safegram_recipe_shelf.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_recipe_shelf.xml
+@@ -36,6 +36,11 @@
+     <string name="SafeGramRecipeShelfUpdateBody">Изменится только копия на полке. В приложении ничего не применится.</string>
+     <string name="SafeGramRecipeShelfSaveBody">На полку попадёт проверенный текст. Набор не будет установлен.</string>
+     <string name="SafeGramRecipeShelfSaving">Сохраняем на полку…</string>
++    <string name="SafeGramRecipeShelfNameRequired">Введи название набора.</string>
++    <string name="SafeGramRecipeShelfNameInvalid">Проверь название: до %1$d знаков, без переносов и скрытых управляющих символов.</string>
++    <string name="SafeGramRecipeShelfCategoryInvalid">Проверь категорию: до %1$d знаков, без переносов и скрытых управляющих символов.</string>
++    <string name="SafeGramRecipeShelfTagsTooMany">Оставь не больше %1$d меток через запятую.</string>
++    <string name="SafeGramRecipeShelfTagInvalid">Проверь метку №%1$d: до %2$d знаков, без переносов и скрытых управляющих символов.</string>
+     <string name="SafeGramRecipeShelfMetadataError">Проверь название, категорию и метки. Название обязательно.</string>
+     <string name="SafeGramRecipeShelfRecipeError">Текст не прошёл проверку. Вернись в редактор и исправь его.</string>
+     <string name="SafeGramRecipeShelfDuplicateName">На полке уже есть такое название. Введи другое.</string>
+diff --git a/Tools/safegram/SafeRecipeShelfTest.java b/Tools/safegram/SafeRecipeShelfTest.java
+index 5b53f4d..74737a0 100644
+--- a/Tools/safegram/SafeRecipeShelfTest.java
++++ b/Tools/safegram/SafeRecipeShelfTest.java
+@@ -48,6 +48,40 @@ public final class SafeRecipeShelfTest {
+         public long monotonicNanos() { return nanos; }
+     }
+ 
++    private static void metadataPreflight() throws Exception {
++        var accepted = RecipeShelfMetadata.preflight("  Мой\u00a0 набор  ", "  работа  ",
++                List.of(" е\u0308  ", "Ё", "Тест"));
++        var saved = RecipeShelfMetadata.validate("  Мой\u00a0 набор  ", "  работа  ",
++                List.of(" е\u0308  ", "Ё", "Тест"));
++        eq(null, accepted.problem);
++        eq(0, accepted.tagNumber);
++        eq("Мой набор", accepted.value.title);
++        eq("работа", accepted.value.category);
++        eq(List.of("ё", "Тест"), accepted.value.tags);
++        eq(accepted.value.title, saved.title);
++        eq(accepted.value.category, saved.category);
++        eq(accepted.value.tags, saved.tags);
++
++        rejectedMetadata(RecipeShelfMetadata.Problem.NAME_REQUIRED, 0, "\u00a0", "", List.of());
++        rejectedMetadata(RecipeShelfMetadata.Problem.NAME_INVALID, 0, "Имя\uD800", "", List.of());
++        rejectedMetadata(RecipeShelfMetadata.Problem.NAME_INVALID, 0, "я".repeat(MAX_TITLE + 1), "", List.of());
++        rejectedMetadata(RecipeShelfMetadata.Problem.CATEGORY_INVALID, 0, "Имя", "Категория\nстрока", List.of());
++        rejectedMetadata(RecipeShelfMetadata.Problem.CATEGORY_INVALID, 0, "Имя", "я".repeat(MAX_CATEGORY + 1), List.of());
++        rejectedMetadata(RecipeShelfMetadata.Problem.TOO_MANY_TAGS, 0, "Имя", "",
++                java.util.Collections.nCopies(MAX_TAGS + 1, "метка"));
++        rejectedMetadata(RecipeShelfMetadata.Problem.TAG_INVALID, 2, "Имя", "", List.of("ок", "я".repeat(MAX_TAG + 1)));
++        rejectedMetadata(RecipeShelfMetadata.Problem.TAG_INVALID, 1, "Имя", null, List.of(" "));
++    }
++
++    private static void rejectedMetadata(RecipeShelfMetadata.Problem expected, int index,
++                                         String name, String category, List<String> tags) throws Exception {
++        var checked = RecipeShelfMetadata.preflight(name, category, tags);
++        eq(expected, checked.problem);
++        eq(index, checked.tagNumber);
++        eq(null, checked.value);
++        error(Code.INVALID_METADATA, () -> RecipeShelfMetadata.validate(name, category, tags));
++    }
++
+     private static void lifecycle(Path dir) throws Exception {
+         Time clock = new Time();
+         SafeRecipeShelf shelf = new SafeRecipeShelf(dir.toFile(), clock);
+@@ -316,6 +350,7 @@ public final class SafeRecipeShelfTest {
+         }
+         Path root = Files.createTempDirectory("safegram-recipe-tests-");
+         try {
++            metadataPreflight();
+             lifecycle(root.resolve("lifecycle"));
+             concurrent(root.resolve("concurrent"));
+             processes(root.resolve("processes"));

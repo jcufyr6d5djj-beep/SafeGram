@@ -1,0 +1,138 @@
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AccessibilityPreviewStyle.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AccessibilityPreviewStyle.kt
+@@ -22,6 +22,33 @@
+         val labelInk: Int,
+         val outline: Int?,
+     )
++
++    enum class ContrastMode { THEME_DERIVED, ADJUSTED_TEXT, BLACK_AND_WHITE }
++
++    data class ContrastReport(
++        val title: Double,
++        val incoming: Double,
++        val outgoing: Double,
++        val mode: ContrastMode,
++    )
++
++    /** Measure the opaque colors actually drawn by this demo, not other parts of the active theme. */
++    fun contrastReport(palette: Palette, preferredText: Int, strong: Boolean): ContrastReport {
++        val preferred = opaque(preferredText)
++        val expectedLabel = blend(preferred, palette.surface, 0.24)
++        val mode = when {
++            strong -> ContrastMode.BLACK_AND_WHITE
++            palette.incomingInk != preferred || palette.outgoingInk != preferred || palette.labelInk != expectedLabel ->
++                ContrastMode.ADJUSTED_TEXT
++            else -> ContrastMode.THEME_DERIVED
++        }
++        return ContrastReport(
++            contrast(palette.labelInk, palette.surface),
++            contrast(palette.incomingInk, palette.incoming),
++            contrast(palette.outgoingInk, palette.outgoing),
++            mode,
++        )
++    }
+ 
+     fun type(expanded: Boolean): Typography = if (expanded) {
+         Typography(20f, 4f, 0.02f)
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AccessibilityPreviewActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AccessibilityPreviewActivity.kt
+@@ -22,6 +22,7 @@
+ import android.widget.Switch
+ import android.widget.TextView
+ import androidx.core.view.ViewCompat
++import io.safegram.SafeGramStrings.format as safeFormat
+ import io.safegram.SafeGramStrings.text as safeString
+ import org.telegram.messenger.AndroidUtilities
+ import org.telegram.messenger.R
+@@ -82,6 +83,18 @@
+         sample.addView(incoming, bubble(end = false))
+         sample.addView(outgoing, bubble(end = true))
+         content.addView(sample, row())
++
++        val contrastHeading = heading(context, R.string.safegram_accessibility_preview_contrast_heading)
++        val contrastValues = label(context, R.string.safegram_accessibility_preview_contrast_scope, 15f)
++        val contrastMode = TextView(context).apply {
++            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
++            gravity = Gravity.START
++        }
++        val contrastScope = label(context, R.string.safegram_accessibility_preview_contrast_scope, 14f)
++        content.addView(contrastHeading, row(top = 14, bottom = 6))
++        content.addView(contrastValues, row(bottom = 4))
++        content.addView(contrastMode, row(bottom = 4))
++        content.addView(contrastScope, row())
+ 
+         val motionHeading = heading(context, R.string.safegram_accessibility_preview_motion)
+         content.addView(motionHeading, row(top = 24, bottom = 9))
+@@ -104,6 +117,8 @@
+         content.addView(motionStatus, row(top = 8))
+ 
+         val root = object : ScrollView(context), Theme.Colorable {
++            private var contrastReport: AccessibilityPreviewStyle.ContrastReport? = null
++
+             override fun updateColors() {
+                 val surface = opaque(Theme.key_windowBackgroundWhite)
+                 val background = opaque(Theme.key_windowBackgroundGray)
+@@ -111,7 +126,8 @@
+                 val text = opaque(Theme.key_windowBackgroundWhiteBlackText)
+                 setBackgroundColor(background)
+                 val backgroundInk = AccessibilityPreviewStyle.ink(background, text)
+-                listOf(intro, controlsHeading, sampleHeading, motionHeading, motionHint, motionStatus).forEach {
++                listOf(intro, controlsHeading, sampleHeading, contrastHeading, contrastValues, contrastMode, contrastScope,
++                    motionHeading, motionHint, motionStatus).forEach {
+                     it.setTextColor(backgroundInk)
+                 }
+                 controls.background = rounded(surface, 20)
+@@ -130,6 +146,14 @@
+                 outgoing.background = rounded(palette.outgoing, 16, palette.outline)
+                 incoming.setTextColor(palette.incomingInk)
+                 outgoing.setTextColor(palette.outgoingInk)
++
++                val report = AccessibilityPreviewStyle.contrastReport(palette, text, strongContrast)
++                if (contrastReport != report) {
++                    contrastValues.text = safeFormat(R.string.safegram_accessibility_preview_contrast_values,
++                        report.title, report.incoming, report.outgoing)
++                    contrastMode.text = safeString(contrastModeLabel(report.mode))
++                    contrastReport = report
++                }
+             }
+         }
+         root.isFillViewport = true
+@@ -203,6 +227,12 @@
+         return AccessibilityPreviewStyle.mayAnimate(allowsMotion, manager?.isTouchExplorationEnabled == true)
+     }
+ 
++    private fun contrastModeLabel(mode: AccessibilityPreviewStyle.ContrastMode): Int = when (mode) {
++        AccessibilityPreviewStyle.ContrastMode.THEME_DERIVED -> R.string.safegram_accessibility_preview_contrast_theme
++        AccessibilityPreviewStyle.ContrastMode.ADJUSTED_TEXT -> R.string.safegram_accessibility_preview_contrast_adjusted
++        AccessibilityPreviewStyle.ContrastMode.BLACK_AND_WHITE -> R.string.safegram_accessibility_preview_contrast_monochrome
++    }
++
+     private fun toggle(context: Context, title: Int, checked: Boolean) = Switch(context).apply {
+         text = safeString(title)
+         textSize = 16f
+--- a/TMessagesProj/src/main/res/values/safegram_accessibility_preview.xml
++++ b/TMessagesProj/src/main/res/values/safegram_accessibility_preview.xml
+@@ -13,4 +13,10 @@
+     <string name="safegram_accessibility_preview_motion_hint">Play a single movement on the last bubble. There’s no looping animation.</string>
+     <string name="safegram_accessibility_preview_play">Play sample motion</string>
+     <string name="safegram_accessibility_preview_motion_disabled">The sample is still because Android animations are off or touch exploration is on.</string>
++    <string name="safegram_accessibility_preview_contrast_heading">Sample contrast</string>
++    <string name="safegram_accessibility_preview_contrast_values">Chat title: %1$.2f:1\nIncoming message: %2$.2f:1\nOutgoing message: %3$.2f:1</string>
++    <string name="safegram_accessibility_preview_contrast_scope">Measured on this sample only. This does not test your app theme.</string>
++    <string name="safegram_accessibility_preview_contrast_theme">The sample uses colors derived from the app theme.</string>
++    <string name="safegram_accessibility_preview_contrast_adjusted">The sample replaced one or more text colors for readability. This does not change the theme.</string>
++    <string name="safegram_accessibility_preview_contrast_monochrome">High contrast uses black and white in this sample.</string>
+ </resources>
+--- a/TMessagesProj/src/main/res/values-ru/safegram_accessibility_preview.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_accessibility_preview.xml
+@@ -13,4 +13,10 @@
+     <string name="safegram_accessibility_preview_motion_hint">Последнее сообщение слегка приподнимется. Анимация не повторяется сама.</string>
+     <string name="safegram_accessibility_preview_play">Показать движение</string>
+     <string name="safegram_accessibility_preview_motion_disabled">Пример остаётся неподвижным: анимации Android выключены или включено сенсорное исследование.</string>
++    <string name="safegram_accessibility_preview_contrast_heading">Контраст примера</string>
++    <string name="safegram_accessibility_preview_contrast_values">Заголовок чата: %1$.2f:1\nВходящее сообщение: %2$.2f:1\nИсходящее сообщение: %3$.2f:1</string>
++    <string name="safegram_accessibility_preview_contrast_scope">Измерение относится только к примеру. Это не проверка темы приложения.</string>
++    <string name="safegram_accessibility_preview_contrast_theme">Пример использует оттенки темы приложения.</string>
++    <string name="safegram_accessibility_preview_contrast_adjusted">Для читаемости в примере заменён один или несколько цветов текста. Тема не меняется.</string>
++    <string name="safegram_accessibility_preview_contrast_monochrome">В режиме высокого контраста пример использует только чёрный и белый.</string>
+ </resources>

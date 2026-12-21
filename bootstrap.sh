@@ -352,6 +352,20 @@ git -C "$dest" apply --check "$kit/patches/safegram-recipe-unsaved-comparison.pa
 git -C "$dest" apply "$kit/patches/safegram-recipe-unsaved-comparison.patch"
 git -C "$dest" apply --check "$kit/patches/safegram-save-quality-panel.patch"
 git -C "$dest" apply "$kit/patches/safegram-save-quality-panel.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-accessibility-preview-contrast-report.patch"
+git -C "$dest" apply "$kit/patches/safegram-accessibility-preview-contrast-report.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-palette-save-reviewed-preview.patch"
+git -C "$dest" apply "$kit/patches/safegram-palette-save-reviewed-preview.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-preview-tiles-a11y.patch"
+git -C "$dest" apply "$kit/patches/safegram-preview-tiles-a11y.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-recipe-metadata-preflight.patch"
+git -C "$dest" apply "$kit/patches/safegram-recipe-metadata-preflight.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-shared-media-empty.patch"
+git -C "$dest" apply "$kit/patches/safegram-shared-media-empty.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-side-navigation-a11y.patch"
+git -C "$dest" apply "$kit/patches/safegram-side-navigation-a11y.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-swipe-order-keyboard.patch"
+git -C "$dest" apply "$kit/patches/safegram-swipe-order-keyboard.patch"
 # Built-in Kotlin can discover the existing full Java tree even after AGP is
 # pointed elsewhere. Remove the old plugin implementation from the reconstructed
 # checkout before installing only the shim plus SafeGram's guarded UI there.

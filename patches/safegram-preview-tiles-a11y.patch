@@ -1,0 +1,278 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertPhotoLayoutPreview.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertPhotoLayoutPreview.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertPhotoLayoutPreview.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertPhotoLayoutPreview.java
+@@ -22,6 +22,7 @@
+ import android.graphics.drawable.Drawable;
+ import android.media.MediaMetadataRetriever;
+ import android.os.Build;
++import android.os.Bundle;
+ import android.os.SystemClock;
+ import android.text.Layout;
+ import android.text.StaticLayout;
+@@ -43,6 +44,8 @@
+ import androidx.annotation.NonNull;
+ import androidx.core.math.MathUtils;
+ import androidx.core.view.ViewCompat;
++import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
++import androidx.customview.widget.ExploreByTouchHelper;
+ import androidx.exifinterface.media.ExifInterface;
+ import androidx.recyclerview.widget.LinearLayoutManager;
+ import androidx.recyclerview.widget.RecyclerView;
+@@ -73,6 +76,7 @@
+ import java.util.ArrayList;
+ import java.util.Arrays;
+ import java.util.HashMap;
++import java.util.IdentityHashMap;
+ import java.util.List;
+ import java.util.Map;
+ import java.util.function.IntPredicate;
+@@ -128,6 +132,23 @@
+                 parentAlert.updateLayout(ChatAttachAlertPhotoLayoutPreview.this, true, dy);
+                 groupsView.onScroll();
+                 super.onScrolled(dx, dy);
++            }
++
++            @Override
++            public void onChildAttachedToWindow(View child) {
++                super.onChildAttachedToWindow(child);
++                if (child == groupsView && groupsView != null) {
++                    // RecyclerListView resets the delegate for a non-SelectionAdapter.
++                    groupsView.connectPreviewAccessibility();
++                }
++            }
++
++            @Override
++            public void onScrollStateChanged(int state) {
++                super.onScrollStateChanged(state);
++                if (state == RecyclerView.SCROLL_STATE_IDLE && groupsView != null) {
++                    groupsView.previewAccessibility.invalidateRoot();
++                }
+             }
+ 
+             @Override
+@@ -323,6 +344,7 @@
+     @Override
+     public void onHide() {
+         shown = false;
++        groupsView.previewAccessibility.invalidateRoot();
+         header.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+         if (headerAnimator != null) {
+             headerAnimator.cancel();
+@@ -996,6 +1018,7 @@
+     private class PreviewGroupsView extends ViewGroup {
+ 
+         private ChatActionCell hintView;
++        private final PreviewAccessibility previewAccessibility = new PreviewAccessibility();
+ 
+         public PreviewGroupsView(Context context) {
+             super(context);
+@@ -1003,12 +1026,165 @@
+ 
+             hintView = new ChatActionCell(context, true, themeDelegate);
+             hintView.setCustomText(LocaleController.getString(R.string.AttachMediaDragHint));
++            hintView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+             addView(hintView);
++            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
++            connectPreviewAccessibility();
++        }
++
++        private void connectPreviewAccessibility() {
++            ViewCompat.setAccessibilityDelegate(this, previewAccessibility);
++        }
++
++        private final class PreviewAccessibility extends ExploreByTouchHelper {
++            private final IdentityHashMap<MediaController.PhotoEntry, Integer> ids = new IdentityHashMap<>();
++            private int nextId = 1;
++            private boolean refreshAfterDraw = true;
++
++            PreviewAccessibility() {
++                super(PreviewGroupsView.this);
++            }
++
++            void syncItems(List<MediaController.PhotoEntry> photos) {
++                IdentityHashMap<MediaController.PhotoEntry, Integer> current = new IdentityHashMap<>();
++                for (MediaController.PhotoEntry photo : photos) {
++                    if (photo != null && !current.containsKey(photo)) {
++                        Integer id = ids.get(photo);
++                        current.put(photo, id == null ? nextId++ : id);
++                    }
++                }
++                if (!ids.keySet().equals(current.keySet())) {
++                    ids.clear();
++                    ids.putAll(current);
++                }
++                // An unchanged set can have a new reading order. Wait for its canvas bounds.
++                refreshAfterDraw = true;
++            }
++
++            void onTilesDrawn() {
++                if (refreshAfterDraw && shown) {
++                    refreshAfterDraw = false;
++                    invalidateRoot();
++                }
++            }
++
++            private List<PreviewTile> visibleTiles() {
++                List<PreviewTile> tiles = new ArrayList<>();
++                Rect viewport = new Rect();
++                if (!shown || getAlpha() <= 0f || !getLocalVisibleRect(viewport)) {
++                    return tiles;
++                }
++
++                final int total = getPhotosCount();
++                IdentityHashMap<MediaController.PhotoEntry, Boolean> exposed = new IdentityHashMap<>();
++                int offset = 0;
++                for (PreviewGroupCell groupCell : groupCells) {
++                    if (groupCell.group == null) {
++                        continue;
++                    }
++                    List<MediaController.PhotoEntry> photos = groupCell.group.photos;
++                    for (int index = 0; index < photos.size(); index++) {
++                        MediaController.PhotoEntry photo = photos.get(index);
++                        Integer id = ids.get(photo);
++                        if (id == null || exposed.containsKey(photo) || draggingCell != null && draggingCell.photoEntry == photo) {
++                            continue;
++                        }
++                        for (PreviewGroupCell.MediaCell cell : groupCell.media) {
++                            if (cell.photoEntry == photo && cell.image != null && cell.image.getVisible()) {
++                                RectF drawn = cell.drawingRect();
++                                if (drawn.isEmpty()) {
++                                    break;
++                                }
++                                Rect clipped = new Rect((int) Math.floor(drawn.left), (int) Math.floor(groupCell.y + drawn.top),
++                                        (int) Math.ceil(drawn.right), (int) Math.ceil(groupCell.y + drawn.bottom));
++                                if (!clipped.isEmpty() && clipped.intersect(viewport)) {
++                                    tiles.add(new PreviewTile(id, photo, offset + index + 1, total, clipped));
++                                    exposed.put(photo, true);
++                                }
++                                break;
++                            }
++                        }
++                    }
++                    offset += photos.size();
++                }
++                return tiles;
++            }
++
++            @Override
++            protected int getVirtualViewAt(float x, float y) {
++                for (PreviewTile tile : visibleTiles()) {
++                    if (x >= tile.bounds.left && x < tile.bounds.right && y >= tile.bounds.top && y < tile.bounds.bottom) {
++                        return tile.id;
++                    }
++                }
++                return INVALID_ID;
++            }
++
++            @Override
++            protected void getVisibleVirtualViews(List<Integer> list) {
++                for (PreviewTile tile : visibleTiles()) {
++                    list.add(tile.id);
++                }
++            }
++
++            @Override
++            protected void onPopulateNodeForVirtualView(int id, @NonNull AccessibilityNodeInfoCompat info) {
++                for (PreviewTile tile : visibleTiles()) {
++                    if (tile.id != id) {
++                        continue;
++                    }
++                    info.setBoundsInParent(tile.bounds);
++                    info.setClassName("android.widget.ImageView");
++                    info.setContentDescription(tile.describe());
++                    info.setEnabled(true);
++                    info.setClickable(false);
++                    return;
++                }
++                info.setBoundsInParent(new Rect(0, 0, 1, 1));
++                info.setContentDescription("");
++                info.setVisibleToUser(false);
++            }
++
++            @Override
++            protected boolean onPerformActionForVirtualView(int id, int action, Bundle arguments) {
++                // This is an inventory of the visible preview, not another edit, reveal or send surface.
++                return false;
++            }
++        }
++
++        private final class PreviewTile {
++            final int id, order, count;
++            final MediaController.PhotoEntry photo;
++            final Rect bounds;
++
++            PreviewTile(int id, MediaController.PhotoEntry photo, int order, int count, Rect bounds) {
++                this.id = id;
++                this.photo = photo;
++                this.order = order;
++                this.count = count;
++                this.bounds = bounds;
++            }
++
++            CharSequence describe() {
++                final String label;
++                if (photo.hasSpoiler && !photo.isChatPreviewSpoilerRevealed) {
++                    label = io.safegram.SafeGramStrings.text(R.string.SafeGramPreviewMediaHidden);
++                } else {
++                    label = LocaleController.getString(photo.isVideo ? R.string.AttachVideo : R.string.AttachPhoto);
++                }
++                return io.safegram.SafeGramStrings.format(R.string.SafeGramPreviewMediaPosition, label, order, count);
++            }
++        }
++
++        @Override
++        protected boolean dispatchHoverEvent(MotionEvent event) {
++            return previewAccessibility.dispatchHoverEvent(event) || super.dispatchHoverEvent(event);
+         }
+ 
+         @Override
+         protected void onLayout(boolean b, int i, int i1, int i2, int i3) {
+             hintView.layout(0, 0, hintView.getMeasuredWidth(), hintView.getMeasuredHeight());
++            previewAccessibility.refreshAfterDraw = true;
+         }
+ 
+         @Override
+@@ -1059,6 +1235,7 @@
+                     photos = new ArrayList<>();
+                 }
+             }
++            previewAccessibility.syncItems(getPhotos());
+         }
+ 
+         HashMap<Object, Object> photosMap;
+@@ -1126,6 +1303,7 @@
+             calcPhotoArrays();
+ 
+             photoLayout.updateSelected(selectedPhotos, photosOrder, updateLayout);
++            previewAccessibility.syncItems(getPhotos());
+             if (previousCount != photosOrder.size()) {
+                 parentAlert.updateCountButton(1);
+             }
+@@ -1301,6 +1479,7 @@
+             }
+ 
+             super.onDraw(canvas);
++            previewAccessibility.onTilesDrawn();
+         }
+ 
+         long tapTime = 0;
+diff --git a/TMessagesProj/src/main/res/values/safegram_preview_tile_accessibility.xml b/TMessagesProj/src/main/res/values/safegram_preview_tile_accessibility.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_preview_tile_accessibility.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramPreviewMediaPosition">%1$s, %2$d of %3$d</string>
++    <string name="SafeGramPreviewMediaHidden">Hidden attachment</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_preview_tile_accessibility.xml b/TMessagesProj/src/main/res/values-ru/safegram_preview_tile_accessibility.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_preview_tile_accessibility.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramPreviewMediaPosition">%1$s, %2$d из %3$d</string>
++    <string name="SafeGramPreviewMediaHidden">Скрытое вложение</string>
++</resources>

@@ -1,0 +1,109 @@
+--- a/TMessagesProj/src/main/java/io/safegram/appearance/PalettePlaygroundActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/PalettePlaygroundActivity.kt
+@@ -3,6 +3,7 @@
+ 
+ import android.content.Context
+ import android.content.res.ColorStateList
++import android.graphics.Rect
+ import android.graphics.Typeface
+ import android.graphics.drawable.GradientDrawable
+ import android.graphics.drawable.RippleDrawable
+@@ -10,6 +11,8 @@
+ import android.text.InputType
+ import android.view.Gravity
+ import android.view.View
++import android.view.accessibility.AccessibilityManager
++import android.view.accessibility.AccessibilityNodeInfo
+ import android.view.inputmethod.EditorInfo
+ import android.view.inputmethod.InputMethodManager
+ import android.widget.Button
+@@ -152,20 +155,30 @@
+     }
+ 
+     private fun save(context: Context) {
+-        val saved = prefs.load()
+-        if (saved != null && saved != palette) {
++        if (isFinished || panel?.ensurePreviewInputReady() != true) return
++        val requested = palette
++        val existing = prefs.load()
++        if (existing != null && existing != requested) {
+             showDialog(AlertDialog.Builder(context, resourceProvider)
+                 .setTitle(safeString(R.string.sg_palette_save))
+                 .setMessage(safeString(R.string.sg_palette_overwrite))
+                 .setNegativeButton(safeString(R.string.sg_palette_cancel), null)
+-                .setPositiveButton(safeString(R.string.sg_palette_replace)) { _, _ -> persist() }.create())
+-        } else persist()
+-    }
+-
+-    private fun persist() {
+-        val changed = prefs.save(palette)
+-        panel?.redraw()
+-        panel?.say(safeString(if (changed) R.string.sg_palette_saved_notice else R.string.sg_palette_same_notice))
++                .setPositiveButton(safeString(R.string.sg_palette_replace)) { _, _ -> persist(requested, existing) }.create())
++        } else persist(requested, existing)
++    }
++
++    private fun persist(requested: Palette, reviewedCopy: Palette?) {
++        val view = panel ?: return
++        if (isFinished) return
++        if (palette != requested || prefs.load() != reviewedCopy) {
++            view.redraw()
++            view.say(safeString(R.string.sg_palette_save_review_changed))
++            return
++        }
++        if (!view.ensurePreviewInputReady()) return
++        val changed = prefs.save(requested)
++        view.redraw()
++        view.say(safeString(if (changed) R.string.sg_palette_saved_notice else R.string.sg_palette_same_notice))
+     }
+ 
+     private fun deleteCopy(context: Context) {
+@@ -308,6 +321,28 @@
+             say(safeString(R.string.sg_palette_preview_only))
+         }
+ 
++        /** Avoid a successful save of colors that differ from the HEX the user is editing. */
++        fun ensurePreviewInputReady(): Boolean {
++            val current = palette.get(role)
++            val input = try { PalettePlayground.parseHex(hex.text.toString()) }
++                catch (_: IllegalArgumentException) { null }
++            if (input == current) return true
++            hex.error = if (input == null) safeString(R.string.sg_palette_invalid_hex) else null
++            say(if (input == null) safeFormat(R.string.sg_palette_save_invalid_hex, PalettePlayground.formatHex(current))
++                else safeString(R.string.sg_palette_save_unpreviewed_hex))
++            hex.post {
++                if (!hex.isAttachedToWindow) return@post
++                hex.requestRectangleOnScreen(Rect(0, 0, hex.width, hex.height), false)
++                val a11y = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
++                if (a11y?.isTouchExplorationEnabled == true) {
++                    hex.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
++                } else {
++                    hex.requestFocus()
++                }
++            }
++            return false
++        }
++
+         fun captureEditorDraft() = EditorDraft(
+             role, hex.text.toString(), hex.selectionStart, hex.selectionEnd, hex.error != null,
+         )
+--- a/TMessagesProj/src/main/res/values/safegram_palette.xml
++++ b/TMessagesProj/src/main/res/values/safegram_palette.xml
+@@ -67,4 +67,7 @@
+     <string name="sg_palette_accent_icon">Accent icon on wallpaper</string>
+     <string name="sg_palette_undo_preview">Undo preview edit</string>
+     <string name="sg_palette_undo_preview_done">Previous preview restored. The saved copy hasn’t changed.</string>
++    <string name="sg_palette_save_invalid_hex">The copy wasn’t saved. Check the HEX code. Current preview: %1$s.</string>
++    <string name="sg_palette_save_unpreviewed_hex">This color isn’t in the preview yet. Tap “Use in preview”, then save the copy.</string>
++    <string name="sg_palette_save_review_changed">The preview or the saved copy changed. Check the colors and tap Save again.</string>
+ </resources>
+--- a/TMessagesProj/src/main/res/values-ru/safegram_palette.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_palette.xml
+@@ -67,4 +67,7 @@
+     <string name="sg_palette_accent_icon">Акцентный значок на обоях</string>
+     <string name="sg_palette_undo_preview">Отменить правку предпросмотра</string>
+     <string name="sg_palette_undo_preview_done">Предыдущий предпросмотр восстановлен. Сохранённая копия не изменилась.</string>
++    <string name="sg_palette_save_invalid_hex">Копия не сохранена. Проверьте HEX-код. Сейчас в предпросмотре: %1$s.</string>
++    <string name="sg_palette_save_unpreviewed_hex">Этот цвет ещё не показан. Нажмите «Показать в предпросмотре», затем сохраните копию.</string>
++    <string name="sg_palette_save_review_changed">Предпросмотр или сохранённая копия изменились. Проверьте цвета и снова нажмите «Сохранить».</string>
+ </resources>

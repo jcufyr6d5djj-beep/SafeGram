@@ -1,0 +1,120 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/SharedMediaLayout.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/SharedMediaLayout.java
+index eb52039..0306c42 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/SharedMediaLayout.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/SharedMediaLayout.java
+@@ -69,6 +69,7 @@ import android.widget.TextView;
+ 
+ import androidx.annotation.NonNull;
+ import androidx.annotation.Nullable;
++import androidx.core.view.ViewCompat;
+ import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
+ import androidx.recyclerview.widget.DefaultItemAnimator;
+ import androidx.recyclerview.widget.GridLayoutManager;
+@@ -8363,6 +8364,65 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
+         return emptyStubView;
+     }
+ 
++    private static int photoVideoEmptyMessage(int filter, boolean encrypted) {
++        if (filter == FILTER_PHOTOS_ONLY) {
++            return R.string.sg_shared_media_no_photos;
++        }
++        if (filter == FILTER_VIDEOS_ONLY) {
++            return R.string.sg_shared_media_no_videos;
++        }
++        return encrypted ? R.string.NoMediaSecret : R.string.NoMedia;
++    }
++
++    /** Only the empty photos/videos result, not a progress or search placeholder. */
++    private static final class PhotoVideoEmptyView extends FrameLayout {
++        private final TextView label;
++        private boolean filterHeading;
++
++        PhotoVideoEmptyView(Context context, Theme.ResourcesProvider resourcesProvider) {
++            super(context);
++            label = new TextView(context);
++            ThemeBind.textColor(label, Theme.key_windowBackgroundWhiteBlackText, resourcesProvider);
++            label.setGravity(Gravity.CENTER);
++            label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
++            label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
++            addView(label, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER));
++        }
++
++        void bindFilter(int filter, boolean encrypted) {
++            final CharSequence text = getString(photoVideoEmptyMessage(filter, encrypted));
++            final boolean filtered = filter == FILTER_PHOTOS_ONLY || filter == FILTER_VIDEOS_ONLY;
++            if (filtered != filterHeading) {
++                filterHeading = filtered;
++                label.setTypeface(filtered ? AndroidUtilities.bold() : AndroidUtilities.regular());
++                ViewCompat.setAccessibilityHeading(label, filtered);
++            }
++            if (!TextUtils.equals(label.getText(), text)) {
++                label.setText(text);
++            }
++        }
++
++        @Override
++        protected void onMeasure(int widthSpec, int heightSpec) {
++            final int width = MeasureSpec.getSize(widthSpec);
++            final LayoutParams params = (LayoutParams) label.getLayoutParams();
++            params.leftMargin = params.rightMargin = photoVideoEmptyInset(width, dp(16), dp(40));
++            super.onMeasure(widthSpec, heightSpec);
++            final boolean portrait = AndroidUtilities.displaySize.y >= AndroidUtilities.displaySize.x;
++            final int preferredLift = AndroidUtilities.isTablet() || portrait ? dp(48) : 0;
++            label.setTranslationY(-photoVideoEmptyLift(getMeasuredHeight(), label.getMeasuredHeight(), dp(12), preferredLift));
++        }
++
++        private static int photoVideoEmptyInset(int width, int minInset, int maxInset) {
++            return Math.min(width / 4, Math.max(minInset, Math.min(maxInset, width / 12)));
++        }
++
++        private static int photoVideoEmptyLift(int height, int textHeight, int gap, int preferred) {
++            // Keep the old upper placement where possible, but never push larger text past the top.
++            return Math.min(preferred, Math.max(0, (height - textHeight) / 2 - gap));
++        }
++    }
++
+     private static class EmptyStubView extends LinearLayout {
+ 
+         final TextView emptyTextView;
+@@ -8523,7 +8583,7 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
+                     break;
+                 default:
+                 case VIEW_TYPE_PHOTOVIDEO_LOADING:
+-                    View emptyStubView = createEmptyStubView(mContext, 0, dialog_id, resourcesProvider);
++                    View emptyStubView = new PhotoVideoEmptyView(mContext, resourcesProvider);
+                     emptyStubView.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                     return new RecyclerListView.Holder(emptyStubView);
+             }
+@@ -8533,7 +8593,9 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
+ 
+         @Override
+         public void onBindViewHolder(RecyclerView.ViewHolder holder, int position) {
+-            if (holder.getItemViewType() == VIEW_TYPE_PHOTOVIDEO) {
++            if (holder.getItemViewType() == VIEW_TYPE_PHOTOVIDEO_LOADING && holder.itemView instanceof PhotoVideoEmptyView) {
++                ((PhotoVideoEmptyView) holder.itemView).bindFilter(sharedMediaData[0].filterType, DialogObject.isEncryptedDialog(dialog_id));
++            } else if (holder.getItemViewType() == VIEW_TYPE_PHOTOVIDEO) {
+                 ArrayList<MessageObject> messageObjects = sharedMediaData[0].getMessages();
+                 int index = position - sharedMediaData[0].getStartOffset();
+                 if (!(holder.itemView instanceof SharedPhotoVideoCell2)) return;
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_shared_media_empty.xml b/TMessagesProj/src/main/res/values-ru/safegram_shared_media_empty.xml
+new file mode 100644
+index 0000000..493d7f4
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_shared_media_empty.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="sg_shared_media_no_photos">Пока нет фото</string>
++    <string name="sg_shared_media_no_videos">Пока нет видео</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values/safegram_shared_media_empty.xml b/TMessagesProj/src/main/res/values/safegram_shared_media_empty.xml
+new file mode 100644
+index 0000000..84a02d7
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_shared_media_empty.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="sg_shared_media_no_photos">No photos to show</string>
++    <string name="sg_shared_media_no_videos">No videos to show</string>
++</resources>

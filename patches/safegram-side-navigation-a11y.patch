@@ -1,0 +1,226 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/chat/layouts/ChatActivitySideControlsButtonsLayout.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/chat/layouts/ChatActivitySideControlsButtonsLayout.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/chat/layouts/ChatActivitySideControlsButtonsLayout.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/chat/layouts/ChatActivitySideControlsButtonsLayout.java
+@@ -5,6 +5,8 @@
+ 
+ import android.annotation.SuppressLint;
+ import android.content.Context;
++import android.os.Build;
++import android.text.TextUtils;
+ import android.view.Gravity;
+ import android.widget.FrameLayout;
+ 
+@@ -66,6 +68,8 @@
+     private final ButtonHolder[] buttonHolders = new ButtonHolder[BUTTONS_COUNT];
+     private final ButtonPendingState[] pendingStates = new ButtonPendingState[BUTTONS_COUNT];
+ 
++    private boolean searchUpAdvances = true;
++
+     private ButtonOnClickListener onClickListener;
+     private ButtonOnLongClickListener onLongClickListener;
+ 
+@@ -92,6 +96,93 @@
+         this.onLongClickListener = onLongClickListener;
+     }
+ 
++    public void setSearchUpAdvances(boolean advances) {
++        if (searchUpAdvances == advances) {
++            return;
++        }
++        searchUpAdvances = advances;
++        updateNavigationLabel(BUTTON_SEARCH_UP);
++        updateNavigationLabel(BUTTON_SEARCH_DOWN);
++    }
++
++    private void updateNavigationLabel(int buttonId) {
++        final ButtonHolder holder = buttonHolders[buttonId];
++        if (holder == null || buttonId == BUTTON_ATTACH) {
++            return;
++        }
++        int label = buttonId;
++        if (!searchUpAdvances) {
++            if (buttonId == BUTTON_SEARCH_UP) label = BUTTON_SEARCH_DOWN;
++            if (buttonId == BUTTON_SEARCH_DOWN) label = BUTTON_SEARCH_UP;
++        }
++        final CharSequence description = buttonDescriptions[label];
++        final ButtonPendingState state = pendingStates[buttonId];
++        CharSequence status = null;
++        if (state != null && state.count > 0) {
++            status = buttonId == BUTTON_PAGE_DOWN
++                    ? LocaleController.formatPluralString("NewMessages", state.count)
++                    : io.safegram.SafeGramStrings.format(R.string.SafeGramChatNavigationPending, LocaleController.formatNumber(state.count, ' '));
++        }
++        if (state != null && state.loading) {
++            final String loading = LocaleController.getString(R.string.Loading);
++            status = TextUtils.isEmpty(status) ? loading : TextUtils.concat(status, ". ", loading);
++        }
++        if (Build.VERSION.SDK_INT >= 30) {
++            if (!TextUtils.equals(holder.button.getStateDescription(), status)) {
++                holder.button.setStateDescription(status);
++            }
++        } else if (!TextUtils.isEmpty(status)) {
++            final CharSequence legacyLabel = TextUtils.concat(description, ". ", status);
++            if (!TextUtils.equals(holder.button.getContentDescription(), legacyLabel)) {
++                holder.button.setContentDescription(legacyLabel);
++            }
++            return;
++        }
++        if (!TextUtils.equals(holder.button.getContentDescription(), description)) {
++            holder.button.setContentDescription(description);
++        }
++    }
++
++    private void updateNavigationAccessibility(int buttonId, ButtonHolder holder) {
++        if (buttonId == BUTTON_ATTACH) {
++            return;
++        }
++        final boolean available = getVisibility() == VISIBLE && getAlpha() > 0f
++                && holder.visibilityAnimator.getValue() && holder.visibilityAnimator.getFloatValue() > 0f;
++        final int importance = available ? IMPORTANT_FOR_ACCESSIBILITY_YES : IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS;
++        if (holder.button.getImportantForAccessibility() != importance) {
++            holder.button.setImportantForAccessibility(importance);
++        }
++    }
++
++    private void updateNavigationAccessibility() {
++        if (buttonHolders != null) {
++            for (int id = 0; id < buttonHolders.length; id++) {
++                if (buttonHolders[id] != null) {
++                    updateNavigationAccessibility(id, buttonHolders[id]);
++                }
++            }
++        }
++    }
++
++    @Override
++    public void setAlpha(float alpha) {
++        final boolean wasVisible = getAlpha() > 0f;
++        super.setAlpha(alpha);
++        if (wasVisible != (alpha > 0f)) {
++            updateNavigationAccessibility();
++        }
++    }
++
++    @Override
++    public void setVisibility(int visibility) {
++        final int previous = getVisibility();
++        super.setVisibility(visibility);
++        if (previous != visibility) {
++            updateNavigationAccessibility();
++        }
++    }
++
+     public boolean getButtonLocationInWindow(final int buttonId, int[] loc) {
+         final ButtonHolder holder = buttonHolders[buttonId];
+         if (holder != null) {
+@@ -116,6 +207,7 @@
+ 
+         final ButtonHolder holder = getOrCreateButtonHolder(buttonId);
+         holder.visibilityAnimator.setValue(show, animated);
++        updateNavigationAccessibility(buttonId, holder);
+     }
+ 
+     public void setButtonCount(final int buttonId, int count, boolean animated) {
+@@ -124,6 +216,7 @@
+         if (holder != null) {
+             holder.button.setCount(count, animated);
+             holder.counterVisibilityAnimator.setValue(count > 0, animated);
++            updateNavigationLabel(buttonId);
+         }
+     }
+ 
+@@ -132,6 +225,7 @@
+         final ButtonHolder holder = buttonHolders[buttonId];
+         if (holder != null) {
+             holder.button.showLoading(loading, animated);
++            updateNavigationLabel(buttonId);
+         }
+     }
+ 
+@@ -178,6 +272,7 @@
+ 
+             holder.button.setVisibility(visibility > 0 ? VISIBLE : GONE);
+             holder.button.setAlpha(visibility);
++            updateNavigationAccessibility(buttonId, holder);
+             holder.button.setScaleX(lerp(0.7f, 1f, visibility));
+             holder.button.setScaleY(lerp(0.7f, 1f, visibility));
+             if (buttonId != BUTTON_ATTACH) {
+@@ -273,6 +368,7 @@
+                 button.setEnabled(pending.enabled, false);
+             }
+ 
++            updateNavigationLabel(buttonId);
+             checkButtonsPositionsAndVisibility();
+         }
+ 
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/chat/buttons/ChatActivityBlurredRoundPageDownButton.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/chat/buttons/ChatActivityBlurredRoundPageDownButton.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/chat/buttons/ChatActivityBlurredRoundPageDownButton.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/chat/buttons/ChatActivityBlurredRoundPageDownButton.java
+@@ -6,7 +6,7 @@
+ import android.annotation.SuppressLint;
+ import android.content.Context;
+ import android.view.Gravity;
+-import android.view.View;
++import android.view.accessibility.AccessibilityNodeInfo;
+ import android.widget.FrameLayout;
+ 
+ import androidx.annotation.DrawableRes;
+@@ -33,6 +33,7 @@
+ 
+     public void addButtonView(ChatActivityBlurredRoundButton button, int size) {
+         this.buttonView = button;
++        button.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+         addView(button, LayoutHelper.createFrame(size, size, Gravity.BOTTOM));
+         button.setIconPadding(dp(2));
+     }
+@@ -51,6 +52,7 @@
+         if (counterView == null) {
+             counterView = new CounterView(getContext(), resourcesProvider);
+             counterView.setReverse(reversedCounter);
++            counterView.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+             addView(counterView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 28, Gravity.TOP));
+         }
+ 
+@@ -60,6 +62,12 @@
+ 
+ 
+ 
++
++    @Override
++    public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
++        super.onInitializeAccessibilityNodeInfo(info);
++        info.setClassName("android.widget.Button");
++    }
+ 
+     public void showLoading(boolean loading, boolean animated) {
+         buttonView.showLoading(loading, animated);
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+@@ -29691,6 +29691,8 @@
+ 
+     private void updateSearchButtons(int mask, int num, int count) {
+         if (sideControlsButtonsLayout != null) {
++            // Keep the spoken direction aligned with goToNextOrPrevSearchMessage().
++            sideControlsButtonsLayout.setSearchUpAdvances(chatMode == MODE_SEARCH || !reversed);
+             sideControlsButtonsLayout.setButtonEnabled(ChatActivitySideControlsButtonsLayout.BUTTON_SEARCH_UP, (mask & (reversed ? 2 : 1)) != 0, true);
+             sideControlsButtonsLayout.setButtonEnabled(ChatActivitySideControlsButtonsLayout.BUTTON_SEARCH_DOWN, (mask & (reversed ? 1 : 2)) != 0, true);
+         }
+diff --git a/TMessagesProj/src/main/res/values/safegram_chat_navigation_accessibility.xml b/TMessagesProj/src/main/res/values/safegram_chat_navigation_accessibility.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_chat_navigation_accessibility.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramChatNavigationPending">Pending: %1$s</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_chat_navigation_accessibility.xml b/TMessagesProj/src/main/res/values-ru/safegram_chat_navigation_accessibility.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_chat_navigation_accessibility.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramChatNavigationPending">Осталось: %1$s</string>
++</resources>

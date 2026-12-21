@@ -1,0 +1,234 @@
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/chats/SwipeActionsPreferencesActivity.kt b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/chats/SwipeActionsPreferencesActivity.kt
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/chats/SwipeActionsPreferencesActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/chats/SwipeActionsPreferencesActivity.kt
+@@ -15,23 +15,32 @@
+ package com.exteragram.messenger.preferences.chats
+ 
+ import android.content.Context
+-import android.graphics.drawable.Drawable
++import android.os.Build
++import android.os.Bundle
++import android.view.KeyEvent
+ import android.view.View
++import android.view.accessibility.AccessibilityNodeInfo
+ import androidx.core.content.ContextCompat
+ import com.exteragram.messenger.preferences.BasePreferencesActivity
+ import com.exteragram.messenger.swipeActionsLoop
+ import com.exteragram.messenger.swipeActionsReversed
+ import com.exteragram.messenger.preferences.chats.components.SwipeActionsCell
+ import com.exteragram.messenger.utils.chats.SwipeAction
++import io.safegram.SafeGramStrings.text as safeString
+ import org.telegram.messenger.LocaleController.getString
+ import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.Theme
++import org.telegram.ui.Cells.TextCell
++import org.telegram.ui.Components.RecyclerListView
+ import org.telegram.ui.Components.UItem
+ import org.telegram.ui.Components.UniversalAdapter
++import org.telegram.ui.Components.UniversalRecyclerView
+ import java.util.ArrayList
+ 
+ class SwipeActionsPreferencesActivity : BasePreferencesActivity() {
+ 
+     companion object {
++        init { UItem.UItemFactory.setup(OrderFactory()) }
+         private const val PREVIEW_ID = 1
+         private const val LOOP_ID = 2
+         private const val REVERSED_ID = 3
+@@ -39,7 +48,6 @@
+     }
+ 
+     private lateinit var previewCell: SwipeActionsCell
+-    private var reorderIcon: Drawable? = null
+ 
+     override fun getTitle(): String = getString(R.string.SwipeActions)
+ 
+@@ -52,7 +60,6 @@
+     }
+ 
+     override fun fillItems(items: ArrayList<UItem>, adapter: UniversalAdapter) {
+-        reorderIcon = reorderIcon ?: ContextCompat.getDrawable(context, R.drawable.list_reorder)
+         items.add(UItem.asCustom(PREVIEW_ID, previewCell))
+         items.add(UItem.asShadow(getString(R.string.SwipeActionsInfo)))
+ 
+@@ -63,29 +70,144 @@
+         adapter.whiteSectionEnd()
+         items.add(UItem.asShadow(getString(R.string.SwipeActionsBehaviorInfo)))
+ 
+-        addSection(items, adapter, getString(R.string.SwipeActionsEnabled), SwipeAction.enabled())
+-        items.add(UItem.asShadow(getString(R.string.SwipeActionsOrderInfo)))
++        addSection(items, adapter, getString(R.string.SwipeActionsEnabled), SwipeAction.enabled(), reorderable = true)
++        items.add(UItem.asShadow(safeString(R.string.SafeGramSwipeOrderHelp)))
+ 
+         val disabled = SwipeAction.disabled()
+         if (disabled.isNotEmpty()) {
+-            addSection(items, adapter, getString(R.string.SwipeActionsDisabled), disabled)
++            addSection(items, adapter, getString(R.string.SwipeActionsDisabled), disabled, reorderable = false)
+             items.add(UItem.asShadow(null))
+         }
+     }
+ 
+-    private fun addSection(items: ArrayList<UItem>, adapter: UniversalAdapter, header: String, actions: List<SwipeAction>) =
+-        adapter.apply {
+-            whiteSectionStart()
+-            items.add(UItem.asHeader(header))
+-            reorderSectionStart()
+-            items.addAll(actions.map {
+-                uButton(ACTION_BASE_ID + it.ordinal, getString(it.titleRes), it.iconRes, searchable = false).apply {
+-                    object2 = reorderIcon
+-                }
+-            })
+-            reorderSectionEnd()
+-            whiteSectionEnd()
+-        }
++    private fun addSection(items: ArrayList<UItem>, adapter: UniversalAdapter, header: String,
++        actions: List<SwipeAction>, reorderable: Boolean) = adapter.apply {
++        whiteSectionStart()
++        items.add(UItem.asHeader(header))
++        if (reorderable) reorderSectionStart()
++        actions.forEach { action ->
++            val id = ACTION_BASE_ID + action.ordinal
++            val title = getString(action.titleRes)
++            items.add(if (reorderable) UItem.ofFactory(OrderFactory::class.java).apply {
++                this.id = id
++                text = title
++                iconResId = action.iconRes
++                `object` = OrderControl(this@SwipeActionsPreferencesActivity, id)
++            } else uButton(id, title, action.iconRes, searchable = false))
++        }
++        if (reorderable) reorderSectionEnd()
++        whiteSectionEnd()
++    }
++
++    private data class OrderControl(val owner: SwipeActionsPreferencesActivity, val id: Int)
++
++    private fun tryOrderStep(row: View, id: Int, step: Int, commit: Boolean): Boolean {
++        if ((step != -1 && step != 1) || fragmentView == null || isFinished || isPaused() || !isLastFragment()
++            || !row.isEnabled || !row.isAttachedToWindow || !row.isShown
++            || listView.isReordering || !listView.isReorderAllowed || listView.isComputingLayout) return false
++        val adapter = listView.adapter ?: return false
++        val from = listView.getChildAdapterPosition(row)
++        if (adapter.getItem(from)?.id != id || adapter.getReorderSectionId(from) != 0) return false
++        val to = from + step
++        if (adapter.getReorderSectionId(to) != 0 || adapter.getItem(to)?.let { fromId(it.id) } == null) return false
++        if (commit) {
++            // Identical adapter and persistence path as the existing drag gesture.
++            adapter.swapElements(from, to)
++            adapter.reorderDone()
++        }
++        return true
++    }
++
++    private class OrderCell(context: Context, private val provider: Theme.ResourcesProvider?) : TextCell(context, provider) {
++        private var control: OrderControl? = null
++        private var pendingKey = KeyEvent.KEYCODE_UNKNOWN
++        private var pendingId = 0
++
++        init {
++            isFocusable = true
++            if (Build.VERSION.SDK_INT >= 26) defaultFocusHighlightEnabled = true
++        }
++
++        fun bind(item: UItem, divider: Boolean) {
++            val next = item.`object` as? OrderControl
++            if (control != next) pendingKey = KeyEvent.KEYCODE_UNKNOWN
++            control = next
++            val leading = ContextCompat.getDrawable(context, item.iconResId)?.mutate()
++            val handle = ContextCompat.getDrawable(context, R.drawable.list_reorder)?.mutate()?.apply {
++                setTint(Theme.getColor(Theme.key_windowBackgroundWhiteGrayIcon, provider))
++            }
++            reset()
++            setTextAndIconAndValueDrawable(item.text, leading, handle, divider)
++            setColors(Theme.key_windowBackgroundWhiteGrayIcon, Theme.key_windowBackgroundWhiteBlackText)
++        }
++
++        override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
++            super.onInitializeAccessibilityNodeInfo(info)
++            if (move(-1, false)) info.addAction(AccessibilityNodeInfo.AccessibilityAction(
++                R.id.safegram_swipe_order_up, safeString(R.string.safegram_shortcuts_up)))
++            if (move(1, false)) info.addAction(AccessibilityNodeInfo.AccessibilityAction(
++                R.id.safegram_swipe_order_down, safeString(R.string.safegram_shortcuts_down)))
++        }
++
++        override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean = when (action) {
++            R.id.safegram_swipe_order_up -> move(-1, true)
++            R.id.safegram_swipe_order_down -> move(1, true)
++            else -> super.performAccessibilityAction(action, arguments)
++        }
++
++        override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
++            if (keyCode != KeyEvent.KEYCODE_UNKNOWN && pendingKey == keyCode && event.repeatCount > 0) return true
++            val step = direction(keyCode)
++            if (step != 0 && event.hasModifiers(KeyEvent.META_ALT_ON) && event.repeatCount == 0 && move(step, false)) {
++                pendingKey = keyCode
++                pendingId = control?.id ?: 0
++                return true
++            }
++            return super.onKeyDown(keyCode, event)
++        }
++
++        override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
++            if (keyCode != KeyEvent.KEYCODE_UNKNOWN && pendingKey == keyCode) {
++                pendingKey = KeyEvent.KEYCODE_UNKNOWN
++                if (!event.isCanceled && control?.id == pendingId) move(direction(keyCode), true)
++                return true
++            }
++            return super.onKeyUp(keyCode, event)
++        }
++
++        override fun onDetachedFromWindow() {
++            pendingKey = KeyEvent.KEYCODE_UNKNOWN
++            super.onDetachedFromWindow()
++        }
++
++        override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: android.graphics.Rect?) {
++            if (!gainFocus) pendingKey = KeyEvent.KEYCODE_UNKNOWN
++            super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
++        }
++
++        private fun move(step: Int, commit: Boolean): Boolean = control?.let {
++            it.owner.tryOrderStep(this, it.id, step, commit)
++        } ?: false
++
++        private fun direction(key: Int): Int = when (key) {
++            KeyEvent.KEYCODE_DPAD_UP -> -1
++            KeyEvent.KEYCODE_DPAD_DOWN -> 1
++            else -> 0
++        }
++    }
++
++    private class OrderFactory : UItem.UItemFactory<OrderCell>() {
++        override fun createView(context: Context, listView: RecyclerListView?, currentAccount: Int,
++            classGuid: Int, resourcesProvider: Theme.ResourcesProvider?): OrderCell = OrderCell(context, resourcesProvider)
++
++        override fun bindView(view: View, item: UItem, divider: Boolean, adapter: UniversalAdapter?,
++            listView: UniversalRecyclerView?) {
++            (view as OrderCell).bind(item, divider)
++        }
++
++        override fun equals(a: UItem, b: UItem): Boolean = a.id == b.id
++        override fun contentsEquals(a: UItem, b: UItem): Boolean = a.itemEquals(b)
++    }
+ 
+     private fun onReorder(sectionId: Int, uItems: ArrayList<UItem>) {
+         if (sectionId != 0) return
+diff --git a/TMessagesProj/src/main/res/values/safegram_swipe_order.xml b/TMessagesProj/src/main/res/values/safegram_swipe_order.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_swipe_order.xml
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <item type="id" name="safegram_swipe_order_up" />
++    <item type="id" name="safegram_swipe_order_down" />
++    <string name="SafeGramSwipeOrderHelp">Tap to turn an action on or off. Reorder active actions by dragging, using Alt + Up or Down, or choosing Move up or Move down in TalkBack. A plain swipe runs the first action.</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_swipe_order.xml b/TMessagesProj/src/main/res/values-ru/safegram_swipe_order.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_swipe_order.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramSwipeOrderHelp">Нажмите на действие, чтобы включить или выключить его. Чтобы менять порядок включённых действий, перетаскивайте их, используйте Alt + ↑ или ↓ либо выберите «Переместить выше» или «Переместить ниже» в TalkBack. При обычном свайпе срабатывает верхнее действие.</string>
++</resources>
