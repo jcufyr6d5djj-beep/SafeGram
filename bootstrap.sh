@@ -51,6 +51,8 @@ git -C "$dest" apply --check "$kit/patches/safegram-visible-brand-storage.patch"
 git -C "$dest" apply "$kit/patches/safegram-visible-brand-storage.patch"
 git -C "$dest" apply --check "$kit/patches/safegram-brand-translations.patch"
 git -C "$dest" apply "$kit/patches/safegram-brand-translations.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-more-hooks.patch"
+git -C "$dest" apply "$kit/patches/safegram-more-hooks.patch"
 grep -Fq 'public static final boolean SUPPORTS_FPNV = false;' "$dest/TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java"
 rm -f -- "$dest/TMessagesProj/google-services.json"
 # Built-in Kotlin can discover the existing full Java tree even after AGP is

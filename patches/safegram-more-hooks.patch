@@ -1,0 +1,125 @@
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookPolicy.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookPolicy.java
+@@ -6,7 +6,7 @@
+ /** A finite event selection. No custom text, handlers, paths, or access to app objects. */
+ public final class SafeHookPolicy {
+     public static final int INVALID = -1;
+-    public static final int ALL = 127;
++    public static final int ALL = 0xFFF;
+     private static final int TAG = 0x20000;
+     private static final int MAX_BYTES = 2048;
+ 
+@@ -17,7 +17,12 @@
+         SETTINGS("open_settings", "com.exteragram.messenger.preferences.MainPreferencesActivity", 8),
+         APPEARANCE("open_appearance", "com.exteragram.messenger.preferences.appearance.AppearancePreferencesActivity", 16),
+         PLUGINS("open_plugins", "com.exteragram.messenger.plugins.ui.PluginsActivity", 32),
+-        DRAFT_TRIM("draft_preview", "", 64);
++        DRAFT_TRIM("draft_preview", "", 64),
++        CONTACTS("open_contacts", "org.telegram.ui.ContactsActivity", 128),
++        PRIVACY("open_privacy", "org.telegram.ui.PrivacySettingsActivity", 256),
++        NOTIFICATIONS("open_notifications", "org.telegram.ui.NotificationsSettingsActivity", 512),
++        DATA("open_data", "org.telegram.ui.DataSettingsActivity", 1024),
++        LANGUAGE("open_language", "org.telegram.ui.LanguageSelectActivity", 2048);
+         public final String key, screen;
+         public final int bit;
+ 
+@@ -28,7 +33,7 @@
+         }
+ 
+         public static Event forScreen(String screen) {
+-            for (Event event : values()) if (event.screen.equals(screen)) return event;
++            for (Event event : values()) if (!event.screen.isEmpty() && event.screen.equals(screen)) return event;
+             return null;
+         }
+     }
+@@ -42,7 +47,7 @@
+         String text = new String(bytes, StandardCharsets.US_ASCII).replace("\r\n", "\n");
+         if (text.endsWith("\n")) text = text.substring(0, text.length() - 1);
+         String[] lines = text.split("\n", -1);
+-        if (lines.length < 2 || lines.length > 8 || !"safegram-hooks-v1".equals(lines[0])) return INVALID;
++        if (lines.length < 2 || lines.length > Event.values().length + 1 || !"safegram-hooks-v1".equals(lines[0])) return INVALID;
+         int seen = 0, allowed = 0;
+         for (int i = 1; i < lines.length; i++) {
+             int equal = lines[i].indexOf('=');
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java
+@@ -57,6 +57,11 @@
+             case SETTINGS: return R.string.SafeGramHookLabelSettings;
+             case APPEARANCE: return R.string.SafeGramHookLabelAppearance;
+             case PLUGINS: return R.string.SafeGramHookLabelPlugins;
++            case CONTACTS: return R.string.SafeGramHookLabelContacts;
++            case PRIVACY: return R.string.SafeGramHookLabelPrivacy;
++            case NOTIFICATIONS: return R.string.SafeGramHookLabelNotifications;
++            case DATA: return R.string.SafeGramHookLabelData;
++            case LANGUAGE: return R.string.SafeGramHookLabelLanguage;
+             case DRAFT_TRIM: return R.string.SafeGramDraftTrimLabel;
+             default: return R.string.SafeGramHooksTitle;
+         }
+@@ -70,6 +75,11 @@
+             case SETTINGS: return R.string.SafeGramHookHintSettings;
+             case APPEARANCE: return R.string.SafeGramHookHintAppearance;
+             case PLUGINS: return R.string.SafeGramHookHintPlugins;
++            case CONTACTS: return R.string.SafeGramHookHintContacts;
++            case PRIVACY: return R.string.SafeGramHookHintPrivacy;
++            case NOTIFICATIONS: return R.string.SafeGramHookHintNotifications;
++            case DATA: return R.string.SafeGramHookHintData;
++            case LANGUAGE: return R.string.SafeGramHookHintLanguage;
+             default: return R.string.SafeGramHooksTitle;
+         }
+     }
+--- a/TMessagesProj/src/main/res/values/safegram.xml
++++ b/TMessagesProj/src/main/res/values/safegram.xml
+@@ -103,4 +103,14 @@
+     <string name="SafeGramPluginSaveOnly">Save file</string>
+     <string name="SafeGramPluginSaveDetails">Save an ordinary copy to Downloads without installing it. No permission is granted.</string>
+     <string name="SafeGramPluginSaveUnavailable">This attachment cannot be saved from this chat.</string>
++    <string name="SafeGramHookLabelContacts">Контакты</string>
++    <string name="SafeGramHookHintContacts">Нового собеседника можно найти через поиск по имени пользователя.</string>
++    <string name="SafeGramHookLabelPrivacy">Конфиденциальность</string>
++    <string name="SafeGramHookHintPrivacy">Здесь можно выбрать, кто видит ваш номер телефона.</string>
++    <string name="SafeGramHookLabelNotifications">Уведомления</string>
++    <string name="SafeGramHookHintNotifications">Звук уведомлений можно настроить отдельно для чатов, групп и каналов.</string>
++    <string name="SafeGramHookLabelData">Данные и память</string>
++    <string name="SafeGramHookHintData">В настройках автозагрузки можно экономить мобильный трафик.</string>
++    <string name="SafeGramHookLabelLanguage">Язык</string>
++    <string name="SafeGramHookHintLanguage">Язык SafeGram можно изменить отдельно от языка телефона.</string>
+ </resources>
+--- a/TMessagesProj/src/main/res/values-ru/safegram.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram.xml
+@@ -103,4 +103,14 @@
+     <string name="SafeGramPluginSaveOnly">Сохранить файл</string>
+     <string name="SafeGramPluginSaveDetails">Можно сохранить обычную копию в «Загрузки» без установки. Файл не получит разрешений.</string>
+     <string name="SafeGramPluginSaveUnavailable">Это вложение нельзя сохранить из текущего чата.</string>
++    <string name="SafeGramHookLabelContacts">Contacts</string>
++    <string name="SafeGramHookHintContacts">Use search to find someone by username.</string>
++    <string name="SafeGramHookLabelPrivacy">Privacy</string>
++    <string name="SafeGramHookHintPrivacy">Choose who can see your phone number here.</string>
++    <string name="SafeGramHookLabelNotifications">Notifications</string>
++    <string name="SafeGramHookHintNotifications">Set notification sounds separately for chats, groups, and channels.</string>
++    <string name="SafeGramHookLabelData">Data and storage</string>
++    <string name="SafeGramHookHintData">Adjust automatic downloads to save mobile data.</string>
++    <string name="SafeGramHookLabelLanguage">Language</string>
++    <string name="SafeGramHookHintLanguage">Change the SafeGram language without changing your phone language.</string>
+ </resources>
+--- a/Tools/safegram/VisualPolicyTest.java
++++ b/Tools/safegram/VisualPolicyTest.java
+@@ -71,6 +71,19 @@
+         check(SafeDraftTrim.range("x  y") == null && SafeDraftTrim.range("  \n") == null,
+                 "preserve internal whitespace and never clear a draft");
+         check(SafeDraftTrim.range(" " + "x".repeat(4096)) == null, "bounded draft preview");
++        StringBuilder allHooks = new StringBuilder("safegram-hooks-v1\n");
++        for (SafeHookPolicy.Event event : SafeHookPolicy.Event.values()) {
++            allHooks.append(event.key).append(event == SafeHookPolicy.Event.DRAFT_TRIM ? "=trim\n" : "=hint\n");
++            if (event != SafeHookPolicy.Event.DRAFT_TRIM) {
++                check(SafeHookPolicy.Event.forScreen(event.screen) == event, "registered screen: " + event.key);
++            }
++        }
++        int allReview = review(allHooks.toString());
++        check(SafeHookPolicy.fromReview(allReview) == 0xFFF, "all twelve actions parse");
++        check(SafeHookPolicy.approvedMask(SafeHookPolicy.Event.CONTACTS.bit, SafeHookPolicy.ALL)
++                == SafeHookPolicy.Event.CONTACTS.bit, "no implicit access to other new hooks");
++        check(!SafeHookPolicy.isReview(review("safegram-hooks-v1\nopen_privacy=send\n")), "screen cannot send");
++        check(SafeHookPolicy.Event.forScreen("") == null, "draft is not an implicit screen hook");
+         check(!SafeHookPolicy.isReview(review(hooks + "server=remote\n")), "unknown field rejected");
+         check(!SafeHookPolicy.isReview(SafePluginReview.inspect(hooks.getBytes(StandardCharsets.US_ASCII), false)),
+                 "legacy executable route does not accept hook presets");
