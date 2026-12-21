@@ -1,0 +1,264 @@
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/player/MusicPlayerSheet.java b/TMessagesProj/src/main/java/com/exteragram/messenger/player/MusicPlayerSheet.java
+index 1a12623..ca604f6 100644
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/player/MusicPlayerSheet.java
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/player/MusicPlayerSheet.java
+@@ -26,7 +26,10 @@ import android.animation.ValueAnimator;
+ import android.app.Activity;
+ import android.content.Context;
+ import android.content.res.Configuration;
++import android.content.res.ColorStateList;
+ import android.graphics.Canvas;
++import android.graphics.Color;
++import android.graphics.Typeface;
+ import android.graphics.Paint;
+ import android.graphics.PorterDuff;
+ import android.graphics.PorterDuffColorFilter;
+@@ -39,12 +42,17 @@ import android.util.LruCache;
+ import android.util.TypedValue;
+ import android.view.Gravity;
+ import android.view.HapticFeedbackConstants;
++import android.view.KeyEvent;
+ import android.view.MotionEvent;
+ import android.view.View;
+ import android.view.ViewConfiguration;
+ import android.view.ViewGroup;
++import android.widget.Button;
+ import android.widget.FrameLayout;
+ import android.widget.ImageView;
++import android.widget.LinearLayout;
++import android.widget.RadioButton;
++import android.widget.RadioGroup;
+ import android.widget.TextView;
+ 
+ import androidx.annotation.NonNull;
+@@ -102,6 +110,7 @@ import org.telegram.tgnet.TLRPC;
+ import org.telegram.ui.ActionBar.ActionBarMenuSlider;
+ import org.telegram.ui.ActionBar.ActionBarMenuSubItem;
+ import org.telegram.ui.ActionBar.ActionBarPopupWindow;
++import org.telegram.ui.ActionBar.AlertDialog;
+ import org.telegram.ui.ActionBar.BaseFragment;
+ import org.telegram.ui.ActionBar.BottomSheet;
+ import org.telegram.ui.ActionBar.Theme;
+@@ -1238,36 +1247,163 @@ public class MusicPlayerSheet extends BottomSheet implements NotificationCenter.
+         o.show();
+     }
+ 
++    private AlertDialog sleepTimerDialog;
++
+     private void addSleepTimer(ItemOptions menu) {
+-        final ItemOptions choices = menu.makeSwipeback();
+-        final int selected = MusicSleepTimer.selectedMinutes(currentAccount);
+         final int remaining = MusicSleepTimer.remainingMinutes(currentAccount);
+-        choices.add(R.drawable.ic_ab_back, SafeGramStrings.text(R.string.SafeGramSleepTimer), menu::closeSwipeback);
+-        choices.addGap();
+-        for (int minutes : new int[] {15, 30, 60}) {
+-            choices.addChecked(selected == minutes,
+-                    SafeGramStrings.format(R.string.SafeGramSleepTimerMinutes, minutes), () -> {
+-                menu.dismiss();
+-                final boolean applied = MusicSleepTimer.start(currentAccount, minutes);
+-                bulletins().createSimpleBulletin(R.raw.info, applied
+-                        ? SafeGramStrings.format(R.string.SafeGramSleepTimerSet, minutes)
+-                        : SafeGramStrings.text(R.string.SafeGramSleepTimerPlayLocal)).show();
+-            });
+-        }
+-        choices.addChecked(selected == 0, SafeGramStrings.text(R.string.SafeGramSleepTimerOff), () -> {
+-            menu.dismiss();
+-            if (MusicSleepTimer.cancel(currentAccount)) {
+-                bulletins().createSimpleBulletin(R.raw.info, SafeGramStrings.text(R.string.SafeGramSleepTimerCanceled)).show();
+-            }
+-        });
+         menu.add(R.drawable.msg_stories_timer, remaining > 0
+                 ? SafeGramStrings.format(R.string.SafeGramSleepTimerRemaining, remaining)
+-                : SafeGramStrings.text(R.string.SafeGramSleepTimer), () -> menu.openSwipeback(choices));
++                : SafeGramStrings.text(R.string.SafeGramSleepTimer), () -> {
++            menu.dismiss();
++            showSleepTimerDialog();
++        });
+         if (menu.getLast() != null) {
+             menu.getLast().setRightIcon(R.drawable.msg_arrowright);
++            menu.getLast().setFocusable(true);
++        }
++    }
++
++    private void showSleepTimerDialog() {
++        final Activity activity = AndroidUtilities.findActivity(getContext());
++        if (!canShowSleepTimerDialog(activity) || sleepTimerDialog != null) return;
++
++        final Theme.ResourcesProvider provider = getThemedResourcesProvider();
++        final int surface = ColorUtils.setAlphaComponent(Theme.getColor(Theme.key_dialogBackground, provider), 255);
++        final int ink = sleepTimerInk(surface, Theme.getColor(Theme.key_dialogTextBlack, provider));
++        final String title = SafeGramStrings.text(R.string.SafeGramSleepTimer);
++        final int selected = MusicSleepTimer.selectedMinutes(currentAccount);
++
++        final LinearLayout content = new LinearLayout(activity);
++        content.setOrientation(LinearLayout.VERTICAL);
++        content.setPaddingRelative(dp(18), 0, dp(18), dp(12));
++        ViewCompat.setAccessibilityPaneTitle(content, title);
++        final TextView heading = new TextView(activity);
++        styleTimerText(heading, ink, 20);
++        heading.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
++        heading.setText(title);
++        ViewCompat.setAccessibilityHeading(heading, true);
++        content.addView(heading, timerLayoutParams(0));
++
++        final TextView hint = new TextView(activity);
++        styleTimerText(hint, ink, 15);
++        hint.setText(SafeGramStrings.text(R.string.SafeGramSleepTimerChoiceHint));
++        content.addView(hint, timerLayoutParams(8));
++
++        final RadioGroup choices = new RadioGroup(activity);
++        choices.setOrientation(RadioGroup.VERTICAL);
++        content.addView(choices, timerLayoutParams(10));
++
++        final AlertDialog dialog = new AlertDialog.Builder(activity, provider).setView(content).create();
++        int selectedId = View.NO_ID;
++        for (int minutes : new int[] {15, 30, 60, 0}) {
++            final RadioButton option = new RadioButton(activity);
++            option.setId(View.generateViewId());
++            option.setAllCaps(false);
++            styleTimerText(option, ink, 16);
++            styleTimerAction(option, surface, ink, 0f);
++            option.setButtonTintList(ColorStateList.valueOf(ink));
++            option.setText(minutes == 0 ? SafeGramStrings.text(R.string.SafeGramSleepTimerOff)
++                    : SafeGramStrings.format(R.string.SafeGramSleepTimerMinutes, minutes));
++            final RadioGroup.LayoutParams params = new RadioGroup.LayoutParams(
++                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
++            params.topMargin = dp(4);
++            choices.addView(option, params);
++            if (minutes == selected) selectedId = option.getId();
++            // Checking the selected value for display must not start or cancel a timer.
++            option.setOnClickListener(v -> applySleepTimerChoice(activity, dialog, minutes));
++        }
++        choices.check(selectedId);
++
++        final Button close = new Button(activity);
++        close.setAllCaps(false);
++        styleTimerText(close, ink, 15);
++        styleTimerAction(close, surface, ink, .08f);
++        close.setGravity(Gravity.CENTER);
++        close.setText(getString(R.string.Cancel));
++        close.setOnClickListener(v -> dialog.cancel());
++        content.addView(close, timerLayoutParams(12));
++
++        sleepTimerDialog = dialog;
++        dialog.setCanceledOnTouchOutside(true);
++        dialog.setOnKeyListener((ignored, keyCode, event) -> {
++            if (keyCode != KeyEvent.KEYCODE_ESCAPE) return false;
++            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) dialog.cancel();
++            return true;
++        });
++        dialog.setOnDismissListener(ignored -> {
++            if (sleepTimerDialog == dialog) sleepTimerDialog = null;
++        });
++        dialog.show();
++    }
++
++    private boolean canShowSleepTimerDialog(Activity activity) {
++        return activity != null && !activity.isFinishing() && !activity.isDestroyed()
++                && isShowing() && !isDismissed() && playerLayout.isAttachedToWindow();
++    }
++
++    private void applySleepTimerChoice(Activity activity, AlertDialog dialog, int minutes) {
++        if (sleepTimerDialog != dialog || !dialog.isShowing() || !canShowSleepTimerDialog(activity)) return;
++        sleepTimerDialog = null;
++        dialog.dismiss();
++        if (minutes == 0) {
++            if (MusicSleepTimer.cancel(currentAccount)) {
++                bulletins().createSimpleBulletin(R.raw.info, SafeGramStrings.text(R.string.SafeGramSleepTimerCanceled)).show();
++            }
++        } else {
++            final boolean applied = MusicSleepTimer.start(currentAccount, minutes);
++            bulletins().createSimpleBulletin(R.raw.info, applied
++                    ? SafeGramStrings.format(R.string.SafeGramSleepTimerSet, minutes)
++                    : SafeGramStrings.text(R.string.SafeGramSleepTimerPlayLocal)).show();
+         }
+     }
+ 
++    private static int sleepTimerInk(int surface, int themedText) {
++        final int ink = ColorUtils.compositeColors(themedText, surface);
++        // Leave room for the themed focus/press treatment, including album colors.
++        if (ColorUtils.calculateContrast(ink, surface) >= 6.0) return ink;
++        return ColorUtils.calculateContrast(Color.BLACK, surface) >= ColorUtils.calculateContrast(Color.WHITE, surface)
++                ? Color.BLACK : Color.WHITE;
++    }
++
++    private static void styleTimerText(TextView view, int ink, int sizeSp) {
++        view.setTextColor(ink);
++        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp);
++        view.setSingleLine(false);
++        view.setHorizontallyScrolling(false);
++        view.setMaxLines(Integer.MAX_VALUE);
++        view.setEllipsize(null);
++        view.setIncludeFontPadding(true);
++        view.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
++    }
++
++    private static int sleepTimerActionTint(int surface, int ink) {
++        // At the light/dark breakpoint keep tap/focus tint away from the foreground to
++        // avoid reducing contrast on cover colors close to mid-gray.
++        final int strongestFill = ColorUtils.compositeColors(Theme.multAlpha(ink, .08f), surface);
++        final int pressed = ColorUtils.compositeColors(Theme.multAlpha(ink, .12f), strongestFill);
++        if (ColorUtils.calculateContrast(ink, pressed) >= 4.6) return ink;
++        return ColorUtils.calculateContrast(Color.BLACK, ink) > ColorUtils.calculateContrast(Color.BLACK, surface)
++                ? Color.BLACK : Color.WHITE;
++    }
++
++    private static void styleTimerAction(TextView view, int surface, int ink, float fill) {
++        final int tint = sleepTimerActionTint(surface, ink);
++        view.setFocusable(true);
++        view.setMinHeight(dp(48));
++        view.setMinimumHeight(dp(48));
++        view.setStateListAnimator(null);
++        view.setBackgroundTintList(null);
++        view.setBackground(Theme.createSimpleSelectorRoundRectDrawable(12, Theme.multAlpha(tint, fill), Theme.multAlpha(tint, .12f)));
++        view.setPaddingRelative(dp(12), dp(8), dp(12), dp(8));
++    }
++
++    private static LinearLayout.LayoutParams timerLayoutParams(int topDp) {
++        final LinearLayout.LayoutParams result = new LinearLayout.LayoutParams(
++            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
++        result.topMargin = dp(topDp);
++        return result;
++    }
++
+     private ItemOptions buildDetailsOptions(ItemOptions o, MessageObject messageObject) {
+         final ItemOptions o2 = o.makeSwipeback();
+         o2.add(R.drawable.ic_ab_back, getString(R.string.Back), o::closeSwipeback);
+@@ -2466,6 +2602,9 @@ public class MusicPlayerSheet extends BottomSheet implements NotificationCenter.
+ 
+     @Override
+     public void dismiss() {
++        final AlertDialog chooser = sleepTimerDialog;
++        sleepTimerDialog = null;
++        if (chooser != null) chooser.dismiss();
+         super.dismiss();
+         if (observers != null) {
+             observers.removeAllObservers();
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_sleep_timer.xml b/TMessagesProj/src/main/res/values-ru/safegram_sleep_timer.xml
+index c6d9d7b..3526787 100644
+--- a/TMessagesProj/src/main/res/values-ru/safegram_sleep_timer.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_sleep_timer.xml
+@@ -3,7 +3,8 @@
+     <string name="SafeGramSleepTimer">Таймер сна</string>
+     <string name="SafeGramSleepTimerRemaining">Таймер сна · %1$d мин</string>
+     <string name="SafeGramSleepTimerMinutes">%1$d мин</string>
+-    <string name="SafeGramSleepTimerOff">Выкл.</string>
++    <string name="SafeGramSleepTimerOff">Без таймера</string>
++    <string name="SafeGramSleepTimerChoiceHint">Выбор сразу меняет таймер. Пауза сработает для музыки только на этом устройстве.</string>
+     <string name="SafeGramSleepTimerSet">Пауза через %1$d мин</string>
+     <string name="SafeGramSleepTimerCanceled">Таймер сна выключен</string>
+     <string name="SafeGramSleepTimerPlayLocal">Сначала включите музыку на этом устройстве в текущем аккаунте</string>
+diff --git a/TMessagesProj/src/main/res/values/safegram_sleep_timer.xml b/TMessagesProj/src/main/res/values/safegram_sleep_timer.xml
+index e08faab..94adf50 100644
+--- a/TMessagesProj/src/main/res/values/safegram_sleep_timer.xml
++++ b/TMessagesProj/src/main/res/values/safegram_sleep_timer.xml
+@@ -3,7 +3,8 @@
+     <string name="SafeGramSleepTimer">Sleep timer</string>
+     <string name="SafeGramSleepTimerRemaining">Sleep timer · %1$d min</string>
+     <string name="SafeGramSleepTimerMinutes">%1$d min</string>
+-    <string name="SafeGramSleepTimerOff">Off</string>
++    <string name="SafeGramSleepTimerOff">No timer</string>
++    <string name="SafeGramSleepTimerChoiceHint">Changes apply as soon as you choose an option. The timer pauses music only on this device.</string>
+     <string name="SafeGramSleepTimerSet">Music pauses in %1$d min</string>
+     <string name="SafeGramSleepTimerCanceled">Sleep timer off</string>
+     <string name="SafeGramSleepTimerPlayLocal">Start local music in this account first</string>
