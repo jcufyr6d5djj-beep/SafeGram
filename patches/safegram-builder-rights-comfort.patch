@@ -1,0 +1,2734 @@
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -69,7 +69,7 @@
+     enum class PreferenceItem {
+         STYLE, INVENTORY, IMPORT, REMOVE_HOOKS, GRANT_HOOKS, REVOKE_HOOKS, SCREENS, DRAFTS, VISUAL,
+         REMOVE_DRAFTS, REMOVE_VISUAL, CHECK_LOCAL, CHECK_PYTHON, CHECK_DEX, REMOVE_RUNTIME,
+-        DEVELOPER, DIAGNOSTICS, WALLPAPER_PICK, WALLPAPER_REMOVE, REVOKE_DRAFTS, REVOKE_VISUAL, CATALOG, EXPLORER, RECIPE_EDITOR, PERMISSION_HISTORY, RECIPE_SHELF, RECIPE_BACKUP, TEXT_WORKSHOP, RECIPE_COMPARE;
++        DEVELOPER, DIAGNOSTICS, WALLPAPER_PICK, WALLPAPER_REMOVE, REVOKE_DRAFTS, REVOKE_VISUAL, CATALOG, EXPLORER, RECIPE_EDITOR, PERMISSION_HISTORY, RECIPE_SHELF, RECIPE_BACKUP, TEXT_WORKSHOP, RECIPE_COMPARE, RECIPE_BUILDER, PERMISSION_MATRIX;
+         val id: Int get() = ordinal + 1
+     }
+ 
+@@ -159,6 +159,8 @@
+         items.add(uButton(PreferenceItem.CATALOG, safeString(R.string.SafeGramCatalogTitle), R.drawable.outline_shield_check))
+         items.add(uButton(PreferenceItem.EXPLORER, safeString(R.string.SafeGramExplorerTitle), R.drawable.outline_shield_check))
+         items.add(uButton(PreferenceItem.RECIPE_EDITOR, safeString(R.string.SafeGramRecipeEditorTitle), R.drawable.msg_openin))
++        items.add(uButton(PreferenceItem.RECIPE_BUILDER, safeString(R.string.SafeGramRecipeBuilderTitle), R.drawable.msg_openin))
++        items.add(uButton(PreferenceItem.PERMISSION_MATRIX, safeString(R.string.SafeGramMatrixTitle), R.drawable.outline_shield_check))
+         if (Build.VERSION.SDK_INT >= 26) {
+             items.add(uButton(PreferenceItem.RECIPE_SHELF, safeString(R.string.SafeGramRecipeShelfTitle), R.drawable.msg_fave))
+             items.add(uButton(PreferenceItem.RECIPE_BACKUP, safeString(R.string.SafeGramRecipeBackupTitle), R.drawable.msg_openin))
+@@ -345,6 +347,14 @@
+                 if (Build.VERSION.SDK_INT >= 26) {
+                     presentFragment(io.safegram.plugins.recipe.SafeGramRecipeShelfActivity())
+                 }
++                return
++            }
++            PreferenceItem.RECIPE_BUILDER.id -> {
++                presentFragment(io.safegram.plugins.recipe.SafeGramRecipeBuilderActivity())
++                return
++            }
++            PreferenceItem.PERMISSION_MATRIX.id -> {
++                presentFragment(io.safegram.plugins.matrix.SafeGramPermissionMatrixActivity())
+                 return
+             }
+             PreferenceItem.RECIPE_EDITOR.id -> {
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AppearancePreferencesActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AppearancePreferencesActivity.kt
+@@ -104,7 +104,8 @@
+         SAFEGRAM_FOLDER_STUDIO,
+         ACCESSIBILITY_PREVIEW,
+         APPEARANCE_PROFILES,
+-        PALETTE_PLAYGROUND;
++        PALETTE_PLAYGROUND,
++        COMFORT_SETUP;
+ 
+         val id: Int = ordinal + 1
+     }
+@@ -258,6 +259,8 @@
+     }
+ 
+     private fun fillAccessibilityPane(items: ArrayList<UItem>) {
++        items.add(uButton(AppearanceItem.COMFORT_SETUP, safeString(R.string.sg_comfort_setup_title),
++            R.drawable.safegram_accessibility, subtext = safeString(R.string.sg_comfort_setup_summary), searchable = false))
+         items.add(uButton(AppearanceItem.ACCESSIBILITY_PREVIEW, safeString(R.string.safegram_accessibility_preview_title),
+             subtext = safeString(R.string.safegram_accessibility_preview_summary), searchable = false))
+         items.add(UItem.asShadow())
+@@ -310,6 +313,7 @@
+         if (item.id <= 0 || item.id > AppearanceItem.entries.size) return
+         val clickedItem = AppearanceItem.entries[item.id - 1]
+         when (clickedItem) {
++            AppearanceItem.COMFORT_SETUP -> presentFragment(io.safegram.appearance.ComfortSetupActivity())
+             AppearanceItem.PALETTE_PLAYGROUND -> presentFragment(io.safegram.appearance.PalettePlaygroundActivity())
+             AppearanceItem.APPEARANCE_PROFILES -> presentFragment(io.safegram.appearance.AppearanceProfilesActivity())
+ 
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/ComfortSetup.java
+@@ -0,0 +1,293 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.appearance;
++
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.EnumSet;
++import java.util.List;
++import java.util.Objects;
++import java.util.Set;
++
++/** Transient review of five app-owned comfort settings. Has neither Android nor storage access. */
++public final class ComfortSetup {
++    public enum Field { SYSTEM_FONTS, REDUCED_TRANSPARENCY, AVATAR_MOTION, SNOW, SLIDER_DELAY }
++
++    public enum Delay {
++        IMMEDIATE(0), STANDARD(200), DELIBERATE(400);
++        public final int millis;
++        Delay(int millis) { this.millis = millis; }
++        public static Delay fromMillis(int millis) {
++            for (Delay option : values()) if (option.millis == millis) return option;
++            throw new IllegalArgumentException("slider announcement delay");
++        }
++    }
++
++    public enum Preset {
++        BALANCED(new Values(true, false, true, false, Delay.STANDARD), EnumSet.allOf(Field.class)),
++        LOW_MOTION(new Values(true, false, false, false, Delay.STANDARD), EnumSet.of(Field.AVATAR_MOTION, Field.SNOW)),
++        CLEAR_SURFACES(new Values(true, true, false, false, Delay.STANDARD), EnumSet.of(Field.SYSTEM_FONTS, Field.REDUCED_TRANSPARENCY)),
++        TALKBACK_FOCUS(new Values(true, false, true, false, Delay.DELIBERATE), EnumSet.of(Field.SLIDER_DELAY)),
++        CUSTOM(null, EnumSet.allOf(Field.class));
++
++        private final Values desired;
++        private final Set<Field> fields;
++        Preset(Values desired, EnumSet<Field> fields) {
++            this.desired = desired;
++            this.fields = Collections.unmodifiableSet(fields);
++        }
++    }
++
++    public static final class Values {
++        public final boolean systemFonts, reducedTransparency, avatarMotion, snow;
++        public final Delay delay;
++
++        public Values(boolean systemFonts, boolean reducedTransparency, boolean avatarMotion, boolean snow, Delay delay) {
++            this.systemFonts = systemFonts;
++            this.reducedTransparency = reducedTransparency;
++            this.avatarMotion = avatarMotion;
++            this.snow = snow;
++            this.delay = Objects.requireNonNull(delay);
++        }
++
++        public Values withBoolean(Field field, boolean enabled) {
++            switch (field) {
++                case SYSTEM_FONTS: return new Values(enabled, reducedTransparency, avatarMotion, snow, delay);
++                case REDUCED_TRANSPARENCY: return new Values(systemFonts, enabled, avatarMotion, snow, delay);
++                case AVATAR_MOTION: return new Values(systemFonts, reducedTransparency, enabled, snow, delay);
++                case SNOW: return new Values(systemFonts, reducedTransparency, avatarMotion, enabled, delay);
++                default: throw new IllegalArgumentException("not a boolean comfort setting");
++            }
++        }
++
++        public Values withDelay(Delay delay) {
++            return new Values(systemFonts, reducedTransparency, avatarMotion, snow, delay);
++        }
++
++        private int value(Field f) {
++            switch (f) {
++                case SYSTEM_FONTS: return systemFonts ? 1 : 0;
++                case REDUCED_TRANSPARENCY: return reducedTransparency ? 1 : 0;
++                case AVATAR_MOTION: return avatarMotion ? 1 : 0;
++                case SNOW: return snow ? 1 : 0;
++                case SLIDER_DELAY: return delay.millis;
++                default: throw new AssertionError(f);
++            }
++        }
++
++        @Override public boolean equals(Object other) {
++            if (!(other instanceof Values)) return false;
++            Values v = (Values) other;
++            return systemFonts == v.systemFonts && reducedTransparency == v.reducedTransparency
++                && avatarMotion == v.avatarMotion && snow == v.snow && delay == v.delay;
++        }
++
++        @Override public int hashCode() { return Objects.hash(systemFonts, reducedTransparency, avatarMotion, snow, delay); }
++    }
++
++    public static final class Change {
++        public final Field field;
++        public final String beforeValue, afterValue;
++        public final boolean selected, changed, included;
++
++        private Change(Field field, Values before, Values after, boolean selected, boolean included) {
++            this.field = field;
++            beforeValue = displayValue(field, before.value(field));
++            afterValue = displayValue(field, after.value(field));
++            changed = !beforeValue.equals(afterValue);
++            this.selected = selected;
++            this.included = included;
++        }
++    }
++
++    public static final class Plan {
++        private final ComfortSetup source;
++        private final long revision;
++        private final Values target;
++        private final Set<Field> selectedFields;
++        public final Values expected, requested;
++        public final Set<Field> changedFields, conflicts;
++        public final boolean undo;
++
++        private Plan(ComfortSetup source, Values expected, Values target, Set<Field> selectedFields,
++                Values requested, EnumSet<Field> changes, EnumSet<Field> conflicts, boolean undo) {
++            this.source = source;
++            revision = source.revision;
++            this.expected = expected;
++            this.target = target;
++            this.selectedFields = Collections.unmodifiableSet(copy(selectedFields));
++            this.requested = requested;
++            changedFields = Collections.unmodifiableSet(changes.clone());
++            this.conflicts = Collections.unmodifiableSet(conflicts.clone());
++            this.undo = undo;
++        }
++    }
++
++    public enum Result { APPLIED, UNDONE, UNCHANGED, CONFLICT, STALE }
++
++    /** Only already reviewed typed values can reach the writer; compareAndSet runs on the UI thread. */
++    public interface Access {
++        Values current();
++        boolean compareAndSet(Values exactLive, Values next);
++    }
++
++    private Values old;
++    private Preset preset;
++    private Values custom;
++    private EnumSet<Field> selected;
++    private Plan lastApplied;
++    private long revision;
++    private boolean writing;
++
++    public ComfortSetup(Values initial, Preset preset) {
++        this.old = Objects.requireNonNull(initial);
++        this.preset = Objects.requireNonNull(preset);
++        this.custom = initial;
++        selected = recommended();
++    }
++
++    public Preset preset() { return preset; }
++    public boolean hasUndo() { return lastApplied != null; }
++    public Values target() {
++        return preset == Preset.CUSTOM ? custom : overlay(old, preset.desired, preset.fields);
++    }
++
++    public void selectPreset(Preset next) {
++        Objects.requireNonNull(next);
++        if (writing || next == preset) return;
++        preset = next;
++        if (next == Preset.CUSTOM) custom = old;
++        selected = recommended();
++        revision++;
++    }
++
++    /** Explicit edits to a manual draft; untouched exclusions stay excluded. */
++    public void selectCustom(Values next) {
++        Objects.requireNonNull(next);
++        if (writing) return;
++        if (preset != Preset.CUSTOM) {
++            preset = Preset.CUSTOM;
++            custom = next;
++            selected = recommended();
++        } else {
++            if (custom.equals(next)) return;
++            Values prior = custom;
++            custom = next;
++            for (Field f : Field.values()) {
++                if (old.value(f) == next.value(f)) selected.remove(f);
++                else if (prior.value(f) != next.value(f)) selected.add(f);
++            }
++        }
++        revision++;
++    }
++
++    public List<Change> preview() {
++        ArrayList<Change> changes = new ArrayList<>(Field.values().length);
++        Values desired = target();
++        for (Field f : Field.values()) {
++            boolean covered = preset.fields.contains(f);
++            changes.add(new Change(f, old, desired, selected.contains(f), covered));
++        }
++        return Collections.unmodifiableList(changes);
++    }
++
++    public List<Change> undoPreview() {
++        if (lastApplied == null) return Collections.emptyList();
++        ArrayList<Change> changes = new ArrayList<>(lastApplied.changedFields.size());
++        for (Field f : lastApplied.changedFields) changes.add(new Change(f, lastApplied.requested, lastApplied.expected, true, true));
++        return Collections.unmodifiableList(changes);
++    }
++
++    public void setSelected(Field field, boolean enabled) {
++        Objects.requireNonNull(field);
++        if (writing || !preset.fields.contains(field) || old.value(field) == target().value(field)) return;
++        if (enabled ? selected.add(field) : selected.remove(field)) revision++;
++    }
++
++    public void setAllSelected(boolean enable) {
++        if (writing) return;
++        EnumSet<Field> next = enable ? recommended() : EnumSet.noneOf(Field.class);
++        if (selected.equals(next)) return;
++        selected = next;
++        revision++;
++    }
++
++    public void resetSelection() { setAllSelected(true); }
++
++    /** Explicit reload when settings changed elsewhere; still leaves the last application reversible. */
++    public void reviewCurrent(Values live) {
++        Objects.requireNonNull(live);
++        if (writing) return;
++        old = live;
++        selected = recommended();
++        revision++;
++    }
++
++    public Plan plan(Values live) {
++        return merge(Objects.requireNonNull(live), old, target(), selected, false);
++    }
++
++    public Plan undoPlan(Values live) {
++        Objects.requireNonNull(live);
++        return lastApplied == null ? null : merge(live, lastApplied.requested, lastApplied.expected,
++            lastApplied.changedFields, true);
++    }
++
++    public Result execute(Plan plan, Access access) {
++        Objects.requireNonNull(access);
++        if (writing || plan == null || plan.source != this || plan.revision != revision) return Result.STALE;
++        if (!plan.conflicts.isEmpty()) return Result.CONFLICT;
++        if (plan.selectedFields.isEmpty() && !plan.undo) return Result.UNCHANGED;
++        final Plan actual;
++        writing = true;
++        try {
++            // Only a later change to a reviewed field can invalidate the approval. Other edits are merged.
++            actual = merge(Objects.requireNonNull(access.current()), plan.expected, plan.target, plan.selectedFields, plan.undo);
++            if (!actual.conflicts.isEmpty()) return Result.STALE;
++            if (!actual.changedFields.isEmpty() && !access.compareAndSet(actual.expected, actual.requested)) return Result.STALE;
++        } finally { writing = false; }
++        if (!plan.undo && actual.changedFields.isEmpty()) return Result.UNCHANGED;
++        lastApplied = plan.undo ? null : actual;
++        old = actual.requested;
++        if (plan.undo) selected = recommended();
++        else selected.retainAll(recommended());
++        revision++;
++        return plan.undo ? Result.UNDONE : Result.APPLIED;
++    }
++
++    private Plan merge(Values live, Values compared, Values desired, Set<Field> fields, boolean undo) {
++        EnumSet<Field> changes = EnumSet.noneOf(Field.class);
++        EnumSet<Field> conflicts = EnumSet.noneOf(Field.class);
++        for (Field f : fields) {
++            if (live.value(f) == desired.value(f)) continue;
++            if (live.value(f) != compared.value(f)) conflicts.add(f);
++            else changes.add(f);
++        }
++        if (!conflicts.isEmpty()) return new Plan(this, live, desired, fields, live,
++            EnumSet.noneOf(Field.class), conflicts, undo);
++        return new Plan(this, live, desired, fields, overlay(live, desired, changes), changes, conflicts, undo);
++    }
++
++    private EnumSet<Field> recommended() {
++        EnumSet<Field> result = EnumSet.noneOf(Field.class);
++        Values desired = target();
++        for (Field f : preset.fields) if (old.value(f) != desired.value(f)) result.add(f);
++        return result;
++    }
++
++    private static EnumSet<Field> copy(Set<Field> fields) {
++        return fields.isEmpty() ? EnumSet.noneOf(Field.class) : EnumSet.copyOf(fields);
++    }
++
++    private static String displayValue(Field field, int value) {
++        return field == Field.SLIDER_DELAY ? Integer.toString(value) : value == 1 ? "on" : "off";
++    }
++
++    private static Values overlay(Values live, Values desired, Set<Field> fields) {
++        return new Values(
++            fields.contains(Field.SYSTEM_FONTS) ? desired.systemFonts : live.systemFonts,
++            fields.contains(Field.REDUCED_TRANSPARENCY) ? desired.reducedTransparency : live.reducedTransparency,
++            fields.contains(Field.AVATAR_MOTION) ? desired.avatarMotion : live.avatarMotion,
++            fields.contains(Field.SNOW) ? desired.snow : live.snow,
++            fields.contains(Field.SLIDER_DELAY) ? desired.delay : live.delay);
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/ComfortSetupActivity.kt
+@@ -0,0 +1,418 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.appearance
++
++import android.content.Context
++import android.content.res.ColorStateList
++import android.graphics.Typeface
++import android.graphics.drawable.GradientDrawable
++import android.graphics.drawable.RippleDrawable
++import android.view.Gravity
++import android.view.View
++import android.view.accessibility.AccessibilityManager
++import android.view.accessibility.AccessibilityNodeInfo
++import android.widget.Button
++import android.widget.FrameLayout
++import android.widget.LinearLayout
++import android.widget.RadioButton
++import android.widget.RadioGroup
++import android.widget.ScrollView
++import android.widget.Switch
++import android.widget.TextView
++import androidx.core.view.ViewCompat
++import io.safegram.SafeGramStrings.format as safeFormat
++import io.safegram.SafeGramStrings.text as safeString
++import io.safegram.appearance.ComfortSetup.Change
++import io.safegram.appearance.ComfortSetup.Delay
++import io.safegram.appearance.ComfortSetup.Field
++import io.safegram.appearance.ComfortSetup.Plan
++import io.safegram.appearance.ComfortSetup.Preset
++import io.safegram.appearance.ComfortSetup.Result
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.ActionBar
++import org.telegram.ui.ActionBar.AlertDialog
++import org.telegram.ui.ActionBar.BaseFragment
++import org.telegram.ui.ActionBar.Theme
++
++/** An explicit review of local SafeGram settings, not a change to Android settings. */
++class ComfortSetupActivity : BaseFragment() {
++    private var setup: ComfortSetup? = null
++    private var panel: SetupPanel? = null
++    private var notice: String? = null
++    private var reloadRequired = false
++
++    override fun createView(context: Context): View {
++        val session = setup ?: ComfortSetup(ComfortSetupHost.current(), Preset.CUSTOM).also { setup = it }
++        actionBar.apply {
++            setTitle(safeString(R.string.sg_comfort_setup_title))
++            setBackButtonImage(R.drawable.ic_ab_back)
++            setCastShadows(false)
++            setActionBarMenuOnItemClick(object : ActionBar.ActionBarMenuOnItemClick() {
++                override fun onItemClick(id: Int) { if (id == -1) finishFragment() }
++            })
++        }
++        return SetupPanel(context, session).also { panel = it; fragmentView = it }
++    }
++
++    override fun clearViews() {
++        panel = null
++        super.clearViews()
++    }
++
++    private fun pickPreset(context: Context, session: ComfortSetup) {
++        val presets = Preset.values().toList()
++        showDialog(AlertDialog.Builder(context, resourceProvider)
++            .setTitle(safeString(R.string.sg_comfort_setup_choose))
++            .setItems(presets.map { safeString(presetTitle(it)) }.toTypedArray()) { _, choice ->
++                presets.getOrNull(choice)?.let {
++                    session.selectPreset(it)
++                    notice = null
++                    panel?.render()
++                }
++            }.create())
++    }
++
++    private fun review(context: Context, session: ComfortSetup, undo: Boolean) {
++        val live = ComfortSetupHost.current()
++        val plan = (if (undo) session.undoPlan(live) else session.plan(live)) ?: return
++        if (plan.conflicts.isNotEmpty()) {
++            conflict(plan, undo)
++            return
++        }
++        val rows = ComfortSetupReview.rows(if (undo) session.undoPreview() else session.preview(), plan)
++        if (rows.isEmpty()) {
++            notice = safeString(R.string.sg_comfort_setup_unchanged)
++            panel?.render(focusNotice = true)
++            return
++        }
++        val detail = rows.joinToString("\n") { change ->
++            safeFormat(R.string.sg_comfort_setup_review_item, fieldName(change.field),
++                valueName(change.beforeValue), valueName(change.afterValue))
++        }
++        showDialog(AlertDialog.Builder(context, resourceProvider)
++            .setTitle(safeString(if (undo) R.string.sg_comfort_setup_undo else R.string.sg_comfort_setup_review))
++            .setMessage(safeString(R.string.sg_comfort_setup_review_detail) + "\n\n" + detail)
++            .setNegativeButton(safeString(R.string.sg_comfort_setup_cancel), null)
++            .setPositiveButton(safeString(if (undo) R.string.sg_comfort_setup_undo else R.string.sg_comfort_setup_apply)) { _, _ ->
++                commit(session, plan)
++            }.create())
++    }
++
++    private fun commit(session: ComfortSetup, plan: Plan) {
++        when (ComfortSetupHost.execute(session, plan, null)) {
++            Result.APPLIED, Result.UNDONE -> {
++                reloadRequired = false
++                resetDraft(session)
++                notice = safeString(if (plan.undo) R.string.sg_comfort_setup_undone else R.string.sg_comfort_setup_applied)
++                // The model is already committed and has its undo token before view recreation.
++                parentLayout?.rebuildFragments(0)
++            }
++            Result.UNCHANGED -> notice = safeString(R.string.sg_comfort_setup_unchanged)
++            Result.CONFLICT -> {
++                conflict(plan, plan.undo)
++                return
++            }
++            Result.STALE -> {
++                reloadRequired = !plan.undo
++                notice = safeString(if (plan.undo) R.string.sg_comfort_setup_undo_stale else R.string.sg_comfort_setup_disconnected)
++            }
++        }
++        panel?.render(focusNotice = true)
++    }
++
++    private fun conflict(plan: Plan, undo: Boolean) {
++        reloadRequired = !undo
++        notice = if (plan.conflicts.isEmpty()) {
++            safeString(if (undo) R.string.sg_comfort_setup_undo_stale else R.string.sg_comfort_setup_disconnected)
++        } else {
++            val fields = plan.conflicts.joinToString(", ") { fieldName(it) }
++            safeFormat(if (undo) R.string.sg_comfort_setup_undo_conflict else R.string.sg_comfort_setup_conflict, fields)
++        }
++        panel?.render(focusNotice = true)
++    }
++
++    private fun reload(session: ComfortSetup) {
++        resetDraft(session)
++        reloadRequired = false
++        notice = safeString(R.string.sg_comfort_setup_reloaded)
++        panel?.render(focusNotice = true)
++    }
++
++    private fun resetDraft(session: ComfortSetup) {
++        val live = ComfortSetupHost.current()
++        session.reviewCurrent(live)
++        session.selectCustom(live)
++        session.setAllSelected(false)
++    }
++
++    private inner class SetupPanel(context: Context, private val session: ComfortSetup) :
++        ScrollView(context), Theme.Colorable {
++        private val body = column(context)
++        private val status = TextView(context).apply {
++            textSize = 15f
++            isFocusable = true
++            setPaddingRelative(dp(12), dp(10), dp(12), dp(10))
++            ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
++        }
++        private val summary = TextView(context).apply {
++            textSize = 15f
++            ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
++        }
++        private val reviewButton = button(context, safeString(R.string.sg_comfort_setup_review)) {
++            review(context, session, undo = false)
++        }
++
++        init {
++            isFillViewport = true
++            body.setPaddingRelative(dp(16), dp(16), dp(16), dp(26))
++            addView(body, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
++            updateColors()
++        }
++
++        override fun updateColors() {
++            setBackgroundColor(theme(Theme.key_windowBackgroundGray))
++            tint(reviewButton)
++            render()
++        }
++
++        fun render(focusNotice: Boolean = false) {
++            body.removeAllViews()
++            body.addView(label(context, safeString(R.string.sg_comfort_setup_intro)), row())
++            body.addView(button(context, safeFormat(R.string.sg_comfort_setup_selected, safeString(presetTitle(session.preset())))) {
++                pickPreset(context, session)
++            }, row(12))
++            body.addView(label(context, safeString(presetDetail(session.preset())), 14f), row(6))
++
++            val message = notice
++            if (message != null) {
++                status.text = message
++                status.setTextColor(theme(Theme.key_windowBackgroundWhiteBlackText))
++                status.background = rounded(theme(Theme.key_windowBackgroundWhite), 14)
++                body.addView(status, row(10))
++                if (focusNotice) status.post {
++                    if (!status.isAttachedToWindow) return@post
++                    scrollTo(0, 0)
++                    val manager = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
++                    if (manager?.isTouchExplorationEnabled == true) {
++                        status.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
++                    } else if (!isInTouchMode) status.requestFocus()
++                }
++            }
++            if (reloadRequired) body.addView(button(context, safeString(R.string.sg_comfort_setup_reload)) { reload(session) }, row(8))
++
++            val options = session.preview().associateBy { it.field }
++            section(R.string.sg_comfort_setup_display, options, Field.SYSTEM_FONTS, Field.REDUCED_TRANSPARENCY)
++            section(R.string.sg_comfort_setup_motion, options, Field.AVATAR_MOTION, Field.SNOW)
++            section(R.string.sg_comfort_setup_talkback, options, Field.SLIDER_DELAY)
++
++            summary.setTextColor(theme(Theme.key_windowBackgroundWhiteBlackText))
++            body.addView(summary, row(18))
++            body.addView(reviewButton, row(6))
++            body.addView(button(context, safeString(R.string.sg_comfort_setup_discard)) {
++                resetDraft(session)
++                notice = safeString(R.string.sg_comfort_setup_discarded)
++                render(focusNotice = true)
++            }, row(7))
++            if (session.hasUndo()) {
++                body.addView(label(context, safeString(R.string.sg_comfort_setup_undo_detail), 14f), row(16))
++                body.addView(button(context, safeString(R.string.sg_comfort_setup_undo)) {
++                    review(context, session, undo = true)
++                }, row(6))
++            }
++            updateCount()
++        }
++
++        private fun section(title: Int, values: Map<Field, Change>, vararg fields: Field) {
++            val heading = label(context, safeString(title), 18f).apply {
++                setTypeface(typeface, Typeface.BOLD)
++                ViewCompat.setAccessibilityHeading(this, true)
++            }
++            body.addView(heading, row(22))
++            fields.mapNotNull(values::get).forEach { body.addView(setting(it), row(8)) }
++        }
++
++        private fun setting(change: Change): View = column(context).apply {
++            background = rounded(theme(Theme.key_windowBackgroundWhite), 18)
++            setPaddingRelative(dp(12), dp(10), dp(12), dp(10))
++            val title = fieldName(change.field)
++            val before = valueName(change.beforeValue)
++            val after = valueName(change.afterValue)
++            addView(label(context, title, 16f).apply { setTypeface(typeface, Typeface.BOLD) }, row())
++            addView(label(context, safeString(fieldDetail(change.field)), 14f), row(4))
++            val current = label(context, safeFormat(R.string.sg_comfort_setup_current, before), 15f)
++            val proposed = label(context, safeFormat(R.string.sg_comfort_setup_proposed,
++                if (change.selected) after else before), 15f)
++            addView(current, row(8))
++            addView(proposed, row(3))
++
++            if (session.preset() == Preset.CUSTOM) {
++                addView(manualControl(change, before, proposed), row(4))
++            } else if (change.changed && change.included) {
++                addView(label(context, safeFormat(R.string.sg_comfort_setup_in_preset, after), 14f).apply {
++                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
++                }, row(3))
++                current.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
++                proposed.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
++                val control = Switch(context).apply {
++                    text = safeString(R.string.sg_comfort_setup_include)
++                    setTextColor(theme(Theme.key_windowBackgroundWhiteBlackText))
++                    textSize = 15f
++                    minHeight = dp(52)
++                    setPaddingRelative(0, dp(7), 0, dp(4))
++                    switchPadding = dp(8)
++                    isChecked = change.selected
++                }
++                fun syncDescription(included: Boolean) {
++                    val newValue = if (included) after else before
++                    proposed.text = safeFormat(R.string.sg_comfort_setup_proposed, newValue)
++                    control.contentDescription = safeFormat(R.string.sg_comfort_setup_include_accessible, title, before, after, newValue)
++                }
++                syncDescription(change.selected)
++                control.setOnCheckedChangeListener { _, checked ->
++                    session.setSelected(change.field, checked)
++                    syncDescription(session.preview().any { it.field == change.field && it.selected })
++                    updateCount()
++                }
++                addView(control, row(4))
++            } else {
++                addView(label(context, safeString(if (change.included) R.string.sg_comfort_setup_same else R.string.sg_comfort_setup_outside), 14f), row(7))
++            }
++        }
++
++        private fun manualControl(change: Change, before: String, proposed: TextView): View {
++            val title = fieldName(change.field)
++            if (change.field == Field.SLIDER_DELAY) {
++                val choices = RadioGroup(context).apply { orientation = RadioGroup.VERTICAL }
++                val mapping = linkedMapOf<Int, Delay>()
++                for (delay in Delay.values()) {
++                    val label = valueName(delay.millis.toString())
++                    val radio = RadioButton(context).apply {
++                        id = View.generateViewId()
++                        text = label
++                        textSize = 15f
++                        minHeight = dp(52)
++                        setPaddingRelative(0, dp(5), 0, dp(5))
++                        setTextColor(theme(Theme.key_windowBackgroundWhiteBlackText))
++                        contentDescription = safeFormat(R.string.sg_comfort_setup_delay_choice, title, label)
++                    }
++                    choices.addView(radio)
++                    mapping[radio.id] = delay
++                }
++                mapping.entries.firstOrNull { it.value == session.target().delay }?.let { choices.check(it.key) }
++                choices.setOnCheckedChangeListener { _, id ->
++                    mapping[id]?.let { delay ->
++                        session.selectCustom(session.target().withDelay(delay))
++                        proposed.text = safeFormat(R.string.sg_comfort_setup_proposed, valueName(delay.millis.toString()))
++                        updateCount()
++                    }
++                }
++                return choices
++            }
++            return Switch(context).apply {
++                fun sync(enabled: Boolean) {
++                    val newValue = valueName(if (enabled) "on" else "off")
++                    text = safeFormat(R.string.sg_comfort_setup_switch_target, newValue)
++                    proposed.text = safeFormat(R.string.sg_comfort_setup_proposed, newValue)
++                    contentDescription = safeFormat(R.string.sg_comfort_setup_switch_accessible, title, before, newValue)
++                }
++                setTextColor(theme(Theme.key_windowBackgroundWhiteBlackText))
++                textSize = 15f
++                minHeight = dp(52)
++                switchPadding = dp(8)
++                setPaddingRelative(0, dp(7), 0, dp(4))
++                isChecked = change.afterValue == "on"
++                sync(isChecked)
++                proposed.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
++                // The native switch already displays the draft value.
++                proposed.visibility = View.GONE
++                setOnCheckedChangeListener { _, enabled ->
++                    session.selectCustom(session.target().withBoolean(change.field, enabled))
++                    sync(enabled)
++                    updateCount()
++                }
++            }
++        }
++
++        private fun updateCount() {
++            val count = ComfortSetupReview.selectedCount(session.preview())
++            summary.text = safeFormat(R.string.sg_comfort_setup_pending, count)
++            reviewButton.isEnabled = count > 0 && !reloadRequired
++        }
++    }
++
++    private fun fieldName(field: Field) = safeString(when (field) {
++        Field.SYSTEM_FONTS -> R.string.sg_comfort_setup_fonts
++        Field.REDUCED_TRANSPARENCY -> R.string.sg_comfort_setup_reduce
++        Field.AVATAR_MOTION -> R.string.sg_comfort_setup_avatar
++        Field.SNOW -> R.string.sg_comfort_setup_snow
++        Field.SLIDER_DELAY -> R.string.sg_comfort_setup_delay
++    })
++
++    private fun fieldDetail(field: Field): Int = when (field) {
++        Field.SYSTEM_FONTS -> R.string.sg_comfort_setup_fonts_detail
++        Field.REDUCED_TRANSPARENCY -> R.string.sg_comfort_setup_reduce_detail
++        Field.AVATAR_MOTION -> R.string.sg_comfort_setup_avatar_detail
++        Field.SNOW -> R.string.sg_comfort_setup_snow_detail
++        Field.SLIDER_DELAY -> R.string.sg_comfort_setup_delay_detail
++    }
++
++    private fun valueName(value: String) = safeString(when (value) {
++        "on" -> R.string.sg_comfort_setup_on
++        "off" -> R.string.sg_comfort_setup_off
++        "0" -> R.string.sg_comfort_setup_immediate
++        "200" -> R.string.sg_comfort_setup_ms200
++        "400" -> R.string.sg_comfort_setup_ms400
++        else -> R.string.sg_comfort_setup_unknown
++    })
++
++    private fun presetTitle(preset: Preset): Int = when (preset) {
++        Preset.BALANCED -> R.string.sg_comfort_setup_balanced
++        Preset.LOW_MOTION -> R.string.sg_comfort_setup_low_motion
++        Preset.CLEAR_SURFACES -> R.string.sg_comfort_setup_clear
++        Preset.TALKBACK_FOCUS -> R.string.sg_comfort_setup_focus
++        Preset.CUSTOM -> R.string.sg_comfort_setup_custom
++    }
++
++    private fun presetDetail(preset: Preset): Int = when (preset) {
++        Preset.BALANCED -> R.string.sg_comfort_setup_balanced_detail
++        Preset.LOW_MOTION -> R.string.sg_comfort_setup_low_motion_detail
++        Preset.CLEAR_SURFACES -> R.string.sg_comfort_setup_clear_detail
++        Preset.TALKBACK_FOCUS -> R.string.sg_comfort_setup_focus_detail
++        Preset.CUSTOM -> R.string.sg_comfort_setup_custom_detail
++    }
++
++    private fun button(context: Context, caption: String, click: () -> Unit) = Button(context).apply {
++        text = caption
++        isAllCaps = false
++        setSingleLine(false)
++        maxLines = Int.MAX_VALUE
++        minimumHeight = dp(52)
++        textSize = 15f
++        setPaddingRelative(dp(12), dp(8), dp(12), dp(8))
++        setOnClickListener { click() }
++        tint(this)
++    }
++
++    private fun tint(button: Button) {
++        button.setTextColor(ColorStateList(
++            arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
++            intArrayOf(theme(Theme.key_windowBackgroundWhiteGrayText), theme(Theme.key_windowBackgroundWhiteBlueText4)),
++        ))
++        button.background = RippleDrawable(ColorStateList.valueOf(theme(Theme.key_listSelector)),
++            rounded(theme(Theme.key_windowBackgroundWhite), 14), null)
++    }
++
++    private fun label(context: Context, caption: String, size: Float = 15f) = TextView(context).apply {
++        text = caption
++        textSize = size
++        gravity = Gravity.START
++        setTextColor(theme(Theme.key_windowBackgroundWhiteBlackText))
++    }
++
++    private fun row(top: Int = 0) = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
++        LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(top) }
++    private fun dp(value: Int) = AndroidUtilities.dp(value.toFloat())
++    private fun column(context: Context) = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
++    private fun theme(key: Int) = getThemedColor(key)
++    private fun rounded(fill: Int, radius: Int) = GradientDrawable().apply { setColor(fill); cornerRadius = dp(radius).toFloat() }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/ComfortSetupHost.java
+@@ -0,0 +1,43 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.appearance;
++
++import android.os.Looper;
++
++import com.exteragram.messenger.ExteraConfig;
++
++import org.telegram.messenger.AndroidUtilities;
++import org.telegram.messenger.LiteMode;
++import org.telegram.ui.Components.SeekBarAccessibilityDelegate;
++
++/** App-only setters already used by the comfort settings screen. No raw preference API. */
++public final class ComfortSetupHost {
++    private ComfortSetupHost() {}
++
++    public static ComfortSetup.Values current() {
++        if (Looper.myLooper() != Looper.getMainLooper()) throw new IllegalStateException("settings thread");
++        return new ComfortSetup.Values(ExteraConfig.getUseSystemFonts(), LiteMode.isReducedTransparency(),
++            ExteraConfig.getGooeyAvatarAnimation(), ExteraConfig.getForceSnow(),
++            ComfortSetup.Delay.fromMillis(SeekBarAccessibilityDelegate.getAnnouncementDelay()));
++    }
++
++    public static ComfortSetup.Result execute(ComfortSetup session, ComfortSetup.Plan plan, Runnable refresh) {
++        ComfortSetup.Result result = session.execute(plan, new ComfortSetup.Access() {
++            @Override public ComfortSetup.Values current() { return ComfortSetupHost.current(); }
++
++            @Override public boolean compareAndSet(ComfortSetup.Values expected, ComfortSetup.Values next) {
++                if (!current().equals(expected)) return false;
++                if (next.systemFonts != expected.systemFonts) {
++                    ExteraConfig.setUseSystemFonts(next.systemFonts);
++                    AndroidUtilities.clearTypefaceCache();
++                }
++                if (next.reducedTransparency != expected.reducedTransparency) LiteMode.setReducedTransparency(next.reducedTransparency);
++                if (next.avatarMotion != expected.avatarMotion) ExteraConfig.setGooeyAvatarAnimation(next.avatarMotion);
++                if (next.snow != expected.snow) ExteraConfig.setForceSnow(next.snow);
++                if (next.delay != expected.delay) SeekBarAccessibilityDelegate.setAnnouncementDelay(next.delay.millis);
++                return true;
++            }
++        });
++        if (refresh != null && (result == ComfortSetup.Result.APPLIED || result == ComfortSetup.Result.UNDONE)) refresh.run();
++        return result;
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/ComfortSetupReview.kt
+@@ -0,0 +1,11 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.appearance
++
++/** Keep accurate confirmation text aligned with the typed writer's exact mutation scope. */
++internal object ComfortSetupReview {
++    fun rows(changes: List<ComfortSetup.Change>, plan: ComfortSetup.Plan): List<ComfortSetup.Change> =
++        if (plan.conflicts.isNotEmpty()) emptyList() else changes.filter { it.field in plan.changedFields }
++
++    fun selectedCount(changes: List<ComfortSetup.Change>): Int =
++        changes.count { it.included && it.changed && it.selected }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafePermissionReadiness.java
+@@ -0,0 +1,167 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import io.safegram.plugins.SafeAbilityPolicy.Group;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.EnumMap;
++import java.util.HashSet;
++import java.util.List;
++import java.util.Map;
++import java.util.Objects;
++import java.util.Set;
++
++/**
++ * A point-in-time comparison of explicit local selection against built-in pack grants.
++ * Does not read preferences, inspect a recipe, produce an authorization token or apply changes.
++ */
++public final class SafePermissionReadiness {
++    public enum Pack { SCREENS, DRAFTS, VISUAL }
++    public enum Quality { COMPLETE, UNAVAILABLE, INCONSISTENT }
++    public enum Status { ACTIVE, DISABLED, UNCONFIGURED, UNAVAILABLE }
++
++    public static final class Capability {
++        public final int index;
++        public final String key;
++        public final long bit;
++
++        private Capability(int index, String key, long bit) {
++            this.index = index;
++            this.key = key;
++            this.bit = bit;
++        }
++    }
++
++    public static final class State {
++        private final Pack pack;
++        private final long configured, enabled;
++
++        private State(Pack pack, long configured, long enabled) {
++            this.pack = pack;
++            this.configured = configured;
++            this.enabled = enabled;
++        }
++
++        /** Pass null instead of fabricating a zero mask when a host read is unavailable. */
++        public static State of(long configured, long enabled) {
++            return new State(null, configured, enabled);
++        }
++
++        /** Prefer the typed factory when the caller has more than one loaded pack. */
++        public static State of(Pack pack, long configured, long enabled) {
++            return new State(Objects.requireNonNull(pack, "declarative pack"), configured, enabled);
++        }
++    }
++
++    public static final class Row {
++        public final Capability capability;
++        public final Status status;
++
++        private Row(Capability capability, Status status) {
++            this.capability = capability;
++            this.status = status;
++        }
++    }
++
++    public static final class Report {
++        public final Pack pack;
++        public final Quality quality;
++        /** Known selected capabilities only, in catalog order. Unsupported bits have no row. */
++        public final List<Row> rows;
++        public final int selectedCount, activeCount, disabledCount, unconfiguredCount, unsupportedCount, unavailableCount;
++
++        private Report(Pack pack, Quality quality, List<Row> rows, int unsupportedCount) {
++            this.pack = pack;
++            this.quality = quality;
++            this.rows = Collections.unmodifiableList(rows);
++            this.unsupportedCount = unsupportedCount;
++            selectedCount = rows.size() + unsupportedCount;
++            int active = 0, disabled = 0, unconfigured = 0, unavailable = 0;
++            for (Row row : rows) {
++                switch (row.status) {
++                    case ACTIVE: active++; break;
++                    case DISABLED: disabled++; break;
++                    case UNCONFIGURED: unconfigured++; break;
++                    case UNAVAILABLE: unavailable++; break;
++                }
++            }
++            activeCount = active;
++            disabledCount = disabled;
++            unconfiguredCount = unconfigured;
++            unavailableCount = unavailable;
++        }
++    }
++
++    private static final class Catalog {
++        final List<Capability> capabilities;
++        final long mask;
++
++        Catalog(List<Capability> capabilities, long expectedMask) {
++            long actual = 0;
++            Set<String> keys = new HashSet<>();
++            for (Capability item : capabilities) {
++                if (Long.bitCount(item.bit) != 1 || (actual & item.bit) != 0 || !keys.add(item.key))
++                    throw new IllegalStateException("Invalid declarative capability catalog");
++                actual |= item.bit;
++            }
++            if (actual == 0 || actual != expectedMask)
++                throw new IllegalStateException("Inconsistent declarative capability catalog");
++            this.capabilities = Collections.unmodifiableList(capabilities);
++            mask = actual;
++        }
++    }
++
++    private static final Map<Pack, Catalog> CATALOGS = catalogs();
++
++    private SafePermissionReadiness() {}
++
++    public static List<Capability> choices(Pack pack) { return catalog(pack).capabilities; }
++    public static long supportedMask(Pack pack) { return catalog(pack).mask; }
++
++    public static Report inspect(Pack pack, long selectedMask, State state) {
++        Catalog catalog = catalog(pack);
++        Quality quality = quality(pack, catalog.mask, state);
++        List<Row> rows = new ArrayList<>();
++        for (Capability capability : catalog.capabilities) {
++            if ((selectedMask & capability.bit) != 0) {
++                rows.add(new Row(capability, status(capability.bit, quality, state)));
++            }
++        }
++        return new Report(pack, quality, rows, Long.bitCount(selectedMask & ~catalog.mask));
++    }
++
++    private static Quality quality(Pack pack, long supported, State snapshot) {
++        if (snapshot == null) return Quality.UNAVAILABLE;
++        if (snapshot.pack != null && snapshot.pack != pack) return Quality.INCONSISTENT;
++        if (((snapshot.configured | snapshot.enabled) & ~supported) != 0
++                || (snapshot.enabled & ~snapshot.configured) != 0) return Quality.INCONSISTENT;
++        return Quality.COMPLETE;
++    }
++
++    private static Status status(long bit, Quality quality, State snapshot) {
++        if (quality != Quality.COMPLETE) return Status.UNAVAILABLE;
++        if ((snapshot.configured & bit) == 0) return Status.UNCONFIGURED;
++        return (snapshot.enabled & bit) == 0 ? Status.DISABLED : Status.ACTIVE;
++    }
++
++    private static Catalog catalog(Pack pack) {
++        return CATALOGS.get(Objects.requireNonNull(pack, "declarative pack"));
++    }
++
++    private static Map<Pack, Catalog> catalogs() {
++        Map<Pack, Catalog> catalogs = new EnumMap<>(Pack.class);
++        List<Capability> screens = new ArrayList<>();
++        for (SafeHookPolicy.Event event : SafeHookPolicy.Event.values())
++            screens.add(new Capability(event.ordinal(), event.key, event.bit));
++        catalogs.put(Pack.SCREENS, new Catalog(screens, SafeHookPolicy.ALL));
++        catalogs.put(Pack.DRAFTS, abilities(Group.DRAFT));
++        catalogs.put(Pack.VISUAL, abilities(Group.VISUAL));
++        return Collections.unmodifiableMap(catalogs);
++    }
++
++    private static Catalog abilities(Group group) {
++        List<Capability> values = new ArrayList<>();
++        for (int i = 0; i < group.count(); i++) values.add(new Capability(i, group.key(i), 1L << i));
++        return new Catalog(values, group.mask());
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/matrix/SafeGramPermissionMatrixActivity.kt
+@@ -0,0 +1,320 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.matrix
++
++import android.content.Context
++import android.os.Bundle
++import android.util.TypedValue
++import android.view.Gravity
++import android.view.View
++import android.widget.Button
++import android.widget.LinearLayout
++import android.widget.TextView
++import com.exteragram.messenger.preferences.BasePreferencesActivity
++import io.safegram.SafeGramStrings
++import io.safegram.SafeGramStrings.format
++import io.safegram.SafeGramStrings.text
++import io.safegram.plugins.SafeAbilityGrants
++import io.safegram.plugins.SafeAbilityPolicy
++import io.safegram.plugins.SafeAbilityPolicy.Group
++import io.safegram.plugins.SafeHookPolicy
++import io.safegram.plugins.SafeHookUi
++import io.safegram.plugins.SafePermissionReadiness
++import io.safegram.plugins.SafePermissionReadiness.Pack
++import io.safegram.plugins.SafePermissionReadiness.Quality
++import io.safegram.plugins.SafePermissionReadiness.Report
++import io.safegram.plugins.SafePermissionReadiness.Row
++import io.safegram.plugins.SafePermissionReadiness.State
++import io.safegram.plugins.SafePermissionReadiness.Status
++import io.safegram.plugins.SafeRecipeCodec
++import io.safegram.plugins.SafeRecipeCodec.Format
++import java.util.ArrayList
++import org.telegram.messenger.AndroidUtilities.dp
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.AlertDialog
++import org.telegram.ui.ActionBar.Theme
++import org.telegram.ui.Components.RecyclerListView
++import org.telegram.ui.Components.UItem
++import org.telegram.ui.Components.UniversalAdapter
++import org.telegram.ui.Components.UniversalRecyclerView
++
++/** Read-only view of installed declarative pack permissions. It never applies a recipe. */
++class SafeGramPermissionMatrixActivity : BasePreferencesActivity() {
++    private enum class RecipeState { NONE, VALID, INVALID, VISUAL_PRESET }
++    private data class SelectedRow(val pack: Pack, val row: Row)
++    private var recipeState = RecipeState.NONE
++    private var recipePack: Pack? = null
++    private var recipeMask = 0L
++    private var group: Pack? = null
++    private var filter: Status? = null
++    private val rows = HashMap<Int, SelectedRow>()
++
++    override fun getTitle() = text(R.string.SafeGramMatrixTitle)
++
++    override fun saveSelfArgs(args: Bundle) {
++        super.saveSelfArgs(args)
++        args.putString(KEY_RECIPE, recipeState.name)
++        args.putString(KEY_RECIPE_PACK, recipePack?.name)
++        args.putLong(KEY_RECIPE_MASK, recipeMask)
++        args.putString(KEY_GROUP, group?.name)
++        args.putString(KEY_FILTER, filter?.name)
++    }
++
++    override fun restoreSelfArgs(args: Bundle) {
++        super.restoreSelfArgs(args)
++        recipeState = RecipeState.values().firstOrNull { it.name == args.getString(KEY_RECIPE) } ?: RecipeState.NONE
++        recipePack = Pack.values().firstOrNull { it.name == args.getString(KEY_RECIPE_PACK) }
++        recipeMask = args.getLong(KEY_RECIPE_MASK)
++        if (recipeState == RecipeState.VALID &&
++            (recipePack == null || recipeMask == 0L || recipeMask and supportedMask(requireNotNull(recipePack)).inv() != 0L)) {
++            recipeState = RecipeState.INVALID
++        }
++        group = Pack.values().firstOrNull { it.name == args.getString(KEY_GROUP) }
++        filter = Status.values().firstOrNull { it.name == args.getString(KEY_FILTER) }
++    }
++
++    override fun fillItems(items: ArrayList<UItem>, adapter: UniversalAdapter) {
++        rows.clear()
++        val activity = parentActivity ?: return
++        when (recipeState) {
++            RecipeState.INVALID, RecipeState.VISUAL_PRESET -> {
++                items.add(UItem.asHeader(text(R.string.SafeGramMatrixRecipeSource)))
++                items.add(UItem.asShadow(text(if (recipeState == RecipeState.INVALID)
++                    R.string.SafeGramMatrixRecipeInvalid else R.string.SafeGramMatrixRecipeAppearance)))
++                return
++            }
++            RecipeState.NONE -> {
++                items.add(UItem.asHeader(text(R.string.SafeGramMatrixInstalledSource)))
++                items.add(UItem.asShadow(text(R.string.SafeGramMatrixInstalledIntro)))
++                items.add(row(GROUP, text(R.string.SafeGramMatrixGroup), groupName(group)))
++            }
++            RecipeState.VALID -> {
++                items.add(UItem.asHeader(text(R.string.SafeGramMatrixRecipeSource)))
++                items.add(UItem.asShadow(text(R.string.SafeGramMatrixRecipeIntro)))
++            }
++        }
++        val selected = if (recipeState == RecipeState.VALID) recipePack else group
++        val requestedGroups = selected?.let { listOf(it) } ?: Pack.values().toList()
++        val reports = requestedGroups.associateWith { pack ->
++            SafePermissionReadiness.inspect(pack,
++                if (recipeState == RecipeState.VALID) recipeMask else supportedMask(pack),
++                installedState(activity.applicationContext, pack))
++        }
++        items.add(row(FILTER, text(R.string.SafeGramMatrixFilter), statusName(filter)))
++        items.add(UItem.asHeader(text(R.string.SafeGramMatrixSummary)))
++        items.add(UItem.asShadow(total(reports.values)))
++        if (reports.values.any { it.quality != Quality.COMPLETE }) {
++            items.add(UItem.asShadow(text(R.string.SafeGramMatrixIncomplete)))
++        }
++        val visibleCount = reports.values.sumOf { report -> report.rows.count { filter == null || filter == it.status } }
++        if (visibleCount == 0) {
++            items.add(UItem.asHeader(text(R.string.SafeGramMatrixEmptyTitle)))
++            items.add(UItem.asShadow(text(R.string.SafeGramMatrixEmptyBody)))
++            if (filter != null) items.add(uButton(RESET, text(R.string.SafeGramMatrixReset), searchable = false))
++            return
++        }
++        for ((pack, report) in reports) {
++            val matching = report.rows.filter { filter == null || filter == it.status }
++            if (matching.isEmpty()) continue
++            items.add(UItem.asHeader(groupName(pack)))
++            for (entry in matching) {
++                val id = FIRST + pack.ordinal * STRIDE + entry.capability.index
++                rows[id] = SelectedRow(pack, entry)
++                items.add(row(id, capabilityName(pack, entry), statusName(entry.status)))
++            }
++        }
++    }
++
++    override fun onClick(item: UItem, view: View, position: Int, x: Float, y: Float) {
++        val activity = parentActivity ?: return
++        when (item.id) {
++            GROUP -> {
++                if (recipeState != RecipeState.NONE) return
++                val groups = listOf<Pack?>(null) + Pack.values().toList()
++                showListDialog(item, groups.map(::groupName).toTypedArray(), text(R.string.SafeGramMatrixGroup),
++                    groups.indexOf(group)) { i -> if (i in groups.indices) group = groups[i] }
++                return
++            }
++            FILTER -> {
++                val states = listOf<Status?>(null) + Status.values().toList()
++                showListDialog(item, states.map(::statusName).toTypedArray(), text(R.string.SafeGramMatrixFilter),
++                    states.indexOf(filter)) { i -> if (i in states.indices) filter = states[i] }
++                return
++            }
++            RESET -> {
++                filter = null
++                listView.adapter?.update(false)
++                return
++            }
++        }
++        val (pack, permission) = rows[item.id] ?: return
++        if (item.text != capabilityName(pack, permission) || item.textValue != statusName(permission.status)) return
++        val description = buildString {
++            append(groupName(pack)).append("\n")
++            append(format(R.string.SafeGramMatrixKey, permission.capability.key)).append("\n\n")
++            append(statusName(permission.status)).append("\n")
++            append(text(explanation(permission.status))).append("\n\n")
++            append(text(if (recipeState == RecipeState.VALID) R.string.SafeGramMatrixImportWarning
++                else R.string.SafeGramMatrixDisplayOnly))
++        }
++        showDialog(AlertDialog.Builder(activity, resourceProvider).setTitle(capabilityName(pack, permission))
++            .setMessage(description).setPositiveButton(text(R.string.SafeGramMatrixClose), null).create())
++    }
++
++    private fun total(reports: Collection<Report>): String =
++        format(R.string.SafeGramMatrixCounts, reports.sumOf { it.activeCount }, reports.sumOf { it.disabledCount },
++            reports.sumOf { it.unconfiguredCount }, reports.sumOf { it.unavailableCount })
++
++    private fun installedState(context: Context, pack: Pack): State? = try {
++        when (pack) {
++            Pack.SCREENS -> State.of(pack, SafeHookUi.configured(context), SafeHookUi.enabled(context))
++            Pack.DRAFTS -> grantSnapshot(context, pack, Group.DRAFT)
++            Pack.VISUAL -> grantSnapshot(context, pack, Group.VISUAL)
++        }
++    } catch (_: RuntimeException) {
++        // No fallback to a fabricated zero mask when the store is unavailable.
++        null
++    }
++
++    private fun grantSnapshot(context: Context, pack: Pack, group: Group): State {
++        val snapshot = SafeAbilityGrants.snapshot(context, group)
++        return State.of(pack, snapshot.requested, snapshot.enabled)
++    }
++
++    private fun capabilityName(pack: Pack, row: Row): String {
++        val index = row.capability.index
++        val russian = SafeGramStrings.isRussian()
++        return when (pack) {
++            Pack.SCREENS -> SafeHookPolicy.Event.values().getOrNull(index)?.let { text(SafeHookUi.label(it)) }
++                ?: row.capability.key
++            Pack.DRAFTS -> if (index in 0 until Group.DRAFT.count()) Group.DRAFT.label(index, russian) else row.capability.key
++            Pack.VISUAL -> if (index in 0 until Group.VISUAL.count()) Group.VISUAL.label(index, russian) else row.capability.key
++        }
++    }
++
++    private fun groupName(group: Pack?): String = text(when (group) {
++        null -> R.string.SafeGramMatrixAllGroups
++        Pack.SCREENS -> R.string.SafeGramMatrixScreens
++        Pack.DRAFTS -> R.string.SafeGramMatrixDrafts
++        Pack.VISUAL -> R.string.SafeGramMatrixVisual
++    })
++
++    private fun statusName(status: Status?): String = text(when (status) {
++        null -> R.string.SafeGramMatrixAllStatuses
++        Status.ACTIVE -> R.string.SafeGramMatrixEnabled
++        Status.DISABLED -> R.string.SafeGramMatrixDisabled
++        Status.UNCONFIGURED -> R.string.SafeGramMatrixNotRequested
++        Status.UNAVAILABLE -> R.string.SafeGramMatrixNoData
++    })
++
++    private fun explanation(status: Status): Int = when (status) {
++        Status.ACTIVE -> R.string.SafeGramMatrixExplainEnabled
++        Status.DISABLED -> R.string.SafeGramMatrixExplainDisabled
++        Status.UNCONFIGURED -> R.string.SafeGramMatrixExplainNotRequested
++        Status.UNAVAILABLE -> R.string.SafeGramMatrixExplainNoData
++    }
++
++    private fun row(itemId: Int, title: String, status: String) = UItem.ofFactory(MatrixFactory::class.java).apply {
++        id = itemId
++        text = title
++        textValue = status
++    }
++
++    private class MatrixRow(context: Context, private val provider: Theme.ResourcesProvider?) :
++        LinearLayout(context), Theme.Colorable {
++        private val title = label(context, 16f)
++        private val status = label(context, 14f)
++        init {
++            orientation = VERTICAL
++            gravity = Gravity.CENTER_VERTICAL
++            setPaddingRelative(dp(16f), dp(8f), dp(16f), dp(8f))
++            minimumHeight = dp(52f)
++            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
++            addView(title, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
++            addView(status, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
++            updateColors()
++        }
++
++        fun bind(name: CharSequence, value: CharSequence) {
++            title.text = name
++            status.text = value
++            // One accessible label for both lines; row selection comes from UniversalRecyclerView.
++            contentDescription = "$name. $value"
++        }
++
++        private fun label(context: Context, size: Float) = TextView(context).apply {
++            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
++            gravity = Gravity.START
++            setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
++        }
++
++        override fun getAccessibilityClassName(): CharSequence = Button::class.java.name
++
++        override fun updateColors() {
++            val ink = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, provider)
++            title.setTextColor(ink)
++            status.setTextColor(ink)
++        }
++    }
++
++    private class MatrixFactory : UItem.UItemFactory<MatrixRow>() {
++        override fun createView(context: Context, listView: RecyclerListView?, currentAccount: Int,
++            classGuid: Int, resourcesProvider: Theme.ResourcesProvider?): MatrixRow = MatrixRow(context, resourcesProvider)
++
++        override fun bindView(view: View, item: UItem, divider: Boolean, adapter: UniversalAdapter,
++            listView: UniversalRecyclerView?) {
++            val row = view as MatrixRow
++            row.bind(item.text, item.textValue)
++            row.updateColors()
++        }
++    }
++
++    companion object {
++        init { UItem.UItemFactory.setup(MatrixFactory()) }
++        private const val FIRST = 100
++        private const val STRIDE = 64
++        private const val GROUP = 1
++        private const val FILTER = 2
++        private const val RESET = 3
++        private const val KEY_RECIPE = "sg.matrix.recipe"
++        private const val KEY_RECIPE_PACK = "sg.matrix.recipe.pack"
++        private const val KEY_RECIPE_MASK = "sg.matrix.recipe.mask"
++        private const val KEY_GROUP = "sg.matrix.group"
++        private const val KEY_FILTER = "sg.matrix.filter"
++
++        private fun supportedMask(pack: Pack): Long =
++            SafePermissionReadiness.choices(pack).fold(0L) { mask, capability -> mask or capability.bit }
++
++        /** Only call from a user-selected local recipe. Keep enum/mask, not recipe contents or names. */
++        @JvmStatic fun forLocalRecipe(source: String): SafeGramPermissionMatrixActivity {
++            val screen = SafeGramPermissionMatrixActivity()
++            val checked = SafeRecipeCodec.preflight(source)
++            val canonical = checked.canonicalText
++            if (canonical == null) {
++                screen.recipeState = RecipeState.INVALID
++                return screen
++            }
++            val bytes = canonical.toByteArray(Charsets.US_ASCII)
++            val selection = when (checked.format) {
++                Format.HOOKS_V1 -> Pack.SCREENS to SafeHookPolicy.fromReview(SafeHookPolicy.review(bytes))
++                Format.TOOLS_V1 -> Pack.DRAFTS to Group.DRAFT.fromReview(SafeAbilityPolicy.review(bytes))
++                Format.CONTROLS_V1 -> Pack.VISUAL to Group.VISUAL.fromReview(SafeAbilityPolicy.review(bytes))
++                Format.VISUAL_V1, Format.VISUAL_V2, Format.VISUAL_V3 -> {
++                    screen.recipeState = RecipeState.VISUAL_PRESET
++                    return screen
++                }
++                null -> {
++                    screen.recipeState = RecipeState.INVALID
++                    return screen
++                }
++            }
++            if (selection.second == 0L || selection.second and supportedMask(selection.first).inv() != 0L) {
++                screen.recipeState = RecipeState.INVALID
++            } else {
++                screen.recipeState = RecipeState.VALID
++                screen.recipePack = selection.first
++                screen.recipeMask = selection.second
++            }
++            return screen
++        }
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBuilderActivity.kt
+@@ -0,0 +1,264 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe
++
++import android.content.Context
++import android.text.Editable
++import android.text.TextWatcher
++import android.view.View
++import android.widget.Button
++import android.widget.LinearLayout
++import android.widget.TextView
++import io.safegram.SafeGramStrings.format
++import io.safegram.SafeGramStrings.isRussian
++import io.safegram.SafeGramStrings.text
++import io.safegram.plugins.SafeAbilityPolicy
++import io.safegram.plugins.SafeHookPolicy
++import io.safegram.plugins.SafeHookUi
++import io.safegram.plugins.SafeRecipeCodec.Format
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.AlertDialog
++import org.telegram.ui.Components.BulletinFactory
++
++/** Builds only declarative local text. No content is stored, installed, activated or granted here. */
++class SafeGramRecipeBuilderActivity : SafeGramRecipeShelfScreen() {
++    private val builder = SafeRecipeBuilder()
++    private var query = ""
++    private var onlySelected = false
++    private var type: TextView? = null
++    private var feedback: TextView? = null
++    private var count: TextView? = null
++    private var filterButton: Button? = null
++    private var previewButton: Button? = null
++    private var clearButton: Button? = null
++    private var rows: LinearLayout? = null
++
++    override fun createView(context: Context): View = page(context, R.string.SafeGramRecipeBuilderTitle) { root ->
++        val intro = card(context)
++        intro.addView(label(context, text(R.string.SafeGramRecipeBuilderStart), true))
++        intro.addView(label(context, text(R.string.SafeGramRecipeBuilderBoundary)))
++        type = label(context, "").also { intro.addView(it) }
++        intro.addView(button(context, text(R.string.SafeGramRecipeBuilderSelectType)) { chooseFormat() })
++        feedback = notice(context, "").also { intro.addView(it) }
++        previewButton = button(context, text(R.string.SafeGramRecipeBuilderPreview)) { openPreview() }.also { intro.addView(it) }
++        root.addView(intro)
++
++        val filters = card(context)
++        val search = field(filters, R.string.SafeGramRecipeBuilderSearch, query, 80)
++        search.addTextChangedListener(object : TextWatcher {
++            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
++            override fun afterTextChanged(s: Editable?) = Unit
++            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
++                query = s?.toString().orEmpty()
++                render()
++            }
++        })
++        filterButton = button(context, "") {
++            onlySelected = !onlySelected
++            render()
++        }.also { filters.addView(it) }
++        count = label(context, "").also { filters.addView(it) }
++        filters.addView(button(context, text(R.string.SafeGramRecipeBuilderExample)) { confirmReset(false) })
++        clearButton = button(context, text(R.string.SafeGramRecipeBuilderClear)) { confirmReset(true) }.also { filters.addView(it) }
++        root.addView(filters)
++        rows = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }.also { root.addView(it) }
++        render()
++    }
++
++    override fun clearViews() {
++        type = null
++        feedback = null
++        count = null
++        filterButton = null
++        previewButton = null
++        clearButton = null
++        rows = null
++        super.clearViews()
++    }
++
++    private fun render() {
++        val target = rows ?: return
++        val context = target.context
++        val state = builder.snapshot()
++        type?.text = format(R.string.SafeGramRecipeBuilderCurrentType, titleFor(state.format), state.format.header)
++        feedback?.text = text(when {
++            state.ready() -> R.string.SafeGramRecipeBuilderReady
++            state.warning == SafeRecipeBuilder.Warning.EMPTY_SELECTION -> R.string.SafeGramRecipeBuilderNeedsRule
++            else -> R.string.SafeGramRecipeBuilderCheckFailed
++        })
++        previewButton?.isEnabled = state.ready()
++        filterButton?.apply {
++            text = text(if (onlySelected) R.string.SafeGramRecipeBuilderShowAll else R.string.SafeGramRecipeBuilderShowSelected)
++            isSelected = onlySelected
++        }
++        clearButton?.visibility = if (state.canClear) View.VISIBLE else View.GONE
++        val visible = SafeGramRecipeBuilderFilter.select(state.fields, query, onlySelected) { nameFor(state.format, it.key) }
++        count?.text = format(R.string.SafeGramRecipeBuilderCounts, visible.size, state.fields.size)
++        target.removeAllViews()
++        if (visible.isEmpty()) {
++            target.addView(label(context, text(if (onlySelected && query.isBlank()) R.string.SafeGramRecipeBuilderNoneChosen
++                else R.string.SafeGramRecipeBuilderNoMatch)))
++            return
++        }
++        for (option in visible) {
++            val row = card(context)
++            val title = nameFor(state.format, option.key)
++            row.addView(label(context, title, true))
++            row.addView(label(context, option.key))
++            row.addView(label(context, format(R.string.SafeGramRecipeBuilderValue, valueFor(option.value))))
++            if (option.required) row.addView(label(context, text(R.string.SafeGramRecipeBuilderRequired)))
++            row.addView(button(context, text(R.string.SafeGramRecipeBuilderChange)) { chooseValue(state.format, option, title) }
++                .apply { contentDescription = format(R.string.SafeGramRecipeBuilderChangeNamed, title) })
++            target.addView(row)
++        }
++    }
++
++    private fun chooseFormat() {
++        val activity = parentActivity ?: return
++        val options = SafeRecipeBuilder.formats()
++        val active = builder.snapshot().format
++        val labels = Array<CharSequence>(options.size) { index ->
++            val choice = options[index]
++            val title = titleFor(choice)
++            if (choice == active) format(R.string.SafeGramRecipeBuilderSelected, title) else title
++        }
++        showDialog(AlertDialog.Builder(activity, resourceProvider)
++            .setTitle(text(R.string.SafeGramRecipeBuilderSelectType))
++            .setItems(labels) { _, index ->
++                val choice = options.getOrNull(index) ?: return@setItems
++                if (builder.setFormat(choice)) render()
++            }
++            .setNegativeButton(text(R.string.SafeGramRecipeBuilderCancel), null)
++            .create())
++    }
++
++    private fun chooseValue(kind: Format, option: SafeRecipeBuilder.Field, title: String) {
++        val activity = parentActivity ?: return
++        val choices: List<String?> = if (option.required) option.allowedValues else listOf(null) + option.allowedValues
++        val labels = Array<CharSequence>(choices.size) { index ->
++            val value = choices[index]
++            val name = valueFor(value)
++            if (value == option.value) format(R.string.SafeGramRecipeBuilderSelected, name) else name
++        }
++        showDialog(AlertDialog.Builder(activity, resourceProvider)
++            .setTitle(title)
++            .setItems(labels) { _, index ->
++                if (index in choices.indices && builder.snapshot().format == kind) {
++                    builder.setValue(option.key, choices[index])
++                    render()
++                }
++            }
++            .setNegativeButton(text(R.string.SafeGramRecipeBuilderCancel), null)
++            .create())
++    }
++
++    private fun confirmReset(clear: Boolean) {
++        val activity = parentActivity ?: return
++        val snapshot = builder.snapshot()
++        val action = if (clear) R.string.SafeGramRecipeBuilderClear else R.string.SafeGramRecipeBuilderExample
++        showDialog(AlertDialog.Builder(activity, resourceProvider)
++            .setTitle(text(action))
++            .setMessage(text(if (clear) R.string.SafeGramRecipeBuilderConfirmClear else R.string.SafeGramRecipeBuilderConfirmExample))
++            .setNegativeButton(text(R.string.SafeGramRecipeBuilderCancel), null)
++            .setPositiveButton(text(action)) { _, _ ->
++                if (builder.snapshot().revision == snapshot.revision) {
++                    if (clear) builder.bulkDeselect() else builder.reset()
++                    render()
++                }
++            }
++            .create())
++    }
++
++    private fun openPreview() {
++        val state = builder.snapshot()
++        val canonical = state.canonicalText ?: return
++        if (state.ready()) presentFragment(SafeGramRecipeBuilderPreview(titleFor(state.format), canonical))
++    }
++
++    private fun titleFor(format: Format): String = text(when (format) {
++        Format.VISUAL_V1 -> R.string.SafeGramRecipeBuilderStyle1
++        Format.VISUAL_V2 -> R.string.SafeGramRecipeBuilderStyle2
++        Format.VISUAL_V3 -> R.string.SafeGramRecipeBuilderStyle3
++        Format.HOOKS_V1 -> R.string.SafeGramRecipeBuilderHints
++        Format.TOOLS_V1 -> R.string.SafeGramRecipeBuilderDraft
++        Format.CONTROLS_V1 -> R.string.SafeGramRecipeBuilderControls
++    })
++
++    private fun nameFor(format: Format, key: String): String {
++        if (format == Format.HOOKS_V1) {
++            return hooks[key]?.let { text(SafeHookUi.label(it)) } ?: key
++        }
++        if (format == Format.TOOLS_V1 || format == Format.CONTROLS_V1) {
++            val group = if (format == Format.TOOLS_V1) SafeAbilityPolicy.Group.DRAFT else SafeAbilityPolicy.Group.VISUAL
++            val index = (if (format == Format.TOOLS_V1) drafts else controls)[key]
++            return index?.let { group.label(it, isRussian()) } ?: key
++        }
++        return text(when (key) {
++            "outline" -> R.string.SafeGramRecipeBuilderOutline
++            "header" -> R.string.SafeGramRecipeBuilderHeader
++            "menu" -> R.string.SafeGramRecipeBuilderMenu
++            "title" -> R.string.SafeGramRecipeBuilderTitleAlign
++            "sections" -> R.string.SafeGramRecipeBuilderSections
++            "bubble_tail" -> R.string.SafeGramRecipeBuilderBubbleTail
++            "edited" -> R.string.SafeGramRecipeBuilderEdited
++            "reply_colors" -> R.string.SafeGramRecipeBuilderReplyColors
++            "reply_emoji" -> R.string.SafeGramRecipeBuilderReplyEmoji
++            "reply_background" -> R.string.SafeGramRecipeBuilderReplyBackground
++            else -> return key
++        })
++    }
++
++    private fun valueFor(value: String?): String {
++        return text(when (value) {
++            null -> R.string.SafeGramRecipeBuilderOmit
++            "off" -> R.string.SafeGramRecipeBuilderOff
++            "on" -> R.string.SafeGramRecipeBuilderOn
++            "request" -> R.string.SafeGramRecipeBuilderRequest
++            "hint" -> R.string.SafeGramRecipeBuilderHint
++            "trim" -> R.string.SafeGramRecipeBuilderTrim
++            "glare" -> R.string.SafeGramRecipeBuilderGlare
++            "solid" -> R.string.SafeGramRecipeBuilderSolid
++            "fade" -> R.string.SafeGramRecipeBuilderFade
++            "progressive" -> R.string.SafeGramRecipeBuilderProgressive
++            "glass" -> R.string.SafeGramRecipeBuilderGlass
++            "flat" -> R.string.SafeGramRecipeBuilderFlat
++            "center" -> R.string.SafeGramRecipeBuilderCenter
++            "start" -> R.string.SafeGramRecipeBuilderAlignStart
++            "round" -> R.string.SafeGramRecipeBuilderRound
++            "compact" -> R.string.SafeGramRecipeBuilderCompact
++            "show" -> R.string.SafeGramRecipeBuilderShow
++            "hide" -> R.string.SafeGramRecipeBuilderHide
++            "icon" -> R.string.SafeGramRecipeBuilderIcon
++            "text" -> R.string.SafeGramRecipeBuilderText
++            else -> return value
++        })
++    }
++
++    private companion object {
++        val hooks = SafeHookPolicy.Event.values().associateBy { it.key }
++        val drafts = SafeAbilityPolicy.Group.DRAFT.let { group -> (0 until group.count()).associateBy { group.key(it) } }
++        val controls = SafeAbilityPolicy.Group.VISUAL.let { group -> (0 until group.count()).associateBy { group.key(it) } }
++    }
++}
++
++private class SafeGramRecipeBuilderPreview(private val formatName: String, private val canonical: String) :
++    SafeGramRecipeShelfScreen() {
++    override fun createView(context: Context): View = page(context, R.string.SafeGramRecipeBuilderPreview) { root ->
++        val review = card(context)
++        review.addView(label(context, formatName, true))
++        review.addView(label(context, text(R.string.SafeGramRecipeBuilderPreviewHelp)))
++        review.addView(button(context, text(R.string.SafeGramRecipeBuilderCopy)) {
++            val bulletin = BulletinFactory.of(this)
++            if (AndroidUtilities.addToClipboard(canonical)) {
++                bulletin.createCopyBulletin(text(R.string.SafeGramRecipeBuilderCopied)).show()
++            } else {
++                bulletin.createErrorBulletin(text(R.string.SafeGramRecipeBuilderCopyFailed)).show()
++            }
++        })
++        root.addView(review)
++        val source = card(context)
++        source.addView(label(context, text(R.string.SafeGramRecipeBuilderSource), true))
++        source.addView(preview(context, canonical.trimEnd()))
++        root.addView(source)
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBuilderFilter.kt
+@@ -0,0 +1,24 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe
++
++import java.text.Normalizer
++import java.util.Locale
++
++internal object SafeGramRecipeBuilderFilter {
++    private val whitespace = Regex("\\s+")
++
++    /** Search localized names and stable keys without changing the builder state or key order. */
++    fun select(fields: List<SafeRecipeBuilder.Field>, query: String, selectedOnly: Boolean,
++               label: (SafeRecipeBuilder.Field) -> String): List<SafeRecipeBuilder.Field> {
++        val words = normalize(query.take(80).trim()).split(whitespace).filter(String::isNotEmpty)
++        return fields.filter { option ->
++            if (selectedOnly && option.value == null) return@filter false
++            if (words.isEmpty()) return@filter true
++            val index = normalize(label(option) + " " + option.key)
++            words.all { it in index }
++        }
++    }
++
++    private fun normalize(value: String): String =
++        Normalizer.normalize(value, Normalizer.Form.NFKC).lowercase(Locale.ROOT).replace('ё', 'е')
++}
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeShelfActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeShelfActivity.kt
+@@ -205,6 +205,9 @@
+         val enabled = !pending && problem == null
+         actions.addView(button(context, text(R.string.SafeGramRecipeShelfInEditor)) {
+             presentFragment(SafeGramRecipeEditorActivity(current))
++        }.apply { isEnabled = enabled })
++        actions.addView(button(context, text(R.string.SafeGramMatrixTitle)) {
++            presentFragment(io.safegram.plugins.matrix.SafeGramPermissionMatrixActivity.forLocalRecipe(current.source))
+         }.apply { isEnabled = enabled })
+         actions.addView(button(context, text(R.string.SafeGramRecipeShelfDuplicate)) {
+             presentFragment(SafeGramRecipeSaveActivity.duplicate(current))
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeRecipeBuilder.java
+@@ -0,0 +1,159 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe;
++
++import io.safegram.plugins.SafeRecipeCodec;
++
++import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.Collections;
++import java.util.EnumMap;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++import java.util.Objects;
++
++import static io.safegram.plugins.SafeRecipeCodec.Format;
++
++/** In-memory selection model for an authored recipe. Output is text only, not an import, grant or install. */
++public final class SafeRecipeBuilder {
++    // Intentional allowlist: even if another format is added to the codec, it does not enter the builder.
++    private static final List<Format> FORMATS = Collections.unmodifiableList(Arrays.asList(
++            Format.VISUAL_V1, Format.VISUAL_V2, Format.VISUAL_V3, Format.HOOKS_V1, Format.TOOLS_V1, Format.CONTROLS_V1));
++
++    public enum Warning { NONE, EMPTY_SELECTION }
++
++    public static final class Field {
++        public final String key;
++        public final List<String> allowedValues;
++        /** Null means omitted. Explicit off is different: it is an inert serialized line. */
++        public final String value;
++        public final boolean required;
++
++        private Field(String key, List<String> values, String value, boolean required) {
++            this.key = key;
++            this.allowedValues = values; // the codec returns an immutable catalog
++            this.value = value;
++            this.required = required;
++        }
++    }
++
++    public static final class Snapshot {
++        public final Format format;
++        public final List<Field> fields;
++        public final Warning warning;
++        public final String canonicalText;
++        public final int activeCount;
++        public final boolean canClear;
++        public final long revision;
++
++        private Snapshot(Format format, List<Field> fields, Warning warning, String canonicalText,
++                         int activeCount, boolean canClear, long revision) {
++            this.format = format;
++            this.fields = Collections.unmodifiableList(fields);
++            this.warning = warning;
++            this.canonicalText = canonicalText;
++            this.activeCount = activeCount;
++            this.canClear = canClear;
++            this.revision = revision;
++        }
++
++        public boolean ready() { return canonicalText != null; }
++
++        /** Returns independent bytes for explicit Copy/Save. Does not persist anything. */
++        public byte[] utf8() { return ready() ? canonicalText.getBytes(StandardCharsets.UTF_8) : null; }
++    }
++
++    private final Map<Format, Map<String, String>> selections = new EnumMap<>(Format.class);
++    private Format format;
++    private long revision;
++
++    public SafeRecipeBuilder() { this(Format.VISUAL_V3); }
++
++    public SafeRecipeBuilder(Format preferred) {
++        this.format = FORMATS.contains(preferred) ? preferred : Format.VISUAL_V3;
++        for (Format item : FORMATS)
++            selections.put(item, allRequired(item) ? templateChoices(item) : new LinkedHashMap<>());
++    }
++
++    public static List<Format> formats() { return FORMATS; }
++
++    /** Switches the visible category without discarding selections in the previous category. */
++    public synchronized boolean setFormat(Format next) {
++        if (!FORMATS.contains(next) || next == format) return false;
++        format = next;
++        revision++;
++        return true;
++    }
++
++    public synchronized boolean setValue(String key, String value) {
++        List<String> allowed = SafeRecipeCodec.fields(format).get(key);
++        if (allowed == null || (value == null ? allRequired(format) : !allowed.contains(value))) return false;
++        Map<String, String> choices = selections.get(format);
++        if (Objects.equals(choices.get(key), value)) return false;
++        if (value == null) choices.remove(key);
++        else choices.put(key, value);
++        revision++;
++        return true;
++    }
++
++    /** Reverts the visible category to its built-in starter template. */
++    public synchronized boolean reset() {
++        Map<String, String> starter = templateChoices(format);
++        if (selections.get(format).equals(starter)) return false;
++        selections.put(format, starter);
++        revision++;
++        return true;
++    }
++
++    /** Clears the optional category entirely, including explicit off; required visual fields are unaffected. */
++    public synchronized boolean bulkDeselect() {
++        Map<String, String> choices = selections.get(format);
++        if (allRequired(format) || choices.isEmpty()) return false;
++        choices.clear();
++        revision++;
++        return true;
++    }
++
++    public synchronized Snapshot snapshot() {
++        boolean required = allRequired(format);
++        Map<String, String> choices = selections.get(format);
++        Map<String, List<String>> schema = SafeRecipeCodec.fields(format);
++        List<Field> fields = new ArrayList<>(schema.size());
++        StringBuilder text = new StringBuilder(format.header).append('\n');
++        int active = 0;
++        for (Map.Entry<String, List<String>> field : schema.entrySet()) {
++            String key = field.getKey(), value = choices.get(key);
++            fields.add(new Field(key, field.getValue(), value, required));
++            if (value == null) continue;
++            if (required || !"off".equals(value)) active++;
++            text.append(key).append('=').append(value).append('\n');
++        }
++        Warning warning = !required && active == 0 ? Warning.EMPTY_SELECTION : Warning.NONE;
++        String canonical = null;
++        if (warning == Warning.NONE && text.length() <= format.maxChars) {
++            // The shared codec revalidates names, choices, byte length and the actual policy.
++            // On a future catalog mismatch we fail closed, not offer unchecked text.
++            SafeRecipeCodec.Result checked = SafeRecipeCodec.preflight(text.toString());
++            if (checked.format == format) canonical = checked.canonicalText;
++        }
++        return new Snapshot(format, fields, warning, canonical, active, !required && !choices.isEmpty(), revision);
++    }
++
++    private static boolean allRequired(Format item) {
++        return item == Format.VISUAL_V1 || item == Format.VISUAL_V2 || item == Format.VISUAL_V3;
++    }
++
++    /** Only parses the codec's own fixed template, never a file or externally provided text. */
++    private static Map<String, String> templateChoices(Format item) {
++        Map<String, String> choices = new LinkedHashMap<>();
++        SafeRecipeCodec.Result starter = SafeRecipeCodec.preflight(SafeRecipeCodec.template(item));
++        if (!starter.valid() || starter.format != item) return choices;
++        String[] lines = starter.canonicalText.split("\n");
++        for (int i = 1; i < lines.length; i++) {
++            int split = lines[i].indexOf('=');
++            choices.put(lines[i].substring(0, split), lines[i].substring(split + 1));
++        }
++        return choices;
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_comfort_setup.xml
+@@ -0,0 +1,65 @@
++<resources>
++    <string name="sg_comfort_setup_title">Comfort setup</string>
++    <string name="sg_comfort_setup_summary">Review text, transparency, motion and TalkBack settings together.</string>
++    <string name="sg_comfort_setup_intro">Compare current and proposed settings. Until you review and confirm, nothing changes. Closing this screen discards the draft.</string>
++    <string name="sg_comfort_setup_display">Display</string>
++    <string name="sg_comfort_setup_fonts">System font in SafeGram</string>
++    <string name="sg_comfort_setup_fonts_detail">Uses the Android system typeface inside SafeGram. The phone’s font and text size aren’t changed.</string>
++    <string name="sg_comfort_setup_reduce">Reduce transparency</string>
++    <string name="sg_comfort_setup_reduce_detail">Supported glass and blur surfaces become more solid. Power-saving settings are kept.</string>
++    <string name="sg_comfort_setup_motion">Decorative motion</string>
++    <string name="sg_comfort_setup_avatar">Animated avatar transitions</string>
++    <string name="sg_comfort_setup_avatar_detail">Controls only avatar transitions in SafeGram. Other animations are unchanged.</string>
++    <string name="sg_comfort_setup_snow">Force decorative snow</string>
++    <string name="sg_comfort_setup_snow_detail">Turning this off stops forced snow. Seasonal decoration may still appear on certain dates.</string>
++    <string name="sg_comfort_setup_talkback">TalkBack</string>
++    <string name="sg_comfort_setup_delay">Slider announcements</string>
++    <string name="sg_comfort_setup_delay_detail">Controls when TalkBack reads a new slider value in SafeGram. It doesn’t enable TalkBack or change other apps.</string>
++    <string name="sg_comfort_setup_immediate">Immediately</string>
++    <string name="sg_comfort_setup_ms200">After 200 ms</string>
++    <string name="sg_comfort_setup_ms400">After 400 ms</string>
++    <string name="sg_comfort_setup_current">Current: %1$s</string>
++    <string name="sg_comfort_setup_proposed">Proposed: %1$s</string>
++    <string name="sg_comfort_setup_on">On</string>
++    <string name="sg_comfort_setup_off">Off</string>
++    <string name="sg_comfort_setup_switch_accessible">%1$s. Current: %2$s. Proposed: %3$s.</string>
++    <string name="sg_comfort_setup_pending">Proposed changes: %1$d</string>
++    <string name="sg_comfort_setup_review">Review changes</string>
++    <string name="sg_comfort_setup_review_item">%1$s: %2$s → %3$s</string>
++    <string name="sg_comfort_setup_review_detail">Only the settings shown below will be applied in SafeGram.</string>
++    <string name="sg_comfort_setup_apply">Apply changes</string>
++    <string name="sg_comfort_setup_cancel">Cancel</string>
++    <string name="sg_comfort_setup_discard">Discard draft</string>
++    <string name="sg_comfort_setup_disconnected">The comparison is out of date. Nothing was applied. Reload current values before continuing.</string>
++    <string name="sg_comfort_setup_reload">Reload current values</string>
++    <string name="sg_comfort_setup_reloaded">Current values loaded. The old draft was discarded.</string>
++    <string name="sg_comfort_setup_discarded">Draft discarded. Settings weren’t changed.</string>
++    <string name="sg_comfort_setup_applied">SafeGram accessibility settings were applied.</string>
++    <string name="sg_comfort_setup_unchanged">No settings changed.</string>
++    <string name="sg_comfort_setup_choose">Choose a setup</string>
++    <string name="sg_comfort_setup_selected">Setup: %1$s</string>
++    <string name="sg_comfort_setup_balanced">SafeGram defaults</string>
++    <string name="sg_comfort_setup_balanced_detail">Suggests default values for these five settings. You can uncheck any change.</string>
++    <string name="sg_comfort_setup_low_motion">Less motion</string>
++    <string name="sg_comfort_setup_low_motion_detail">Suggests turning off avatar transitions and forced snow. Seasonal decorations and other animations are unchanged.</string>
++    <string name="sg_comfort_setup_clear">Clear surfaces and system font</string>
++    <string name="sg_comfort_setup_clear_detail">Suggests system font and reduced transparency. It leaves motion and TalkBack alone.</string>
++    <string name="sg_comfort_setup_focus">More time for TalkBack</string>
++    <string name="sg_comfort_setup_focus_detail">Suggests a 400 ms slider delay and leaves the four other settings alone.</string>
++    <string name="sg_comfort_setup_custom">Manual setup</string>
++    <string name="sg_comfort_setup_custom_detail">Edit the draft below. A switch changes only its own proposed value.</string>
++    <string name="sg_comfort_setup_include">Include this change</string>
++    <string name="sg_comfort_setup_outside">This setup leaves this setting alone.</string>
++    <string name="sg_comfort_setup_same">Already matches.</string>
++    <string name="sg_comfort_setup_switch_target">Proposed: %1$s</string>
++    <string name="sg_comfort_setup_delay_choice">%1$s: %2$s</string>
++    <string name="sg_comfort_setup_undo">Undo last application</string>
++    <string name="sg_comfort_setup_undo_detail">Undo is available only while this screen is open. Newer edits won’t be overwritten.</string>
++    <string name="sg_comfort_setup_undone">The previous values were restored. Other edits were kept.</string>
++    <string name="sg_comfort_setup_conflict">These values changed after review: %1$s. Nothing was applied.</string>
++    <string name="sg_comfort_setup_undo_stale">Settings changed before undo. Nothing was overwritten.</string>
++    <string name="sg_comfort_setup_undo_conflict">Newer edits to %1$s prevent undo. Nothing was overwritten.</string>
++    <string name="sg_comfort_setup_unknown">Unavailable</string>
++    <string name="sg_comfort_setup_in_preset">Setup suggests: %1$s</string>
++    <string name="sg_comfort_setup_include_accessible">%1$s. Current: %2$s. Setup suggests: %3$s. Proposed: %4$s.</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_permission_matrix.xml
+@@ -0,0 +1,35 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramMatrixTitle">Permission matrix</string>
++    <string name="SafeGramMatrixInstalledSource">Installed declarative packs</string>
++    <string name="SafeGramMatrixInstalledIntro">Shows the current permissions for built-in screen hints, draft tools, and appearance controls. The current developer mode is reflected in these states. Executable plugins are not included.</string>
++    <string name="SafeGramMatrixRecipeSource">Selected local recipe</string>
++    <string name="SafeGramMatrixRecipeInvalid">Cannot read the requests in this recipe. The installed permissions have not changed.</string>
++    <string name="SafeGramMatrixRecipeAppearance">This is an appearance preset, not a permission pack. There are no capability requests to compare.</string>
++    <string name="SafeGramMatrixRecipeIntro">Only actions requested by this recipe appear below. Their states describe the currently installed pack, not what the recipe would receive after import.</string>
++    <string name="SafeGramMatrixGroup">Group</string>
++    <string name="SafeGramMatrixAllGroups">All groups</string>
++    <string name="SafeGramMatrixScreens">Screen hooks</string>
++    <string name="SafeGramMatrixDrafts">Draft tools</string>
++    <string name="SafeGramMatrixVisual">Appearance</string>
++    <string name="SafeGramMatrixFilter">Status filter</string>
++    <string name="SafeGramMatrixAllStatuses">All statuses</string>
++    <string name="SafeGramMatrixEnabled">Enabled</string>
++    <string name="SafeGramMatrixDisabled">Disabled</string>
++    <string name="SafeGramMatrixNotRequested">Not requested</string>
++    <string name="SafeGramMatrixNoData">No data</string>
++    <string name="SafeGramMatrixSummary">Permission summary</string>
++    <string name="SafeGramMatrixCounts">Enabled: %1$d · Disabled: %2$d\nNot requested: %3$d · No data: %4$d</string>
++    <string name="SafeGramMatrixIncomplete">Some permission states could not be read reliably. Unavailable states are not counted as denied or enabled.</string>
++    <string name="SafeGramMatrixEmptyTitle">No matches</string>
++    <string name="SafeGramMatrixEmptyBody">There are no capabilities with this status in the current selection. Choose a different status or use the reset button.</string>
++    <string name="SafeGramMatrixReset">Reset status filter</string>
++    <string name="SafeGramMatrixKey">Key: %1$s</string>
++    <string name="SafeGramMatrixClose">Close</string>
++    <string name="SafeGramMatrixExplainEnabled">The installed pack requests this capability and its grant is currently active. A capable action may still need to be started manually.</string>
++    <string name="SafeGramMatrixExplainDisabled">The installed pack requests this capability, but it is not enabled now.</string>
++    <string name="SafeGramMatrixExplainNotRequested">The currently installed pack does not request this capability.</string>
++    <string name="SafeGramMatrixExplainNoData">The installed state could not be determined. This is not a safety verdict or a permission.</string>
++    <string name="SafeGramMatrixImportWarning">Looking at a recipe does not import it or grant anything. If you import it later, use the separate review and check the permissions of the replacement pack.</string>
++    <string name="SafeGramMatrixDisplayOnly">This screen cannot change permissions or run a plugin.</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_recipe_builder.xml
+@@ -0,0 +1,69 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramRecipeBuilderTitle">Recipe builder</string>
++    <string name="SafeGramRecipeBuilderStart">Build a recipe without code</string>
++    <string name="SafeGramRecipeBuilderBoundary">Choose only built-in rules. This screen does not save drafts, install recipes or grant permissions.</string>
++    <string name="SafeGramRecipeBuilderSelectType">Choose recipe type</string>
++    <string name="SafeGramRecipeBuilderPreview">Preview text</string>
++    <string name="SafeGramRecipeBuilderSearch">Search names and keys</string>
++    <string name="SafeGramRecipeBuilderExample">Use example</string>
++    <string name="SafeGramRecipeBuilderClear">Clear selected rules</string>
++    <string name="SafeGramRecipeBuilderCurrentType">%1$s · %2$s</string>
++    <string name="SafeGramRecipeBuilderReady">The text is ready to preview.</string>
++    <string name="SafeGramRecipeBuilderNeedsRule">Add at least one active rule. An “Off” field is not active.</string>
++    <string name="SafeGramRecipeBuilderShowAll">Show all fields</string>
++    <string name="SafeGramRecipeBuilderShowSelected">Show selected fields</string>
++    <string name="SafeGramRecipeBuilderCounts">Fields: %1$d of %2$d.</string>
++    <string name="SafeGramRecipeBuilderNoneChosen">Nothing selected yet. Show all fields to add a rule.</string>
++    <string name="SafeGramRecipeBuilderNoMatch">No matching fields.</string>
++    <string name="SafeGramRecipeBuilderValue">Value: %1$s</string>
++    <string name="SafeGramRecipeBuilderRequired">Required field</string>
++    <string name="SafeGramRecipeBuilderChange">Change value</string>
++    <string name="SafeGramRecipeBuilderChangeNamed">Change “%1$s”</string>
++    <string name="SafeGramRecipeBuilderSelected">%1$s · selected</string>
++    <string name="SafeGramRecipeBuilderCancel">Cancel</string>
++    <string name="SafeGramRecipeBuilderConfirmClear">The selected fields of this format will be removed from the text.</string>
++    <string name="SafeGramRecipeBuilderConfirmExample">The current format will be replaced with the built-in example. Other formats will not change.</string>
++    <string name="SafeGramRecipeBuilderStyle1">Appearance v1</string>
++    <string name="SafeGramRecipeBuilderStyle2">Appearance v2</string>
++    <string name="SafeGramRecipeBuilderStyle3">Appearance v3</string>
++    <string name="SafeGramRecipeBuilderHints">Screen hints</string>
++    <string name="SafeGramRecipeBuilderDraft">Draft tools</string>
++    <string name="SafeGramRecipeBuilderControls">Local controls</string>
++    <string name="SafeGramRecipeBuilderOutline">Outline</string>
++    <string name="SafeGramRecipeBuilderHeader">Header blur</string>
++    <string name="SafeGramRecipeBuilderMenu">Message menu</string>
++    <string name="SafeGramRecipeBuilderTitleAlign">Title position</string>
++    <string name="SafeGramRecipeBuilderSections">Section shape</string>
++    <string name="SafeGramRecipeBuilderBubbleTail">Message tail</string>
++    <string name="SafeGramRecipeBuilderEdited">Edit marker</string>
++    <string name="SafeGramRecipeBuilderReplyColors">Reply colours</string>
++    <string name="SafeGramRecipeBuilderReplyEmoji">Emoji in replies</string>
++    <string name="SafeGramRecipeBuilderReplyBackground">Reply background</string>
++    <string name="SafeGramRecipeBuilderOmit">Omit from text</string>
++    <string name="SafeGramRecipeBuilderOff">Off</string>
++    <string name="SafeGramRecipeBuilderOn">On</string>
++    <string name="SafeGramRecipeBuilderRequest">Request capability</string>
++    <string name="SafeGramRecipeBuilderHint">Show hint</string>
++    <string name="SafeGramRecipeBuilderTrim">Trim outer whitespace</string>
++    <string name="SafeGramRecipeBuilderGlare">Shimmer</string>
++    <string name="SafeGramRecipeBuilderSolid">Solid</string>
++    <string name="SafeGramRecipeBuilderFade">Fade</string>
++    <string name="SafeGramRecipeBuilderProgressive">Progressive blur</string>
++    <string name="SafeGramRecipeBuilderGlass">Glass</string>
++    <string name="SafeGramRecipeBuilderFlat">Plain</string>
++    <string name="SafeGramRecipeBuilderCenter">Centred</string>
++    <string name="SafeGramRecipeBuilderAlignStart">At the start</string>
++    <string name="SafeGramRecipeBuilderRound">Rounded</string>
++    <string name="SafeGramRecipeBuilderCompact">Compact</string>
++    <string name="SafeGramRecipeBuilderShow">Show</string>
++    <string name="SafeGramRecipeBuilderHide">Hide</string>
++    <string name="SafeGramRecipeBuilderIcon">Icon</string>
++    <string name="SafeGramRecipeBuilderText">Text</string>
++    <string name="SafeGramRecipeBuilderPreviewHelp">This is validated recipe text. Copying does not install it or change permissions.</string>
++    <string name="SafeGramRecipeBuilderCopy">Copy text</string>
++    <string name="SafeGramRecipeBuilderCopied">Recipe text copied</string>
++    <string name="SafeGramRecipeBuilderCopyFailed">Could not copy the text</string>
++    <string name="SafeGramRecipeBuilderSource">Recipe text</string>
++    <string name="SafeGramRecipeBuilderCheckFailed">Could not verify the recipe. Check the selections or try the example.</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_comfort_setup.xml
+@@ -0,0 +1,65 @@
++<resources>
++    <string name="sg_comfort_setup_title">Настройка комфорта</string>
++    <string name="sg_comfort_setup_summary">Шрифт, прозрачность, движение и TalkBack на одном экране.</string>
++    <string name="sg_comfort_setup_intro">Сравните текущие и новые настройки. До проверки и подтверждения ничего не изменится. При закрытии экрана черновик пропадёт.</string>
++    <string name="sg_comfort_setup_display">Экран</string>
++    <string name="sg_comfort_setup_fonts">Системный шрифт в SafeGram</string>
++    <string name="sg_comfort_setup_fonts_detail">SafeGram использует системный шрифт Android. Шрифт и размер текста в телефоне не меняются.</string>
++    <string name="sg_comfort_setup_reduce">Уменьшить прозрачность</string>
++    <string name="sg_comfort_setup_reduce_detail">Поддерживаемые стеклянные элементы и размытие становятся плотнее. Настройки энергосбережения сохраняются.</string>
++    <string name="sg_comfort_setup_motion">Декоративное движение</string>
++    <string name="sg_comfort_setup_avatar">Анимация переходов аватаров</string>
++    <string name="sg_comfort_setup_avatar_detail">Управляет только переходами аватаров в SafeGram. Остальные анимации не меняются.</string>
++    <string name="sg_comfort_setup_snow">Принудительный снег</string>
++    <string name="sg_comfort_setup_snow_detail">Выключение убирает принудительный снег. Сезонные снежинки всё ещё могут появляться по календарю.</string>
++    <string name="sg_comfort_setup_talkback">TalkBack</string>
++    <string name="sg_comfort_setup_delay">Озвучивание ползунков</string>
++    <string name="sg_comfort_setup_delay_detail">Определяет, когда TalkBack читает новое значение ползунка в SafeGram. Не включает TalkBack и не влияет на другие приложения.</string>
++    <string name="sg_comfort_setup_immediate">Сразу</string>
++    <string name="sg_comfort_setup_ms200">Через 200 мс</string>
++    <string name="sg_comfort_setup_ms400">Через 400 мс</string>
++    <string name="sg_comfort_setup_current">Сейчас: %1$s</string>
++    <string name="sg_comfort_setup_proposed">Будет: %1$s</string>
++    <string name="sg_comfort_setup_on">Включено</string>
++    <string name="sg_comfort_setup_off">Выключено</string>
++    <string name="sg_comfort_setup_switch_accessible">%1$s. Сейчас: %2$s. Будет: %3$s.</string>
++    <string name="sg_comfort_setup_pending">Изменений в черновике: %1$d</string>
++    <string name="sg_comfort_setup_review">Проверить изменения</string>
++    <string name="sg_comfort_setup_review_item">%1$s: %2$s → %3$s</string>
++    <string name="sg_comfort_setup_review_detail">В SafeGram изменятся только перечисленные настройки.</string>
++    <string name="sg_comfort_setup_apply">Применить изменения</string>
++    <string name="sg_comfort_setup_cancel">Отмена</string>
++    <string name="sg_comfort_setup_discard">Сбросить черновик</string>
++    <string name="sg_comfort_setup_disconnected">Сравнение устарело. Ничего не применено. Сначала загрузите текущие значения.</string>
++    <string name="sg_comfort_setup_reload">Загрузить текущие значения</string>
++    <string name="sg_comfort_setup_reloaded">Текущие значения загружены. Старый черновик сброшен.</string>
++    <string name="sg_comfort_setup_discarded">Черновик сброшен. Настройки не изменены.</string>
++    <string name="sg_comfort_setup_applied">Настройки доступности SafeGram применены.</string>
++    <string name="sg_comfort_setup_unchanged">Настройки не изменились.</string>
++    <string name="sg_comfort_setup_choose">Выбрать набор настроек</string>
++    <string name="sg_comfort_setup_selected">Набор: %1$s</string>
++    <string name="sg_comfort_setup_balanced">Настройки SafeGram по умолчанию</string>
++    <string name="sg_comfort_setup_balanced_detail">Предлагает значения по умолчанию для этих пяти параметров. Можно исключить любое изменение.</string>
++    <string name="sg_comfort_setup_low_motion">Меньше движения</string>
++    <string name="sg_comfort_setup_low_motion_detail">Предлагает выключить анимацию аватаров и принудительный снег. Сезонные украшения и остальные анимации не меняются.</string>
++    <string name="sg_comfort_setup_clear">Плотные поверхности и системный шрифт</string>
++    <string name="sg_comfort_setup_clear_detail">Предлагает системный шрифт и меньшую прозрачность. Движение и TalkBack не меняет.</string>
++    <string name="sg_comfort_setup_focus">Больше времени для TalkBack</string>
++    <string name="sg_comfort_setup_focus_detail">Предлагает задержку озвучивания ползунков 400 мс. Остальные четыре параметра не меняет.</string>
++    <string name="sg_comfort_setup_custom">Свои настройки</string>
++    <string name="sg_comfort_setup_custom_detail">Редактируйте черновик ниже. Переключатель меняет только своё предложенное значение.</string>
++    <string name="sg_comfort_setup_include">Включить это изменение</string>
++    <string name="sg_comfort_setup_outside">Этот набор не меняет параметр.</string>
++    <string name="sg_comfort_setup_same">Уже совпадает.</string>
++    <string name="sg_comfort_setup_switch_target">Будет: %1$s</string>
++    <string name="sg_comfort_setup_delay_choice">%1$s: %2$s</string>
++    <string name="sg_comfort_setup_undo">Отменить последнее применение</string>
++    <string name="sg_comfort_setup_undo_detail">Отмена доступна, пока открыт экран. Более свежие настройки не перезаписываются.</string>
++    <string name="sg_comfort_setup_undone">Прежние значения восстановлены. Остальные изменения сохранены.</string>
++    <string name="sg_comfort_setup_conflict">Эти параметры изменились после проверки: %1$s. Ничего не применено.</string>
++    <string name="sg_comfort_setup_undo_stale">Настройки изменились перед отменой. Ничего не перезаписано.</string>
++    <string name="sg_comfort_setup_undo_conflict">Более свежие изменения мешают отмене: %1$s. Ничего не перезаписано.</string>
++    <string name="sg_comfort_setup_unknown">Недоступно</string>
++    <string name="sg_comfort_setup_in_preset">В наборе: %1$s</string>
++    <string name="sg_comfort_setup_include_accessible">%1$s. Сейчас: %2$s. В наборе: %3$s. Будет: %4$s.</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_permission_matrix.xml
+@@ -0,0 +1,35 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramMatrixTitle">Матрица прав</string>
++    <string name="SafeGramMatrixInstalledSource">Установленные наборы</string>
++    <string name="SafeGramMatrixInstalledIntro">Здесь видны действующие права встроенных подсказок, инструментов черновика и оформления с учётом текущего режима разработчика. Исполняемые плагины в матрицу не входят.</string>
++    <string name="SafeGramMatrixRecipeSource">Выбранный локальный рецепт</string>
++    <string name="SafeGramMatrixRecipeInvalid">Не удалось прочитать запросы этого рецепта. Действующие права не изменились.</string>
++    <string name="SafeGramMatrixRecipeAppearance">Это готовый стиль оформления, а не набор прав. Здесь нет запросов на возможности для сравнения.</string>
++    <string name="SafeGramMatrixRecipeIntro">Ниже только действия, запрошенные рецептом. Их статусы относятся к установленному набору, а не к правам, которые получит рецепт после импорта.</string>
++    <string name="SafeGramMatrixGroup">Группа</string>
++    <string name="SafeGramMatrixAllGroups">Все группы</string>
++    <string name="SafeGramMatrixScreens">Хуки экранов</string>
++    <string name="SafeGramMatrixDrafts">Инструменты черновика</string>
++    <string name="SafeGramMatrixVisual">Оформление</string>
++    <string name="SafeGramMatrixFilter">Фильтр статуса</string>
++    <string name="SafeGramMatrixAllStatuses">Все статусы</string>
++    <string name="SafeGramMatrixEnabled">Включено</string>
++    <string name="SafeGramMatrixDisabled">Выключено</string>
++    <string name="SafeGramMatrixNotRequested">Не запрошено</string>
++    <string name="SafeGramMatrixNoData">Нет данных</string>
++    <string name="SafeGramMatrixSummary">Сводка прав</string>
++    <string name="SafeGramMatrixCounts">Включено: %1$d · Выключено: %2$d\nНе запрошено: %3$d · Нет данных: %4$d</string>
++    <string name="SafeGramMatrixIncomplete">Не все состояния получилось надёжно прочитать. «Нет данных» не означает ни запрет, ни разрешение.</string>
++    <string name="SafeGramMatrixEmptyTitle">Ничего не найдено</string>
++    <string name="SafeGramMatrixEmptyBody">В выбранном наборе нет возможностей с таким статусом. Выбери другой статус или сбрось фильтр.</string>
++    <string name="SafeGramMatrixReset">Сбросить фильтр</string>
++    <string name="SafeGramMatrixKey">Ключ: %1$s</string>
++    <string name="SafeGramMatrixClose">Закрыть</string>
++    <string name="SafeGramMatrixExplainEnabled">Установленный набор запрашивает эту возможность, и её право сейчас активно. Само действие может требовать ручного запуска.</string>
++    <string name="SafeGramMatrixExplainDisabled">Установленный набор запрашивает эту возможность, но сейчас она не разрешена.</string>
++    <string name="SafeGramMatrixExplainNotRequested">Текущий установленный набор не запрашивает эту возможность.</string>
++    <string name="SafeGramMatrixExplainNoData">Не удалось установить состояние действующих прав. Это не разрешение и не оценка безопасности.</string>
++    <string name="SafeGramMatrixImportWarning">Просмотр не импортирует рецепт и не выдаёт прав. Если позже решишь импортировать его, проверь разрешения заменяющего набора в отдельном экране установки.</string>
++    <string name="SafeGramMatrixDisplayOnly">Этот экран не меняет разрешения и не запускает плагины.</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_recipe_builder.xml
+@@ -0,0 +1,69 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramRecipeBuilderTitle">Конструктор наборов</string>
++    <string name="SafeGramRecipeBuilderStart">Собери правила без кода</string>
++    <string name="SafeGramRecipeBuilderBoundary">Выбирай только готовые правила. Этот экран не хранит черновик, не устанавливает наборы и не выдаёт разрешения.</string>
++    <string name="SafeGramRecipeBuilderSelectType">Выбрать тип набора</string>
++    <string name="SafeGramRecipeBuilderPreview">Предпросмотр текста</string>
++    <string name="SafeGramRecipeBuilderSearch">Поиск по названию и ключу</string>
++    <string name="SafeGramRecipeBuilderExample">Подставить пример</string>
++    <string name="SafeGramRecipeBuilderClear">Убрать выбранные поля</string>
++    <string name="SafeGramRecipeBuilderCurrentType">%1$s · %2$s</string>
++    <string name="SafeGramRecipeBuilderReady">Текст готов к предпросмотру.</string>
++    <string name="SafeGramRecipeBuilderNeedsRule">Добавь хотя бы одно действующее правило. Поле «Выключено» не считается действующим.</string>
++    <string name="SafeGramRecipeBuilderShowAll">Показать все поля</string>
++    <string name="SafeGramRecipeBuilderShowSelected">Показать выбранные поля</string>
++    <string name="SafeGramRecipeBuilderCounts">Поля: %1$d из %2$d.</string>
++    <string name="SafeGramRecipeBuilderNoneChosen">Пока ничего не выбрано. Открой все поля, чтобы добавить правило.</string>
++    <string name="SafeGramRecipeBuilderNoMatch">Нет полей по этому запросу.</string>
++    <string name="SafeGramRecipeBuilderValue">Значение: %1$s</string>
++    <string name="SafeGramRecipeBuilderRequired">Обязательное поле</string>
++    <string name="SafeGramRecipeBuilderChange">Изменить значение</string>
++    <string name="SafeGramRecipeBuilderChangeNamed">Изменить «%1$s»</string>
++    <string name="SafeGramRecipeBuilderSelected">%1$s · выбрано</string>
++    <string name="SafeGramRecipeBuilderCancel">Отмена</string>
++    <string name="SafeGramRecipeBuilderConfirmClear">Выбранные поля этого формата будут убраны из текста.</string>
++    <string name="SafeGramRecipeBuilderConfirmExample">Настройки этого формата заменятся встроенным примером. Другие форматы не изменятся.</string>
++    <string name="SafeGramRecipeBuilderStyle1">Оформление v1</string>
++    <string name="SafeGramRecipeBuilderStyle2">Оформление v2</string>
++    <string name="SafeGramRecipeBuilderStyle3">Оформление v3</string>
++    <string name="SafeGramRecipeBuilderHints">Подсказки экранов</string>
++    <string name="SafeGramRecipeBuilderDraft">Инструменты черновика</string>
++    <string name="SafeGramRecipeBuilderControls">Локальные настройки</string>
++    <string name="SafeGramRecipeBuilderOutline">Контур</string>
++    <string name="SafeGramRecipeBuilderHeader">Размытие шапки</string>
++    <string name="SafeGramRecipeBuilderMenu">Меню сообщений</string>
++    <string name="SafeGramRecipeBuilderTitleAlign">Расположение заголовка</string>
++    <string name="SafeGramRecipeBuilderSections">Форма секций</string>
++    <string name="SafeGramRecipeBuilderBubbleTail">Хвостик сообщения</string>
++    <string name="SafeGramRecipeBuilderEdited">Отметка об изменении</string>
++    <string name="SafeGramRecipeBuilderReplyColors">Цвета ответов</string>
++    <string name="SafeGramRecipeBuilderReplyEmoji">Эмодзи в ответах</string>
++    <string name="SafeGramRecipeBuilderReplyBackground">Фон ответа</string>
++    <string name="SafeGramRecipeBuilderOmit">Не добавлять в текст</string>
++    <string name="SafeGramRecipeBuilderOff">Выключено</string>
++    <string name="SafeGramRecipeBuilderOn">Включено</string>
++    <string name="SafeGramRecipeBuilderRequest">Запросить действие</string>
++    <string name="SafeGramRecipeBuilderHint">Показывать подсказку</string>
++    <string name="SafeGramRecipeBuilderTrim">Убирать пробелы по краям</string>
++    <string name="SafeGramRecipeBuilderGlare">С бликом</string>
++    <string name="SafeGramRecipeBuilderSolid">Сплошной</string>
++    <string name="SafeGramRecipeBuilderFade">Плавный переход</string>
++    <string name="SafeGramRecipeBuilderProgressive">Нарастающее размытие</string>
++    <string name="SafeGramRecipeBuilderGlass">Стеклянное</string>
++    <string name="SafeGramRecipeBuilderFlat">Обычное</string>
++    <string name="SafeGramRecipeBuilderCenter">По центру</string>
++    <string name="SafeGramRecipeBuilderAlignStart">С начала строки</string>
++    <string name="SafeGramRecipeBuilderRound">Скруглённые</string>
++    <string name="SafeGramRecipeBuilderCompact">Компактные</string>
++    <string name="SafeGramRecipeBuilderShow">Показывать</string>
++    <string name="SafeGramRecipeBuilderHide">Скрывать</string>
++    <string name="SafeGramRecipeBuilderIcon">Значком</string>
++    <string name="SafeGramRecipeBuilderText">Текстом</string>
++    <string name="SafeGramRecipeBuilderPreviewHelp">Это проверенный текст набора. Копирование не устанавливает его и не меняет разрешения.</string>
++    <string name="SafeGramRecipeBuilderCopy">Скопировать текст</string>
++    <string name="SafeGramRecipeBuilderCopied">Текст набора скопирован</string>
++    <string name="SafeGramRecipeBuilderCopyFailed">Не удалось скопировать текст</string>
++    <string name="SafeGramRecipeBuilderSource">Текст набора</string>
++    <string name="SafeGramRecipeBuilderCheckFailed">Не удалось проверить набор. Проверь выбранные поля или подставь пример.</string>
++</resources>
+--- /dev/null
++++ b/Tools/safegram/ComfortSetupTest.java
+@@ -0,0 +1,135 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++import io.safegram.appearance.ComfortSetup;
++import io.safegram.appearance.ComfortSetup.Delay;
++import io.safegram.appearance.ComfortSetup.Field;
++import io.safegram.appearance.ComfortSetup.Preset;
++import io.safegram.appearance.ComfortSetup.Result;
++import io.safegram.appearance.ComfortSetup.Values;
++import java.util.Set;
++
++public final class ComfortSetupTest {
++    private static final Values START = new Values(false, false, true, true, Delay.IMMEDIATE);
++    private static int checks;
++
++    public static void main(String[] args) {
++        for (Delay d : Delay.values()) check(Delay.fromMillis(d.millis) == d);
++        reject(() -> Delay.fromMillis(300));
++        reject(() -> START.withBoolean(Field.SLIDER_DELAY, true));
++
++        ComfortSetup session = new ComfortSetup(START, Preset.LOW_MOTION);
++        Host host = new Host(START);
++        var selected = session.plan(START);
++        check(selected.changedFields.equals(Set.of(Field.AVATAR_MOTION, Field.SNOW)));
++        check(!session.preview().get(0).included && session.preview().get(2).afterValue.equals("off"));
++        check(session.undoPlan(START) == null);
++        session.setSelected(Field.SNOW, false);
++        check(session.execute(selected, host) == Result.STALE && host.writes == 0);
++        session.setSelected(Field.SLIDER_DELAY, true); // Outside preset; ignored.
++        check(session.plan(START).changedFields.equals(Set.of(Field.AVATAR_MOTION)));
++        session.resetSelection();
++        check(session.plan(START).changedFields.equals(Set.of(Field.AVATAR_MOTION, Field.SNOW)));
++        session.setSelected(Field.SNOW, false);
++        var planned = session.plan(START);
++        // A later setting outside the approved subset stays pinned at its live value.
++        host.live = START.withDelay(Delay.STANDARD).withBoolean(Field.REDUCED_TRANSPARENCY, true);
++        check(session.execute(planned, host) == Result.APPLIED);
++        check(!host.live.avatarMotion && host.live.snow && host.live.reducedTransparency && host.live.delay == Delay.STANDARD);
++        check(session.undoPreview().size() == 1 && session.undoPreview().get(0).field == Field.AVATAR_MOTION);
++        check(session.execute(planned, host) == Result.STALE);
++        var undo = session.undoPlan(host.live);
++        host.live = host.live.withBoolean(Field.SNOW, false).withBoolean(Field.SYSTEM_FONTS, true);
++        check(session.execute(undo, host) == Result.UNDONE && !session.hasUndo());
++        check(host.live.avatarMotion && host.live.systemFonts && !host.live.snow && host.live.reducedTransparency);
++
++        session.reviewCurrent(START);
++        session.selectPreset(Preset.TALKBACK_FOCUS);
++        check(session.preview().get(4).afterValue.equals("400"));
++        var delay = session.plan(START);
++        host.live = START.withDelay(Delay.STANDARD);
++        check(session.execute(delay, host) == Result.STALE && host.writes == 2);
++        check(session.execute(session.plan(host.live), host) == Result.CONFLICT);
++        check(!session.hasUndo());
++        session.reviewCurrent(host.live);
++        host.fail = true;
++        check(session.execute(session.plan(host.live), host) == Result.STALE && !session.hasUndo());
++        host.fail = false;
++        check(session.execute(session.plan(host.live), host) == Result.APPLIED && host.live.delay == Delay.DELIBERATE);
++        var sliderUndo = session.undoPlan(host.live);
++        host.live = host.live.withDelay(Delay.IMMEDIATE);
++        check(session.execute(sliderUndo, host) == Result.STALE && session.hasUndo());
++        check(session.execute(session.undoPlan(host.live), host) == Result.CONFLICT);
++        host.live = host.live.withDelay(Delay.STANDARD); // Independently restored.
++        check(session.execute(session.undoPlan(host.live), host) == Result.UNDONE && host.writes == 3);
++        check(!session.hasUndo());
++
++        session.reviewCurrent(START);
++        session.selectPreset(Preset.CUSTOM);
++        check(session.plan(START).changedFields.isEmpty());
++        session.selectCustom(session.target().withBoolean(Field.SYSTEM_FONTS, true).withDelay(Delay.DELIBERATE));
++        session.setSelected(Field.SYSTEM_FONTS, false);
++        session.selectCustom(session.target().withBoolean(Field.SNOW, false));
++        check(session.plan(START).changedFields.equals(Set.of(Field.SLIDER_DELAY, Field.SNOW)));
++        session.selectCustom(session.target().withDelay(Delay.IMMEDIATE));
++        check(session.plan(START).changedFields.equals(Set.of(Field.SNOW)));
++        var foreign = new ComfortSetup(START, Preset.CUSTOM);
++        check(foreign.execute(session.plan(START), host) == Result.STALE);
++
++        int scenarios = 0;
++        for (int initialBits = 0; initialBits < 16; initialBits++) for (Delay initialDelay : Delay.values()) {
++            Values initial = values(initialBits, initialDelay);
++            for (Preset preset : Preset.values()) for (int editBits = 0; editBits < 16; editBits++) for (Delay editDelay : Delay.values()) {
++                Values changed = values(editBits, editDelay);
++                ComfortSetup sample = new ComfortSetup(initial, preset);
++                if (preset == Preset.CUSTOM) sample.selectCustom(initial.withDelay(Delay.DELIBERATE).withBoolean(Field.SNOW, false));
++                var plan = sample.plan(initial);
++                Host test = new Host(changed);
++                boolean conflict = false;
++                for (Field field : plan.changedFields) {
++                    int live = value(changed, field), before = value(initial, field), after = value(plan.requested, field);
++                    conflict |= live != before && live != after;
++                }
++                Result result = sample.execute(plan, test);
++                check((result == Result.STALE) == conflict);
++                for (Field field : Field.values()) {
++                    check(value(test.live, field) == (conflict || !plan.changedFields.contains(field)
++                        ? value(changed, field) : value(plan.requested, field)));
++                }
++                scenarios++;
++            }
++        }
++        System.out.println("ComfortSetup: " + checks + " checks passed, " + scenarios + " merge cases");
++    }
++
++    private static Values values(int bits, Delay delay) {
++        return new Values((bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0, (bits & 8) != 0, delay);
++    }
++
++    private static int value(Values v, Field field) {
++        switch (field) {
++            case SYSTEM_FONTS: return v.systemFonts ? 1 : 0;
++            case REDUCED_TRANSPARENCY: return v.reducedTransparency ? 1 : 0;
++            case AVATAR_MOTION: return v.avatarMotion ? 1 : 0;
++            case SNOW: return v.snow ? 1 : 0;
++            case SLIDER_DELAY: return v.delay.millis;
++            default: throw new AssertionError(field);
++        }
++    }
++    private static void check(boolean condition) { if (!condition) throw new AssertionError("check " + checks); checks++; }
++    private static void reject(Runnable action) {
++        try { action.run(); throw new AssertionError("invalid option accepted"); }
++        catch (IllegalArgumentException ok) { checks++; }
++    }
++    private static final class Host implements ComfortSetup.Access {
++        Values live;
++        boolean fail;
++        int writes;
++        Host(Values initial) { live = initial; }
++        @Override public Values current() { return live; }
++        @Override public boolean compareAndSet(Values expected, Values next) {
++            if (fail || !expected.equals(live)) return false;
++            live = next;
++            writes++;
++            return true;
++        }
++    }
++}
+--- /dev/null
++++ b/Tools/safegram/SafeRecipeBuilderTest.java
+@@ -0,0 +1,200 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe;
++
++import io.safegram.plugins.SafeAbilityPolicy;
++import io.safegram.plugins.SafeHookPolicy;
++import io.safegram.plugins.SafePluginReview;
++import io.safegram.plugins.SafeRecipeCodec;
++
++import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Objects;
++
++import static io.safegram.plugins.SafeRecipeCodec.Format.*;
++import static io.safegram.plugins.recipe.SafeRecipeBuilder.*;
++
++public final class SafeRecipeBuilderTest {
++    private static int checks;
++
++    private static void eq(Object expected, Object actual) {
++        checks++;
++        if (!Objects.equals(expected, actual)) throw new AssertionError("check " + checks + ": " + expected + " != " + actual);
++    }
++
++    private static void immutable(Runnable operation) {
++        try {
++            operation.run();
++            throw new AssertionError("model leaked a mutable view");
++        } catch (UnsupportedOperationException expected) { checks++; }
++    }
++
++    private static boolean visual(SafeRecipeCodec.Format format) {
++        return format == VISUAL_V1 || format == VISUAL_V2 || format == VISUAL_V3;
++    }
++
++    private static Field field(Snapshot snapshot, String key) {
++        for (Field field : snapshot.fields) if (key.equals(field.key)) return field;
++        throw new AssertionError("field not in schema: " + key);
++    }
++
++    private static void validated(Snapshot snapshot) {
++        eq(true, snapshot.ready());
++        eq(Warning.NONE, snapshot.warning);
++        eq(true, snapshot.canonicalText.endsWith("\n"));
++        eq(false, snapshot.canonicalText.endsWith("\n\n"));
++        eq(false, snapshot.canonicalText.contains("\r"));
++        eq(snapshot.canonicalText, new String(snapshot.utf8(), StandardCharsets.UTF_8));
++        eq(true, snapshot.utf8().length <= snapshot.format.maxChars);
++        SafeRecipeCodec.Result checked = SafeRecipeCodec.preflight(snapshot.canonicalText);
++        eq(true, checked.valid());
++        eq(snapshot.format, checked.format);
++        eq(snapshot.canonicalText, checked.canonicalText);
++        long reviewed = SafePluginReview.inspect(snapshot.utf8(), true);
++        if (visual(snapshot.format)) {
++            eq(true, SafePluginReview.isVisualResult(reviewed));
++        } else if (snapshot.format == HOOKS_V1) {
++            long fields = SafeHookPolicy.fromReview(reviewed);
++            eq(snapshot.activeCount, Long.bitCount(fields));
++            eq(0L, SafeHookPolicy.approvedMask(fields, 0));
++        } else {
++            SafeAbilityPolicy.Group group = snapshot.format == TOOLS_V1 ?
++                    SafeAbilityPolicy.Group.DRAFT : SafeAbilityPolicy.Group.VISUAL;
++            long fields = group.fromReview(reviewed);
++            eq(snapshot.activeCount, Long.bitCount(fields));
++            eq(0L, group.approved(fields, 0));
++        }
++    }
++
++    private static void formatsAndCatalogs() {
++        eq(List.of(VISUAL_V1, VISUAL_V2, VISUAL_V3, HOOKS_V1, TOOLS_V1, CONTROLS_V1), formats());
++        eq(VISUAL_V3, new SafeRecipeBuilder().snapshot().format);
++        eq(VISUAL_V3, new SafeRecipeBuilder(null).snapshot().format);
++        immutable(() -> formats().clear());
++
++        for (var format : formats()) {
++            SafeRecipeBuilder builder = new SafeRecipeBuilder(format);
++            Snapshot first = builder.snapshot();
++            eq(0L, first.revision);
++            eq(format, first.format);
++            eq(false, first.canClear);
++            eq(false, builder.setFormat(format));
++            eq(false, builder.setFormat(null));
++            eq(false, builder.setValue(null, "off"));
++            eq(false, builder.setValue("python", "request"));
++            eq(false, builder.setValue("dex", "request"));
++            eq(false, builder.setValue("account_username", "request"));
++            eq(false, builder.setValue("session_status", "request"));
++            eq(false, builder.setValue("network_probe", "request"));
++            eq(0L, builder.snapshot().revision);
++            immutable(() -> first.fields.clear());
++            immutable(() -> first.fields.get(0).allowedValues.clear());
++
++            if (visual(format)) {
++                eq(first.fields.size(), first.activeCount);
++                eq(SafeRecipeCodec.template(format), first.canonicalText);
++                eq(false, builder.bulkDeselect());
++                eq(false, builder.reset());
++                validated(first);
++            } else {
++                eq(Warning.EMPTY_SELECTION, first.warning);
++                eq(0, first.activeCount);
++                eq(null, first.canonicalText);
++                eq(null, first.utf8());
++                eq(false, builder.bulkDeselect());
++            }
++            var catalog = SafeRecipeCodec.fields(format);
++            eq(new ArrayList<>(catalog.keySet()), first.fields.stream().map(f -> f.key).toList());
++            for (Field field : first.fields) {
++                eq(catalog.get(field.key), field.allowedValues);
++                eq(visual(format), field.required);
++                eq(false, builder.setValue(field.key, "unsupported"));
++                eq(false, builder.setValue(field.key, "hint\nopen_chats=hint"));
++                if (visual(format)) eq(false, builder.setValue(field.key, null));
++                builder.setValue(field.key, field.allowedValues.get(0));
++            }
++            Snapshot all = builder.snapshot();
++            eq(all.fields.size(), all.activeCount);
++            validated(all);
++            for (Field option : all.fields) {
++                eq(true, builder.setValue(option.key, option.allowedValues.get(1)));
++                Snapshot changed = builder.snapshot();
++                eq(option.allowedValues.get(1), field(changed, option.key).value);
++                validated(changed);
++                eq(true, builder.setValue(option.key, option.allowedValues.get(0)));
++            }
++            eq(all.canonicalText, builder.snapshot().canonicalText);
++            eq(true, builder.reset());
++            eq(SafeRecipeCodec.template(format), builder.snapshot().canonicalText);
++        }
++    }
++
++    private static void optionalEdits() {
++        SafeRecipeBuilder builder = new SafeRecipeBuilder(HOOKS_V1);
++        eq(true, builder.setValue("open_chat", "off"));
++        Snapshot off = builder.snapshot();
++        eq(Warning.EMPTY_SELECTION, off.warning);
++        eq(0, off.activeCount);
++        eq(true, off.canClear);
++        eq("off", field(off, "open_chat").value);
++        eq(null, off.canonicalText);
++        eq(false, builder.setValue("open_chat", "off"));
++        eq(false, builder.setValue("draft_preview", "hint"));
++        eq(false, builder.setValue("open_chat", "trim"));
++        eq(1L, builder.snapshot().revision);
++        eq(true, builder.setValue("draft_preview", "trim"));
++        eq(true, builder.setValue("open_contacts", "hint"));
++        Snapshot active = builder.snapshot();
++        eq("safegram-hooks-v1\nopen_chat=off\ndraft_preview=trim\nopen_contacts=hint\n", active.canonicalText);
++        eq(2, active.activeCount);
++        eq(3L, active.revision);
++        validated(active);
++        byte[] mutable = active.utf8();
++        mutable[0] = '?';
++        eq((byte) 's', active.utf8()[0]);
++
++        eq(true, builder.setValue("open_chat", null));
++        eq(null, field(builder.snapshot(), "open_chat").value);
++        eq("off", field(active, "open_chat").value);
++        eq(false, builder.setValue("open_chat", null));
++        eq(true, builder.bulkDeselect());
++        eq(Warning.EMPTY_SELECTION, builder.snapshot().warning);
++        eq(false, builder.snapshot().canClear);
++        eq(false, builder.bulkDeselect());
++        eq(true, builder.reset());
++        eq(Warning.NONE, builder.snapshot().warning);
++        eq(SafeRecipeCodec.template(HOOKS_V1), builder.snapshot().canonicalText);
++    }
++
++    private static void independentFormats() {
++        SafeRecipeBuilder builder = new SafeRecipeBuilder(TOOLS_V1);
++        eq(true, builder.setValue("task_progress", "request"));
++        Snapshot tools = builder.snapshot();
++        eq(true, builder.setFormat(CONTROLS_V1));
++        eq(null, builder.snapshot().canonicalText);
++        eq(false, builder.setValue("task_progress", "request"));
++        eq(true, builder.setValue("numbers_exact", "request"));
++        Snapshot controls = builder.snapshot();
++        validated(controls);
++        eq(true, builder.setFormat(VISUAL_V3));
++        eq(true, builder.setValue("edited", "icon"));
++        Snapshot visual = builder.snapshot();
++        validated(visual);
++        eq(true, builder.setFormat(TOOLS_V1));
++        eq(tools.canonicalText, builder.snapshot().canonicalText);
++        eq("safegram-tools-v1\ntask_progress=request\n", tools.canonicalText);
++        eq(true, builder.bulkDeselect());
++        eq(Warning.EMPTY_SELECTION, builder.snapshot().warning);
++        eq(true, builder.setFormat(CONTROLS_V1));
++        eq(controls.canonicalText, builder.snapshot().canonicalText);
++        eq(true, builder.setFormat(VISUAL_V3));
++        eq(visual.canonicalText, builder.snapshot().canonicalText);
++    }
++
++    public static void main(String[] args) {
++        formatsAndCatalogs();
++        optionalEdits();
++        independentFormats();
++        System.out.println("SafeRecipeBuilder: " + checks + " checks passed");
++    }
++}
+--- /dev/null
++++ b/Tools/safegram/permission-readiness-test/SafePermissionReadinessTest.java
+@@ -0,0 +1,131 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import io.safegram.plugins.SafeAbilityPolicy.Group;
++import io.safegram.plugins.SafePermissionReadiness.Capability;
++import io.safegram.plugins.SafePermissionReadiness.Pack;
++import io.safegram.plugins.SafePermissionReadiness.Quality;
++import io.safegram.plugins.SafePermissionReadiness.Report;
++import io.safegram.plugins.SafePermissionReadiness.State;
++import io.safegram.plugins.SafePermissionReadiness.Status;
++
++import java.util.List;
++import java.util.Random;
++
++public final class SafePermissionReadinessTest {
++    private static int checks;
++
++    private static void check(boolean ok, String name) {
++        checks++;
++        if (!ok) throw new AssertionError(name);
++    }
++
++    private static void assertTotals(Report report, long selected, int supportedCount) {
++        check(report.selectedCount == Long.bitCount(selected) && report.rows.size() == supportedCount
++                && report.selectedCount == report.activeCount + report.disabledCount
++                + report.unconfiguredCount + report.unsupportedCount + report.unavailableCount,
++                "selected partition is total and exclusive");
++    }
++
++    private static void verifyCatalog(Pack pack) {
++        List<Capability> choices = SafePermissionReadiness.choices(pack);
++        long supported = SafePermissionReadiness.supportedMask(pack);
++        long rebuilt = 0;
++        for (int i = 0; i < choices.size(); i++) {
++            Capability entry = choices.get(i);
++            if (pack == Pack.SCREENS) {
++                SafeHookPolicy.Event event = SafeHookPolicy.Event.values()[i];
++                check(entry.index == event.ordinal() && entry.bit == event.bit && entry.key.equals(event.key),
++                        "screen index is resolver index");
++            } else {
++                Group group = pack == Pack.DRAFTS ? Group.DRAFT : Group.VISUAL;
++                check(entry.index == i && entry.key.equals(group.key(i)) && entry.bit == (1L << i),
++                        "ability index is resolver index");
++            }
++            check((rebuilt & entry.bit) == 0, "no colliding catalog bits");
++            rebuilt |= entry.bit;
++        }
++        check(rebuilt == supported && Long.bitCount(rebuilt) == choices.size(), "catalog mask and rows agree");
++        Report active = SafePermissionReadiness.inspect(pack, supported, State.of(pack, supported, supported));
++        check(active.activeCount == choices.size() && active.quality == Quality.COMPLETE, "all known bits");
++        Report disabled = SafePermissionReadiness.inspect(pack, supported, State.of(pack, supported, 0));
++        check(disabled.disabledCount == choices.size() && disabled.activeCount == 0, "all selected but disabled");
++        Report absent = SafePermissionReadiness.inspect(pack, supported, State.of(pack, 0, 0));
++        check(absent.unconfiguredCount == choices.size() && absent.quality == Quality.COMPLETE, "absent but available");
++        Report unavailable = SafePermissionReadiness.inspect(pack, -1L, null);
++        check(unavailable.quality == Quality.UNAVAILABLE && unavailable.unavailableCount == choices.size()
++                && unavailable.unsupportedCount == 64 - choices.size(), "known choices in an unreadable state");
++        assertTotals(unavailable, -1L, choices.size());
++        Report empty = SafePermissionReadiness.inspect(pack, 0, State.of(pack, supported, supported));
++        check(empty.rows.isEmpty() && empty.selectedCount == 0 && empty.activeCount == 0, "never auto-select active");
++        try {
++            active.rows.clear();
++            throw new AssertionError("mutable rows");
++        } catch (UnsupportedOperationException expected) { checks++; }
++        try {
++            choices.clear();
++            throw new AssertionError("mutable catalog");
++        } catch (UnsupportedOperationException expected) { checks++; }
++    }
++
++    private static void partitions(Pack pack, Random random) {
++        long supported = SafePermissionReadiness.supportedMask(pack);
++        for (int i = 0; i < 24; i++) {
++            long chosen = random.nextLong();
++            long configured = random.nextLong() & supported;
++            long enabled = random.nextLong() & configured;
++            long known = chosen & supported;
++            Report report = SafePermissionReadiness.inspect(pack, chosen, State.of(pack, configured, enabled));
++            assertTotals(report, chosen, Long.bitCount(known));
++            check(report.quality == Quality.COMPLETE && report.activeCount == Long.bitCount(chosen & enabled)
++                    && report.disabledCount == Long.bitCount(chosen & configured & ~enabled)
++                    && report.unconfiguredCount == Long.bitCount(known & ~configured)
++                    && report.unsupportedCount == Long.bitCount(chosen & ~supported) && report.unavailableCount == 0,
++                    "partition counts match effective state");
++            int previous = -1;
++            long seen = 0;
++            for (SafePermissionReadiness.Row row : report.rows) {
++                long bit = row.capability.bit;
++                if (row.capability.index <= previous || (known & bit) == 0) throw new AssertionError("unstable row order");
++                previous = row.capability.index;
++                seen |= bit;
++                Status expected = (enabled & bit) != 0 ? Status.ACTIVE : (configured & bit) != 0
++                        ? Status.DISABLED : Status.UNCONFIGURED;
++                if (row.status != expected) throw new AssertionError("row result does not match partition");
++            }
++            check(seen == known, "exact selected capability identities");
++        }
++    }
++
++    public static void main(String[] ignored) {
++        for (Pack pack : Pack.values()) {
++            verifyCatalog(pack);
++            partitions(pack, new Random(3307 + pack.ordinal()));
++        }
++        long highest = SafeHookPolicy.Event.FOLDER_INVITE.bit;
++        long unsupported = (1L << 62) | Long.MIN_VALUE;
++        Report mixed = SafePermissionReadiness.inspect(Pack.SCREENS, highest | 3 | unsupported,
++                State.of(Pack.SCREENS, highest | 1, highest));
++        assertTotals(mixed, highest | 3 | unsupported, 3);
++        check(mixed.rows.get(0).status == Status.DISABLED && mixed.rows.get(1).status == Status.UNCONFIGURED
++                && mixed.rows.get(2).status == Status.ACTIVE, "bit above 31 is not truncated");
++        check(mixed.unsupportedCount == 2 && mixed.quality == Quality.COMPLETE,
++                "unknown selections counted separately from readable state");
++
++        for (State invalid : List.of(State.of(Pack.SCREENS, 1, 3), State.of(Pack.SCREENS, 1 | unsupported, 1),
++                State.of(Pack.SCREENS, 1, 1 | unsupported), State.of(Pack.DRAFTS, 1, 1))) {
++            Report report = SafePermissionReadiness.inspect(Pack.SCREENS, 1 | unsupported, invalid);
++            check(report.quality == Quality.INCONSISTENT && report.rows.size() == 1
++                    && report.rows.get(0).status == Status.UNAVAILABLE && report.unsupportedCount == 2
++                    && report.activeCount == 0 && report.disabledCount == 0 && report.unconfiguredCount == 0,
++                    "wrong-group, stale or version-invalid masks fail closed");
++            assertTotals(report, 1 | unsupported, 1);
++        }
++        check(SafePermissionReadiness.inspect(Pack.DRAFTS, 1, State.of(1, 1)).rows.get(0).status == Status.ACTIVE,
++                "raw pair adapter for a trusted single-pack host");
++        Report unsupportedOnly = SafePermissionReadiness.inspect(Pack.VISUAL, Long.MIN_VALUE, null);
++        check(unsupportedOnly.rows.isEmpty() && unsupportedOnly.unsupportedCount == 1
++                && unsupportedOnly.unavailableCount == 0, "opaque unsupported selection never invents a capability");
++        System.out.println("SafeGram permission readiness: " + checks + " checks passed");
++    }
++}
+--- /dev/null
++++ b/Tools/safegram/permission-readiness-test/check.sh
+@@ -0,0 +1,13 @@
++#!/usr/bin/env bash
++# SPDX-License-Identifier: GPL-3.0-or-later
++set -eu
++here=$(cd "$(dirname "$0")" && pwd)
++root=$(cd "$here/../../.." && pwd)
++src="$root/TMessagesProj/src/main/java/io/safegram/plugins"
++out=$(mktemp -d)
++trap 'rm -rf -- "$out"' EXIT
++if command -v javac >/dev/null; then compiler=(javac); else compiler=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
++"${compiler[@]}" -encoding UTF-8 -d "$out" \
++    "$src/"{SafeAbilityPolicy,SafeDraftTools,SafeHookPolicy,SafeVisualCapabilities,SafePermissionReadiness}.java \
++    "$here/SafePermissionReadinessTest.java"
++java -cp "$out" io.safegram.plugins.SafePermissionReadinessTest
+--- /dev/null
++++ b/Tools/safegram-tests/ComfortSetupReviewTest.kt
+@@ -0,0 +1,32 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.appearance
++
++import io.safegram.appearance.ComfortSetup.Delay
++import io.safegram.appearance.ComfortSetup.Field
++import io.safegram.appearance.ComfortSetup.Preset
++import io.safegram.appearance.ComfortSetup.Values
++
++fun main() {
++    val baseline = Values(false, false, true, true, Delay.STANDARD)
++    val model = ComfortSetup(baseline, Preset.CUSTOM)
++    check(ComfortSetupReview.selectedCount(model.preview()) == 0)
++    check(ComfortSetupReview.rows(model.preview(), model.plan(baseline)).isEmpty())
++
++    model.selectCustom(model.target().withDelay(Delay.DELIBERATE))
++    check(ComfortSetupReview.selectedCount(model.preview()) == 1)
++    val approved = ComfortSetupReview.rows(model.preview(), model.plan(baseline))
++    check(approved.map { it.field } == listOf(Field.SLIDER_DELAY))
++    check(approved.single().beforeValue == "200" && approved.single().afterValue == "400")
++    val alreadyApplied = baseline.withDelay(Delay.DELIBERATE)
++    check(ComfortSetupReview.rows(model.preview(), model.plan(alreadyApplied)).isEmpty())
++    val editedExternally = baseline.withDelay(Delay.IMMEDIATE)
++    val conflict = model.plan(editedExternally)
++    check(conflict.conflicts == setOf(Field.SLIDER_DELAY))
++    check(ComfortSetupReview.rows(model.preview(), conflict).isEmpty())
++
++    model.selectPreset(Preset.LOW_MOTION)
++    model.setSelected(Field.SNOW, false)
++    check(ComfortSetupReview.selectedCount(model.preview()) == 1)
++    check(ComfortSetupReview.rows(model.preview(), model.plan(baseline)).map { it.field } == listOf(Field.AVATAR_MOTION))
++    println("PASS: 10 exact consent-scope checks for neutral/manual/preset, external no-op and changed-value conflict")
++}
+--- /dev/null
++++ b/Tools/safegram-tests/SafeGramRecipeBuilderFilterTest.kt
+@@ -0,0 +1,30 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe
++
++import io.safegram.plugins.SafeRecipeCodec.Format
++
++fun main() {
++    val builder = SafeRecipeBuilder(Format.TOOLS_V1)
++    val all = builder.snapshot().fields
++    fun select(query: String, checked: Boolean = false) =
++        SafeGramRecipeBuilderFilter.select(builder.snapshot().fields, query, checked) {
++            if (it.key == "word_count") "Подсчёт слов" else it.key
++        }
++    check(select("").map { it.key } == all.map { it.key })
++    check(select("ПОДСЧЕТ word").single().key == "word_count")
++    check(select("　подсчёт　  слов　").single().key == "word_count")
++    check(select("does_not_exist").isEmpty())
++    check(select("", true).isEmpty())
++    check(builder.setValue("word_count", "off"))
++    check(select("", true).single().value == "off")
++    check(!builder.snapshot().ready())
++    check(builder.setValue("word_count", "request"))
++    check(select("word_count", true).single().value == "request")
++    check(builder.snapshot().ready())
++    check(builder.setFormat(Format.VISUAL_V3))
++    check(select("", true).isNotEmpty())
++    check(select("", true).all { it.required })
++    check(builder.setFormat(Format.TOOLS_V1))
++    check(select("word_count", true).single().value == "request")
++    println("builder filters: matching localized/key terms, normalization, omitted versus off, order, per-format selection")
++}
+--- /dev/null
++++ b/Tools/safegram-tests/check-safegram-recipe-builder-ui.sh
+@@ -0,0 +1,14 @@
++#!/usr/bin/env bash
++# SPDX-License-Identifier: GPL-3.0-or-later
++set -euo pipefail
++here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
++root="$(cd "$here/../.." && pwd)"
++code="$root/TMessagesProj/src/main/java/io/safegram/plugins"
++out="$(mktemp -d)"
++trap 'rm -rf "$out"' EXIT
++java -m jdk.compiler/com.sun.tools.javac.Main -encoding UTF-8 -d "$out" \
++    "$code"/{SafeAbilityPolicy,SafeDraftTools,SafeHookPolicy,SafeVisualCapabilities,SafeVisualPolicy,SafeRecipeCodec}.java \
++    "$code/recipe/SafeRecipeBuilder.java"
++kotlinc -classpath "$out" -include-runtime -d "$out/check.jar" \
++    "$code/recipe/SafeGramRecipeBuilderFilter.kt" "$here/SafeGramRecipeBuilderFilterTest.kt"
++java -cp "$out:$out/check.jar" io.safegram.plugins.recipe.SafeGramRecipeBuilderFilterTestKt
