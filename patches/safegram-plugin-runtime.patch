@@ -1,8 +1,10 @@
 diff --git a/TMessagesProj/build.gradle b/TMessagesProj/build.gradle
-index 0b5fed221cc0688ee73eaeac2dee01de326a7fce..8c00f8b5876a17a1c2b6c436b2cb69aa1dbc8614 100644
+index 0b5fed221cc0688ee73eaeac2dee01de326a7fce..e0c814fdf06f53ad3aab0dd03c668b36efe23b1a 100644
 --- a/TMessagesProj/build.gradle
 +++ b/TMessagesProj/build.gradle
-@@ -2,6 +2,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+@@ -1,7 +1,9 @@
++import javax.inject.Inject
+ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
  
  plugins {
      id 'com.android.application'
@@ -10,7 +12,7 @@ index 0b5fed221cc0688ee73eaeac2dee01de326a7fce..8c00f8b5876a17a1c2b6c436b2cb69aa
      id 'org.jetbrains.kotlin.plugin.serialization'
      id 'com.google.devtools.ksp'
      id 'androidx.baselineprofile'
-@@ -113,7 +114,6 @@ android {
+@@ -113,7 +115,6 @@ android {
  
      defaultConfig {
          buildConfigField 'long', 'SAFEGRAM_PLUGIN_CHANNEL_ID', channelId + 'L'
@@ -18,7 +20,7 @@ index 0b5fed221cc0688ee73eaeac2dee01de326a7fce..8c00f8b5876a17a1c2b6c436b2cb69aa
          def safegramPreview = providers.gradleProperty('safegramPreview').orElse('false').get() == 'true'
          applicationId = safegramPreview ? (APP_PACKAGE + '.preview') : APP_PACKAGE
          manifestPlaceholders.safegramAppLabel = safegramPreview ? 'SafeGram Preview' : '@string/exteraAppName'
-@@ -149,7 +149,7 @@ android {
+@@ -149,7 +150,7 @@ android {
      }
  
      androidResources {
@@ -27,7 +29,7 @@ index 0b5fed221cc0688ee73eaeac2dee01de326a7fce..8c00f8b5876a17a1c2b6c436b2cb69aa
          // SafeGram strings use Android resources, not the generated Telegram catalogs.
          localeFilters += ["zz", "ru"]
      }
-@@ -206,10 +206,6 @@ android {
+@@ -206,10 +207,6 @@ android {
  
      buildTypes {
          debug {
@@ -38,7 +40,7 @@ index 0b5fed221cc0688ee73eaeac2dee01de326a7fce..8c00f8b5876a17a1c2b6c436b2cb69aa
              debuggable false
              jniDebuggable false
              signingConfig signingConfigs.debug
-@@ -317,7 +313,7 @@ androidComponents {
+@@ -317,7 +314,7 @@ androidComponents {
  
      onVariants(selector().all()) { variant ->
          variant.packaging.jniLibs.excludes.addAll([
@@ -47,7 +49,7 @@ index 0b5fed221cc0688ee73eaeac2dee01de326a7fce..8c00f8b5876a17a1c2b6c436b2cb69aa
          ])
          def appTypeFlavorName = variant.productFlavors.find { it.first == "appType" }?.second
          def apiFlavorName = variant.productFlavors.find { it.first == "minApi" }?.second
-@@ -338,7 +334,34 @@ androidComponents {
+@@ -338,7 +335,52 @@ androidComponents {
      }
  }
  
@@ -68,18 +70,36 @@ index 0b5fed221cc0688ee73eaeac2dee01de326a7fce..8c00f8b5876a17a1c2b6c436b2cb69aa
 +    canBeResolved = true
 +}
 +dependencies.add(safegramStdlib.name, "com.chaquo.python:target:3.11.17-0:stdlib@zip")
-+def safegramPythonAssets = tasks.register("safegramPythonAssets", Sync) {
-+    from({ zipTree(safegramStdlib.singleFile) }) {
-+        include "**/*.py"
-+        into "safegram_python"
++abstract class SafeGramPythonAssets extends DefaultTask {
++    @Inject abstract ArchiveOperations getArchives()
++    @Inject abstract FileSystemOperations getFiles()
++    @InputFile @PathSensitive(PathSensitivity.NONE) abstract RegularFileProperty getStdlib()
++    @InputFile @PathSensitive(PathSensitivity.NONE) abstract RegularFileProperty getEntry()
++    @OutputDirectory abstract DirectoryProperty getAssetsDirectory()
++
++    @TaskAction void generate() {
++        def sources = archives.zipTree(stdlib.get().asFile)
++        files.sync {
++            into assetsDirectory.get().asFile
++            from(sources) {
++                include "**/*.py"
++                into "safegram_python"
++            }
++            from(entry.get().asFile) { into "safegram_python" }
++        }
 +    }
-+    from("src/main/python") {
-+        include "safegram_entry.py"
-+        into "safegram_python"
-+    }
-+    into layout.buildDirectory.dir("generated/safegramPython/assets")
 +}
-+android.sourceSets.main.assets.srcDir(safegramPythonAssets)
++
++androidComponents {
++    onVariants(selector().all()) { variant ->
++        def generateAssets = tasks.register("generate${variant.name.capitalize()}SafeGramPythonAssets",
++                SafeGramPythonAssets) {
++            stdlib.set(layout.file(safegramStdlib.elements.map { files -> files.first().asFile }))
++            entry.set(layout.projectDirectory.file("src/main/python/safegram_entry.py"))
++        }
++        variant.sources.assets.addGeneratedSourceDirectory(generateAssets, { it.assetsDirectory })
++    }
++}
  
  repositories {
      maven {
