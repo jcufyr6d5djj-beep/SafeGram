@@ -1,0 +1,323 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginDocumentName.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginDocumentName.java
+new file mode 100644
+index 0000000..6bc1eb8
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginDocumentName.java
+@@ -0,0 +1,23 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import android.database.Cursor;
++import android.provider.OpenableColumns;
++import java.util.function.Supplier;
++
++/** Read only the provider's explicit display name; a URI path is not a file name. */
++final class SafePluginDocumentName {
++    private SafePluginDocumentName() {}
++
++    static String read(Supplier<Cursor> query) {
++        try (Cursor row = query.get()) {
++            if (row == null || !row.moveToFirst()) return null;
++            int column = row.getColumnIndex(OpenableColumns.DISPLAY_NAME);
++            if (column < 0 || row.isNull(column)) return null;
++            String name = row.getString(column);
++            return name == null || name.trim().isEmpty() ? null : name;
++        } catch (RuntimeException unavailable) {
++            return null;
++        }
++    }
++}
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java
+index 552725b..7a0e01a 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java
+@@ -6,7 +6,6 @@ import android.content.Context;
+ import android.content.Intent;
+ import android.content.ServiceConnection;
+ import android.content.res.AssetFileDescriptor;
+-import android.database.Cursor;
+ import android.net.Uri;
+ import android.provider.OpenableColumns;
+ import android.os.Build;
+@@ -61,10 +60,18 @@ public final class SafeVisualPluginClient {
+         void accept(long result, PluginProgram program, SafePluginReceipt.Entry receipt);
+     }
+ 
++    /** Host metadata only: AVAILABLE is not a verdict about the name or contents. */
++    public enum DocumentNameStatus { NOT_CHECKED, AVAILABLE, UNAVAILABLE }
++
++    public interface DocumentReview {
++        void accept(long result, PluginProgram program, SafePluginReceipt.Entry receipt, DocumentNameStatus documentName);
++    }
++
+     /** fromPinnedChannel is the existing attachment/context provenance result, not file metadata. */
+     public static void inspectVisualOrExteraWithReceipt(Context context, File file, String name,
+             boolean fromPinnedChannel, ReceiptReview done) {
+-        validateInput(context, () -> readFile(file), true, null, () -> name, true, fromPinnedChannel, done);
++        validateInput(context, () -> readFile(file), true, null, () -> name, true, fromPinnedChannel,
++                (result, program, receipt, documentName) -> done.accept(result, program, receipt));
+     }
+ 
+     public static void inspectLegacy(Context context, File file, String name, Review done) {
+@@ -73,23 +80,25 @@ public final class SafeVisualPluginClient {
+ 
+     private static String displayName(Context app, Uri uri, CancellationSignal signal) {
+         if (uri == null || !"content".equals(uri.getScheme())) return null;
+-        try (Cursor row = app.getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME},
+-                null, null, null, signal)) {
+-            return row != null && row.moveToFirst() ? row.getString(0) : null;
+-        } catch (RuntimeException unavailable) {
+-            return null;
+-        }
++        return SafePluginDocumentName.read(() -> app.getContentResolver().query(uri,
++                new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null, signal));
+     }
+ 
+     public static void validateDocument(Context context, Uri uri, Review done) {
+-        validateDocument(context, uri, false, (result, program, receipt) -> done.accept(result, program));
++        validateDocument(context, uri, false, (result, program, receipt, documentName) -> done.accept(result, program));
+     }
+ 
+     public static void validateDocumentWithReceipt(Context context, Uri uri, ReceiptReview done) {
++        reviewDocumentWithReceipt(context, uri,
++                (result, program, receipt, documentName) -> done.accept(result, program, receipt));
++    }
++
++    /** An unavailable document name does not suppress an otherwise valid static result. */
++    public static void reviewDocumentWithReceipt(Context context, Uri uri, DocumentReview done) {
+         validateDocument(context, uri, true, done);
+     }
+ 
+-    private static void validateDocument(Context context, Uri uri, boolean captureReceipt, ReceiptReview done) {
++    private static void validateDocument(Context context, Uri uri, boolean captureReceipt, DocumentReview done) {
+         final Context app = context.getApplicationContext();
+         final CancellationSignal signal = new CancellationSignal();
+         validateInput(app, () -> {
+@@ -109,15 +118,15 @@ public final class SafeVisualPluginClient {
+     private static void validateInput(Context context, Supplier<byte[]> reader, boolean allowAppearance,
+                                       CancellationSignal signal, Supplier<String> fileName, Review done) {
+         validateInput(context, reader, allowAppearance, signal, fileName, false, false,
+-                (result, program, receipt) -> done.accept(result, program));
++                (result, program, receipt, documentName) -> done.accept(result, program));
+     }
+ 
+     private static void validateInput(Context context, Supplier<byte[]> reader, boolean allowAppearance,
+                                       CancellationSignal signal, Supplier<String> fileName,
+-                                      boolean captureReceipt, boolean fromPinnedChannel, ReceiptReview done) {
++                                      boolean captureReceipt, boolean fromPinnedChannel, DocumentReview done) {
+         final Context app = context.getApplicationContext();
+         if (Build.VERSION.SDK_INT < 28 || !BUSY.compareAndSet(false, true)) {
+-            UI.post(() -> done.accept(SafePluginReview.UNAVAILABLE, null, null));
++            UI.post(() -> done.accept(SafePluginReview.UNAVAILABLE, null, null, DocumentNameStatus.NOT_CHECKED));
+             return;
+         }
+         ReadJob job = new ReadJob(app, done, allowAppearance, signal, captureReceipt, fromPinnedChannel);
+@@ -152,12 +161,15 @@ public final class SafeVisualPluginClient {
+         final PluginProgram program;
+         final SafePluginReceipt.Candidate candidate;
+         final boolean manifest;
++        final DocumentNameStatus documentName;
+ 
+-        Prepared(byte[] bytes, PluginProgram program, SafePluginReceipt.Candidate candidate, boolean manifest) {
++        Prepared(byte[] bytes, PluginProgram program, SafePluginReceipt.Candidate candidate, boolean manifest,
++                 DocumentNameStatus documentName) {
+             this.bytes = bytes;
+             this.program = program;
+             this.candidate = candidate;
+             this.manifest = manifest;
++            this.documentName = documentName;
+         }
+ 
+         boolean canIsolate() { return bytes != null && bytes.length <= SafePluginReview.MAX_BYTES; }
+@@ -170,7 +182,7 @@ public final class SafeVisualPluginClient {
+ 
+     private static final class ReadJob {
+         private final Context app;
+-        private ReceiptReview done;
++        private DocumentReview done;
+         private final boolean allowAppearance;
+         private final CancellationSignal signal;
+         private final boolean captureReceipt, fromPinnedChannel;
+@@ -179,7 +191,7 @@ public final class SafeVisualPluginClient {
+         private final Runnable timeout = this::onDeadline;
+         private Exchange exchange;
+ 
+-        private ReadJob(Context app, ReceiptReview done, boolean allowAppearance, CancellationSignal signal,
++        private ReadJob(Context app, DocumentReview done, boolean allowAppearance, CancellationSignal signal,
+                         boolean captureReceipt, boolean fromPinnedChannel) {
+             this.app = app;
+             this.done = done;
+@@ -255,10 +267,12 @@ public final class SafeVisualPluginClient {
+                                 boolean manifest = allowAppearance && !SafeVisualPolicy.isLegacyName(name);
+                                 SafePluginReceipt.Candidate candidate = captureReceipt && manifest
+                                         ? SafePluginReceipt.prepare(data, fromPinnedChannel) : null;
+-                                result = new Prepared(data, program, candidate, manifest);
++                                DocumentNameStatus documentName = signal == null ? DocumentNameStatus.NOT_CHECKED
++                                        : name == null ? DocumentNameStatus.UNAVAILABLE : DocumentNameStatus.AVAILABLE;
++                                result = new Prepared(data, program, candidate, manifest, documentName);
+                             }
+                         } else if (data != null && data.length > SafePluginReview.MAX_BYTES) {
+-                            result = new Prepared(data, null, null, false);
++                            result = new Prepared(data, null, null, false, DocumentNameStatus.NOT_CHECKED);
+                         }
+                     }
+                 } catch (RuntimeException unavailable) {
+@@ -284,7 +298,8 @@ public final class SafeVisualPluginClient {
+                 case ISOLATE:
+                     PluginProgram program = prepared.program;
+                     SafePluginReceipt.Candidate candidate = prepared.candidate;
+-                    exchange = new Exchange(app, result -> onIsolatedDone(result, program, candidate),
++                    DocumentNameStatus documentName = prepared.documentName;
++                    exchange = new Exchange(app, result -> onIsolatedDone(result, program, candidate, documentName),
+                             prepared.bytes, prepared.manifest,
+                             () -> lifecycle.remaining(SystemClock.elapsedRealtime()) > 0);
+                     exchange.start();
+@@ -293,7 +308,8 @@ public final class SafeVisualPluginClient {
+             }
+         }
+ 
+-        private void onIsolatedDone(long result, PluginProgram program, SafePluginReceipt.Candidate candidate) {
++        private void onIsolatedDone(long result, PluginProgram program, SafePluginReceipt.Candidate candidate,
++                                    DocumentNameStatus documentName) {
+             exchange = null;
+             switch (lifecycle.isolatedDone(SystemClock.elapsedRealtime())) {
+                 case EXPIRE:
+@@ -302,18 +318,23 @@ public final class SafeVisualPluginClient {
+                 case PUBLISH:
+                     boolean unavailable = result == SafePluginReview.UNAVAILABLE;
+                     publish(result, unavailable ? null : program,
+-                            unavailable || candidate == null ? null : candidate.approved(result), true);
++                            unavailable || candidate == null ? null : candidate.approved(result), documentName, true);
+                     break;
+                 default: break;
+             }
+         }
+ 
+         private void publish(long result, PluginProgram program, SafePluginReceipt.Entry receipt, boolean release) {
++            publish(result, program, receipt, DocumentNameStatus.NOT_CHECKED, release);
++        }
++
++        private void publish(long result, PluginProgram program, SafePluginReceipt.Entry receipt,
++                             DocumentNameStatus documentName, boolean release) {
+             UI.removeCallbacks(timeout);
+-            ReceiptReview callback = done;
++            DocumentReview callback = done;
+             done = null;
+             if (release) BUSY.set(false);
+-            if (callback != null) callback.accept(result, program, receipt);
++            if (callback != null) callback.accept(result, program, receipt, documentName);
+         }
+     }
+ 
+diff --git a/Tools/safegram/document-name-test/SafePluginDocumentNameTest.java b/Tools/safegram/document-name-test/SafePluginDocumentNameTest.java
+new file mode 100644
+index 0000000..4870c26
+--- /dev/null
++++ b/Tools/safegram/document-name-test/SafePluginDocumentNameTest.java
+@@ -0,0 +1,86 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import android.database.Cursor;
++import android.provider.OpenableColumns;
++import java.lang.reflect.Proxy;
++import java.nio.charset.StandardCharsets;
++
++public final class SafePluginDocumentNameTest {
++    private static int checks;
++
++    private static void check(boolean ok, String description) {
++        checks++;
++        if (!ok) throw new AssertionError(description);
++    }
++
++    private static final class Row {
++        final int displayColumn;
++        final String value;
++        final boolean present;
++        boolean read, closed, failRead;
++
++        Row(int displayColumn, String value, boolean present) {
++            this.displayColumn = displayColumn;
++            this.value = value;
++            this.present = present;
++        }
++
++        Cursor open() {
++            return (Cursor) Proxy.newProxyInstance(Cursor.class.getClassLoader(), new Class<?>[] { Cursor.class },
++                    (proxy, method, args) -> {
++                        switch (method.getName()) {
++                            case "moveToFirst": return present;
++                            case "getColumnIndex":
++                                check(OpenableColumns.DISPLAY_NAME.equals(args[0]), "only explicit display-name column");
++                                return displayColumn;
++                            case "isNull":
++                                check(args[0].equals(displayColumn), "no reads from another column");
++                                return value == null;
++                            case "getString":
++                                check(args[0].equals(displayColumn), "no first-column guess");
++                                read = true;
++                                if (failRead) throw new IllegalStateException("fixture unreadable");
++                                return value;
++                            case "close": closed = true; return null;
++                            default: throw new AssertionError(method.getName());
++                        }
++                    });
++        }
++    }
++
++    public static void main(String[] args) {
++        check(SafePluginDocumentName.read(() -> null) == null, "provider supplies no cursor");
++        check(SafePluginDocumentName.read(() -> { throw new SecurityException(); }) == null,
++                "unavailable metadata is not a filename");
++        Row empty = new Row(0, "fixture.py", false);
++        check(SafePluginDocumentName.read(empty::open) == null && empty.closed && !empty.read,
++                "missing cursor row is closed without a data read");
++        Row missing = new Row(-1, "fixture.py", true);
++        String unavailable = SafePluginDocumentName.read(missing::open);
++        check(unavailable == null && missing.closed && !missing.read, "another column cannot supply a name");
++        Row noValue = new Row(0, null, true);
++        check(SafePluginDocumentName.read(noValue::open) == null && noValue.closed && !noValue.read,
++                "null is unavailable");
++        Row spaces = new Row(0, "   ", true);
++        check(SafePluginDocumentName.read(spaces::open) == null && spaces.closed, "blank is unavailable");
++        Row faulty = new Row(0, "fixture.py", true);
++        faulty.failRead = true;
++        check(SafePluginDocumentName.read(faulty::open) == null && faulty.closed, "failed conversion closes row");
++        Row present = new Row(1, "example.sgplugin", true);
++        check("example.sgplugin".equals(SafePluginDocumentName.read(present::open)) && present.closed,
++                "reads the explicit label from the named column");
++
++        // No interpreted code, app session or worker dispatch in this test.
++        byte[] source = "pass\n".getBytes(StandardCharsets.UTF_8);
++        check(PluginProgram.prepare(unavailable, source, false, new Object()) == null,
++                "unknown name cannot form a runnable program");
++        check(SafePluginReview.inspect(source, true) < 0, "nameless text still has a static review result");
++        byte[] hooks = "safegram-hooks-v1\nopen_chats=hint\n".getBytes(StandardCharsets.UTF_8);
++        check(PluginProgram.prepare(unavailable, hooks, false, new Object()) == null,
++                "nameless data-only manifest cannot form a program");
++        check(SafeHookPolicy.isReview(SafePluginReview.inspect(hooks, true)),
++                "nameless data-only manifest still passes the canonical declarative parser");
++        System.out.println("Document display name: " + checks + " checks passed");
++    }
++}
+diff --git a/Tools/safegram/document-name-test/check.sh b/Tools/safegram/document-name-test/check.sh
+new file mode 100755
+index 0000000..57cf11a
+--- /dev/null
++++ b/Tools/safegram/document-name-test/check.sh
+@@ -0,0 +1,14 @@
++#!/usr/bin/env bash
++# SPDX-License-Identifier: GPL-3.0-or-later
++set -euo pipefail
++android_jar="${1:?usage: check.sh /path/to/Android-SDK/android.jar}"
++root="$(cd -- "$(dirname -- "$0")/../../.." && pwd -P)"
++plugin="$root/TMessagesProj/src/main/java/io/safegram/plugins"
++test_dir="$root/Tools/safegram/document-name-test"
++tmp="$(mktemp -d)"
++trap 'rm -rf -- "$tmp"' EXIT
++if command -v javac >/dev/null; then compiler=(javac); else compiler=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
++"${compiler[@]}" -encoding UTF-8 -cp "$android_jar" -d "$tmp" \
++    "$plugin"/{PermissionLedger,PluginProgram,SafeAbilityGrants,SafeAbilityPolicy,SafeDexEnvelope,SafeDraftTools,SafeGrantStorageReport,SafeHookPolicy,SafePermissionHistory,SafePluginDocumentName,SafePluginProvenance,SafePluginReceipt,SafePluginReview,SafePluginReviewLifecycle,SafeRecipeCodec,SafeVisualCapabilities,SafeVisualPluginClient,SafeVisualPluginService,SafeVisualPolicy}.java \
++    "$test_dir/SafePluginDocumentNameTest.java"
++java -cp "$android_jar:$tmp" io.safegram.plugins.SafePluginDocumentNameTest

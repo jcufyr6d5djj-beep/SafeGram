@@ -1,0 +1,351 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/PluginLauncher.java b/TMessagesProj/src/main/java/io/safegram/plugins/PluginLauncher.java
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/PluginLauncher.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/PluginLauncher.java
+@@ -15,6 +15,7 @@
+ import android.os.Process;
+ import android.os.RemoteException;
+ import io.safegram.SafeGramStrings;
++import io.safegram.plugins.review.SafeGramImportReviewDialog;
+ import java.util.UUID;
+ import java.util.concurrent.atomic.AtomicBoolean;
+ import org.telegram.messenger.LocaleController;
+@@ -58,30 +59,24 @@
+         if (!canLaunch(program, review)) return;
+         PluginLauncher run = new PluginLauncher(fragment, activity, program);
+         if (!run.current()) return;
+-        String warning = text(program.engine == PluginProgram.EXTERA ? R.string.SafeGramExteraWarning
+-                : R.string.SafeGramRunIsolatedWarning);
+-        String details = SafeGramStrings.format(R.string.SafeGramRunFile, program.name, program.fingerprint);
+         final boolean extera = program.engine == PluginProgram.EXTERA;
+         final boolean officialOrigin = extera && fromPinnedChannel;
+-        if (officialOrigin) warning = text(R.string.SafeGramChannelBadge) + "\n\n" + warning;
+-        AlertDialog.Builder builder = new AlertDialog.Builder(activity)
+-                .setTitle(extera ? text(R.string.SafeGramExteraReviewTitle) : program.engine == PluginProgram.PYTHON ? "Python" : "DEX")
+-                .setMessage(warning + "\n\n" + details)
+-                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+-                .setPositiveButton(text(extera ? R.string.SafeGramExteraPreview : R.string.SafeGramRunOnce),
+-                        (dialog, which) -> run.start());
++        final String title = extera ? text(R.string.SafeGramExteraReviewTitle)
++                : SafeGramStrings.format(R.string.SafeGramImportRunTitle, program.engine == PluginProgram.PYTHON ? "Python" : "DEX");
++        SafeGramImportReviewDialog prompt = new SafeGramImportReviewDialog(fragment, activity, title);
+         if (officialOrigin) {
+-            builder.setView(io.safegram.SafeGramBadgeView.create(activity, text(R.string.SafeGramChannelBadge)));
+-        }
+-        if (save != null) {
+-            builder.setNeutralButton(text(R.string.SafeGramPluginSaveOnly), (dialog, which) -> {
+-                if (run.current()) save.run();
+-            });
+-        }
+-        AlertDialog prompt = builder.create();
+-        if (fragment.showDialog(prompt) != null) {
+-            prompt.getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
++            String origin = text(R.string.SafeGramChannelBadge);
++            prompt.badge(io.safegram.SafeGramBadgeView.create(activity, origin), origin);
+         }
++        prompt.section(text(R.string.SafeGramImportReviewFindings), text(extera
++                ? R.string.SafeGramExteraWarning : R.string.SafeGramRunIsolatedWarning));
++        prompt.section(text(R.string.SafeGramImportReviewFile),
++                SafeGramStrings.format(R.string.SafeGramRunFile, program.name, program.fingerprint));
++        prompt.section(text(R.string.SafeGramImportReviewStatus), text(save == null
++                ? R.string.SafeGramReviewNoRun : R.string.SafeGramImportReviewNotStarted));
++        prompt.show(save == null ? null : () -> {
++            if (run.current()) save.run();
++        }, text(extera ? R.string.SafeGramImportReviewPreviewOnce : R.string.SafeGramImportReviewRunOnce), run::start);
+     }
+ 
+     public static boolean canLaunch(PluginProgram program, long review) {
+diff --git a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -39,6 +39,7 @@
+ import com.exteragram.messenger.replyBackground
+ import io.safegram.plugins.SafePluginInventory
+ import io.safegram.plugins.SafePluginReview
++import io.safegram.plugins.review.SafeGramImportReviewDialog
+ import io.safegram.plugins.PluginLauncher
+ import io.safegram.plugins.SafeAbilityPolicy
+ import io.safegram.plugins.SafeAbilityPolicy.Group
+@@ -667,16 +668,22 @@
+ 
+         private fun reviewDocument(fragment: BaseFragment, uri: Uri) {
+             val activity = fragment.parentActivity ?: return
+-            SafeVisualPluginClient.validateDocumentWithReceipt(activity, uri) { review, program, receipt ->
++            SafeVisualPluginClient.reviewDocumentWithReceipt(activity, uri) { review, program, receipt, documentName ->
+                 if (!activity.isFinishing && fragment.parentActivity === activity) {
+-                    if (program != null && PluginLauncher.canLaunch(program, review)) PluginLauncher.confirm(fragment, program, review, null)
+-                    else showVisualReview(fragment, activity, review, false, false, null, receipt)
++                    if (documentName == SafeVisualPluginClient.DocumentNameStatus.AVAILABLE &&
++                        program != null && PluginLauncher.canLaunch(program, review)) {
++                        PluginLauncher.confirm(fragment, program, review, null)
++                    } else {
++                        showVisualReview(fragment, activity, review, false, false, null, receipt,
++                            documentName == SafeVisualPluginClient.DocumentNameStatus.UNAVAILABLE)
++                    }
+                 }
+             }
+         }
+ 
+         private fun showRejectedReview(
+             fragment: BaseFragment, activity: Activity, review: Int, inChat: Boolean, save: Runnable?,
++            documentNameUnavailable: Boolean = false,
+         ) {
+             val capabilities = SafePluginReview.blockedCapabilities(review.toLong())
+             val title = if (capabilities != 0) R.string.SafeGramReviewBlockedTitle else when (review) {
+@@ -715,22 +722,23 @@
+                         }
+                     }
+                 }
+-                append("\n\n")
+-                append(safeString(R.string.SafeGramReviewNoRun))
+-                if (save != null || inChat) {
+-                    append("\n\n")
+-                    append(safeString(if (save != null) R.string.SafeGramPluginSaveDetails
+-                        else R.string.SafeGramReviewSaveCopyHint))
+-                }
+-            }
+-            val builder = AlertDialog.Builder(activity, fragment.resourceProvider)
+-                .setTitle(safeString(title))
+-                .setMessage(report)
+-                .setPositiveButton(safeString(R.string.SafeGramPluginClose), null)
+-            if (save != null) {
+-                builder.setNeutralButton(safeString(R.string.SafeGramPluginSaveOnly)) { _, _ -> save.run() }
++                if (capabilities != 0 || review == SafePluginReview.BLOCK_EXECUTION ||
++                    review == SafePluginReview.SENSITIVE_REFERENCE || review == SafePluginReview.THEME_INVALID) {
++                    append("\n\n").append(safeString(R.string.SafeGramImportReviewUnlocated))
++                }
++            }
++            val dialog = SafeGramImportReviewDialog(fragment, activity, safeString(title))
++            dialog.section(safeString(R.string.SafeGramImportReviewFindings), report)
++            dialog.section(safeString(R.string.SafeGramImportReviewStatus), safeString(R.string.SafeGramReviewNoRun))
++            if (documentNameUnavailable && (review == SafePluginReview.DEX_UNSUPPORTED ||
++                    review == SafePluginReview.PYTHON_UNSUPPORTED || review == SafePluginReview.UNRECOGNIZED)) {
++                dialog.section(safeString(R.string.SafeGramImportReviewFile), safeString(R.string.SafeGramImportMissingName))
++            }
++            if (save != null || inChat) {
++                dialog.section(safeString(R.string.SafeGramImportReviewKeep),
++                    safeString(if (save != null) R.string.SafeGramPluginSaveDetails else R.string.SafeGramReviewSaveCopyHint))
+             }
+-            fragment.showDialog(builder.create())
++            dialog.show(save, null, null)
+         }
+ 
+         private fun canConfirmHooks(fragment: BaseFragment, activity: Activity): Boolean =
+@@ -756,7 +764,7 @@
+ 
+         private fun showVisualReview(
+             fragment: BaseFragment, activity: Activity, review: Long, fromPinnedChannel: Boolean, inChat: Boolean, save: Runnable?,
+-            receipt: SafePluginReceipt.Entry?,
++            receipt: SafePluginReceipt.Entry?, documentNameUnavailable: Boolean = false,
+         ) {
+             val group = SafeAbilityPolicy.group(review)
+             if (group != null) {
+@@ -812,7 +820,7 @@
+             }
+             val style = SafeVisualPolicy.styleFromReview(if (SafePluginReview.isVisualResult(review)) review.toInt() else -1)
+             if (!SafeVisualPolicy.isApprovedStyle(style)) {
+-                showRejectedReview(fragment, activity, review.toInt(), inChat, save)
++                showRejectedReview(fragment, activity, review.toInt(), inChat, save, documentNameUnavailable)
+                 return
+             }
+             val lines = mutableListOf(
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/review/SafeGramImportReviewDialog.java b/TMessagesProj/src/main/java/io/safegram/plugins/review/SafeGramImportReviewDialog.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/review/SafeGramImportReviewDialog.java
+@@ -0,0 +1,158 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.review;
++
++import android.app.Activity;
++import android.content.res.ColorStateList;
++import android.graphics.Typeface;
++import android.graphics.drawable.GradientDrawable;
++import android.graphics.drawable.RippleDrawable;
++import android.os.Build;
++import android.text.Layout;
++import android.util.TypedValue;
++import android.view.Gravity;
++import android.view.View;
++import android.widget.Button;
++import android.widget.LinearLayout;
++import android.widget.TextView;
++import androidx.annotation.Nullable;
++import androidx.core.graphics.ColorUtils;
++import io.safegram.SafeGramStrings;
++import org.telegram.messenger.AndroidUtilities;
++import org.telegram.messenger.R;
++import org.telegram.ui.ActionBar.AlertDialog;
++import org.telegram.ui.ActionBar.BaseFragment;
++import org.telegram.ui.ActionBar.Theme;
++
++/** Scrollable presentation of an existing review. It never opens or interprets the file. */
++public final class SafeGramImportReviewDialog {
++    private final BaseFragment fragment;
++    private final Activity activity;
++    private final LinearLayout body;
++    private final int background;
++    private final int ink;
++    private final int pressed;
++    private AlertDialog dialog;
++    private boolean consumed;
++
++    public SafeGramImportReviewDialog(BaseFragment fragment, Activity activity, String title) {
++        this.fragment = fragment;
++        this.activity = activity;
++        Theme.ResourcesProvider resources = fragment.getResourceProvider();
++        background = Theme.getColor(Theme.key_dialogBackground, resources);
++        ink = Theme.getColor(Theme.key_dialogTextBlack, resources);
++        pressed = Theme.getColor(Theme.key_dialogButtonSelector, resources);
++
++        body = column();
++        body.setPaddingRelative(dp(16), dp(18), dp(16), dp(12));
++        if (Build.VERSION.SDK_INT >= 28) {
++            body.setAccessibilityPaneTitle(title);
++        }
++        TextView heading = label(title, 21, true);
++        markHeading(heading);
++        body.addView(heading, row(0));
++    }
++
++    public void section(String title, String message) {
++        LinearLayout card = column();
++        card.setBackground(shape(0.045f, 0.15f));
++        card.setPaddingRelative(dp(12), dp(12), dp(12), dp(12));
++        TextView heading = label(title, 15, true);
++        markHeading(heading);
++        card.addView(heading, row(0));
++        card.addView(label(message, 16, false), row(6));
++        body.addView(card, row(10));
++    }
++
++    public void badge(View mark, String name) {
++        body.addView(mark, row(6));
++        body.addView(label(name, 15, true), row(0));
++    }
++
++    public void show(@Nullable Runnable saveCopy, @Nullable String runLabel, @Nullable Runnable runOnce) {
++        if (!current() || dialog != null) return;
++        if (saveCopy != null) {
++            addAction(SafeGramStrings.text(R.string.SafeGramImportOnlySave), saveCopy, false);
++        }
++        if (runLabel != null && runOnce != null) {
++            addAction(runLabel, runOnce, false);
++        }
++        addAction(SafeGramStrings.text(R.string.SafeGramPluginClose), null, true);
++        dialog = new AlertDialog.Builder(activity, fragment.getResourceProvider()).setView(body).create();
++        fragment.showDialog(dialog);
++    }
++
++    private void addAction(String title, @Nullable Runnable action, boolean close) {
++        Button button = new Button(activity);
++        styleText(button, title, 16, true);
++        button.setAllCaps(false);
++        button.setStateListAnimator(null);
++        button.setGravity(Gravity.CENTER);
++        button.setMinimumHeight(dp(48));
++        button.setMinHeight(dp(48));
++        button.setPaddingRelative(dp(12), dp(10), dp(12), dp(10));
++        button.setBackground(new RippleDrawable(ColorStateList.valueOf(pressed),
++            shape(close ? 0.09f : 0.035f, 0.22f), null));
++        button.setFilterTouchesWhenObscured(true);
++        button.setOnClickListener(view -> {
++            if (consumed || dialog == null || !dialog.isShowing() || !current()) return;
++            consumed = true;
++            dialog.dismiss();
++            if (action != null) action.run();
++        });
++        body.addView(button, row(8));
++    }
++
++    private boolean current() {
++        return fragment.getParentActivity() == activity && !fragment.isPaused() && !fragment.isFinished
++            && !activity.isFinishing() && !activity.isDestroyed();
++    }
++
++    private LinearLayout column() {
++        LinearLayout view = new LinearLayout(activity);
++        view.setOrientation(LinearLayout.VERTICAL);
++        return view;
++    }
++
++    private TextView label(String text, int size, boolean bold) {
++        TextView view = new TextView(activity);
++        styleText(view, text, size, bold);
++        view.setGravity(Gravity.START | Gravity.TOP);
++        return view;
++    }
++
++    private void styleText(TextView view, String text, int size, boolean bold) {
++        view.setText(text);
++        view.setTextColor(ink);
++        view.setTypeface(Typeface.create(bold ? "sans-serif-medium" : "sans-serif", Typeface.NORMAL));
++        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, size);
++        view.setIncludeFontPadding(true);
++        view.setSingleLine(false);
++        view.setMaxLines(Integer.MAX_VALUE);
++        view.setHorizontallyScrolling(false);
++        view.setEllipsize(null);
++        view.setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE);
++    }
++
++    private static void markHeading(TextView view) {
++        if (Build.VERSION.SDK_INT >= 28) view.setAccessibilityHeading(true);
++    }
++
++    private GradientDrawable shape(float tint, float border) {
++        GradientDrawable drawable = new GradientDrawable();
++        drawable.setColor(ColorUtils.blendARGB(background, ink, tint));
++        drawable.setCornerRadius(dp(16));
++        drawable.setStroke(dp(1), ColorUtils.blendARGB(background, ink, border));
++        return drawable;
++    }
++
++    private static int dp(int amount) {
++        return AndroidUtilities.dp(amount);
++    }
++
++    private static LinearLayout.LayoutParams row(int top) {
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
++            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
++        lp.topMargin = dp(top);
++        return lp;
++    }
++}
+diff --git a/TMessagesProj/src/main/res/values/safegram_import_review.xml b/TMessagesProj/src/main/res/values/safegram_import_review.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_import_review.xml
+@@ -0,0 +1,14 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramImportReviewFindings">Review result</string>
++    <string name="SafeGramImportReviewStatus">File status</string>
++    <string name="SafeGramImportReviewUnlocated">The check reports this for the file as a whole. It did not return a line number.</string>
++    <string name="SafeGramImportReviewKeep">Keep a copy</string>
++    <string name="SafeGramImportOnlySave">Save file only</string>
++    <string name="SafeGramImportReviewNotStarted">Nothing has started. Saving a copy does not launch or install it and does not grant access.</string>
++    <string name="SafeGramImportRunTitle">Isolated run: %1$s</string>
++    <string name="SafeGramImportReviewFile">Selected file</string>
++    <string name="SafeGramImportReviewRunOnce">Run once in isolation</string>
++    <string name="SafeGramImportReviewPreviewOnce">Open isolated preview</string>
++    <string name="SafeGramImportMissingName">The storage provider did not report a file name. This file cannot be run without its original name. You can choose the same file from a provider that reports the name.</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_import_review.xml b/TMessagesProj/src/main/res/values-ru/safegram_import_review.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_import_review.xml
+@@ -0,0 +1,14 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramImportReviewFindings">Результат проверки</string>
++    <string name="SafeGramImportReviewStatus">Статус файла</string>
++    <string name="SafeGramImportReviewUnlocated">Проверка сообщила это для файла целиком. Номер строки не указан.</string>
++    <string name="SafeGramImportReviewKeep">Сохранение копии</string>
++    <string name="SafeGramImportOnlySave">Только сохранить файл</string>
++    <string name="SafeGramImportReviewNotStarted">Файл пока не запускался. Сохранение копии не запускает и не устанавливает файл и не даёт ему разрешений.</string>
++    <string name="SafeGramImportRunTitle">Изолированный запуск: %1$s</string>
++    <string name="SafeGramImportReviewFile">Выбранный файл</string>
++    <string name="SafeGramImportReviewRunOnce">Запустить один раз в изоляции</string>
++    <string name="SafeGramImportReviewPreviewOnce">Открыть изолированный предпросмотр</string>
++    <string name="SafeGramImportMissingName">Хранилище не передало имя файла. Без исходного имени запуск недоступен. Можно заново выбрать этот же файл через хранилище, которое передаёт его имя.</string>
++</resources>
