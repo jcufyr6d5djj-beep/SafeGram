@@ -1,0 +1,158 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java b/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java
+index 1fa0496..61a2757 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java
+@@ -1455,6 +1455,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+     private boolean firstAnimationDelay;
+     private long lastBufferedPositionCheck;
+     private View playButtonAccessibilityOverlay;
++    private CenterAccessibilityAction advertisedCenterAction = CenterAccessibilityAction.NONE;
+     private StickersAlert masksAlert;
+     private int lastImageId = -1;
+ 
+@@ -8519,14 +8520,19 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+         containerView.addView(hintView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM | Gravity.LEFT, 8, 0, 8, 8));
+ 
+         if (AndroidUtilities.isAccessibilityScreenReaderEnabled()) {
+-            playButtonAccessibilityOverlay = new View(activityContext);
+-            playButtonAccessibilityOverlay.setContentDescription(getString("AccActionPlay", R.string.AccActionPlay));
++            advertisedCenterAction = CenterAccessibilityAction.NONE;
++            playButtonAccessibilityOverlay = new View(activityContext) {
++                @Override
++                public CharSequence getAccessibilityClassName() {
++                    return android.widget.Button.class.getName();
++                }
++            };
++            playButtonAccessibilityOverlay.setVisibility(View.INVISIBLE);
+             playButtonAccessibilityOverlay.setFocusable(true);
+-            playButtonAccessibilityOverlay.setOnClickListener(v -> {
+-                onActionClick(true);
+-                checkProgress(0, false, true);
+-            });
++            playButtonAccessibilityOverlay.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
++            playButtonAccessibilityOverlay.setOnClickListener(v -> performCenterAccessibilityAction());
+             containerView.addView(playButtonAccessibilityOverlay, LayoutHelper.createFrame(64, 64, Gravity.CENTER));
++            updateAccessibilityOverlayVisibility();
+         }
+ 
+         ThemeBind.selectorBackground(doneButtonFullWidth, Theme.AdaptiveRipple.filledRect(getThemedColor(Theme.key_featuredStickers_addButton), 6), ThemeBind.of(Theme.key_featuredStickers_addButton), ThemeBind.adaptiveRipple(Theme.key_featuredStickers_addButton), resourcesProvider);
+@@ -11092,6 +11098,8 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+                 }
+             }
+         }
++        // The icon callback can precede the final isPlaying update.
++        updateAccessibilityOverlayVisibility();
+         invalidatePipSession();
+         videoPlayerSeekbar.updateTimestamps(currentMessageObject, getVideoDuration());
+         updateVideoPlayerTime();
+@@ -23317,24 +23325,95 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+         }
+     }
+ 
++    private enum CenterAccessibilityAction {
++        NONE, START, RESUME, PAUSE, DOWNLOAD, CANCEL_DOWNLOAD
++    }
++
++    private static CenterAccessibilityAction centerAccessibilityAction(int state, boolean visible,
++                                                                        boolean hasPlayer, boolean playing) {
++        if (!visible) {
++            return CenterAccessibilityAction.NONE;
++        }
++        switch (state) {
++            case PROGRESS_PLAY:
++                return !hasPlayer ? CenterAccessibilityAction.START
++                        : !playing ? CenterAccessibilityAction.RESUME : CenterAccessibilityAction.NONE;
++            case PROGRESS_PAUSE:
++                return hasPlayer && playing ? CenterAccessibilityAction.PAUSE : CenterAccessibilityAction.NONE;
++            case PROGRESS_LOAD:
++                return hasPlayer ? CenterAccessibilityAction.NONE : CenterAccessibilityAction.DOWNLOAD;
++            case PROGRESS_CANCEL:
++                return hasPlayer ? CenterAccessibilityAction.NONE : CenterAccessibilityAction.CANCEL_DOWNLOAD;
++            default:
++                return CenterAccessibilityAction.NONE;
++        }
++    }
++
++    private CenterAccessibilityAction getCenterAccessibilityAction() {
++        final PhotoProgressView centerProgress = photoProgressViews[0];
++        if (!isVisible || centerProgress == null || !centerProgress.isVisible()) {
++            return CenterAccessibilityAction.NONE;
++        }
++        final boolean hasWebPlayer = photoViewerWebView != null && photoViewerWebView.isControllable();
++        final boolean hasPlayer = videoPlayer != null || hasWebPlayer;
++        final boolean playing = videoPlayer != null ? isPlaying : hasWebPlayer && photoViewerWebView.isPlaying();
++        return centerAccessibilityAction(centerProgress.backgroundState, true, hasPlayer, playing);
++    }
++
++    private void performCenterAccessibilityAction() {
++        final CenterAccessibilityAction current = getCenterAccessibilityAction();
++        if (playButtonAccessibilityOverlay == null || !playButtonAccessibilityOverlay.isShown()
++                || current != advertisedCenterAction) {
++            updateAccessibilityOverlayVisibility();
++            return;
++        }
++        switch (current) {
++            case RESUME:
++            case PAUSE:
++                // Use the same explicit playback toggle as a tap on the visible player.
++                manuallyPaused = true;
++                toggleVideoPlayer();
++                break;
++            case START:
++            case DOWNLOAD:
++            case CANCEL_DOWNLOAD:
++                onActionClick(true);
++                checkProgress(0, false, true);
++                break;
++            case NONE:
++                break;
++        }
++    }
++
+     private void updateAccessibilityOverlayVisibility() {
+-        if (playButtonAccessibilityOverlay != null) {
+-            final int state = photoProgressViews[0].backgroundState;
+-            if (photoProgressViews[0].isVisible() && (state == PROGRESS_PLAY || state == PROGRESS_PAUSE || state == PROGRESS_LOAD || state == PROGRESS_CANCEL)) {
+-                if (state == PROGRESS_PLAY) {
+-                    playButtonAccessibilityOverlay.setContentDescription(getString("AccActionPlay", R.string.AccActionPlay));
+-                } else if (state == PROGRESS_LOAD) {
+-                    playButtonAccessibilityOverlay.setContentDescription(getString("AccActionDownload", R.string.AccActionDownload));
+-                } else if (state == PROGRESS_CANCEL) {
+-                    playButtonAccessibilityOverlay.setContentDescription(getString("AccActionCancelDownload", R.string.AccActionCancelDownload));
+-                } else {
+-                    playButtonAccessibilityOverlay.setContentDescription(getString("AccActionPause", R.string.AccActionPause));
+-                }
+-                playButtonAccessibilityOverlay.setVisibility(View.VISIBLE);
+-            } else {
++        if (playButtonAccessibilityOverlay == null) {
++            return;
++        }
++        final CenterAccessibilityAction action = getCenterAccessibilityAction();
++        if (action == advertisedCenterAction) {
++            return;
++        }
++        advertisedCenterAction = action;
++        switch (action) {
++            case START:
++            case RESUME:
++                playButtonAccessibilityOverlay.setContentDescription(getString(R.string.AccActionPlay));
++                break;
++            case PAUSE:
++                playButtonAccessibilityOverlay.setContentDescription(getString(R.string.AccActionPause));
++                break;
++            case DOWNLOAD:
++                playButtonAccessibilityOverlay.setContentDescription(getString(R.string.AccActionDownload));
++                break;
++            case CANCEL_DOWNLOAD:
++                playButtonAccessibilityOverlay.setContentDescription(getString(R.string.AccActionCancelDownload));
++                break;
++            case NONE:
+                 playButtonAccessibilityOverlay.setVisibility(View.INVISIBLE);
+-            }
++                playButtonAccessibilityOverlay.setContentDescription(null);
++                return;
+         }
++        playButtonAccessibilityOverlay.setVisibility(View.VISIBLE);
+     }
+ 
+     private class ListAdapter extends RecyclerListView.SelectionAdapter {

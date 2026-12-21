@@ -1,0 +1,117 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorActivity.kt
+index c3a590e..b695fd5 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorActivity.kt
+@@ -261,7 +261,12 @@ class SafeGramRecipeEditorActivity(private var savedRecipe: SafeRecipeShelf.Entr
+                 text(R.string.SafeGramRecipeEditorTooLarge)
+             } else {
+                 val rows = result.errors.map {
+-                    val cause = problemText(it.code)
++                    val hint = result.fieldHint(it)
++                    val cause = if (hint == null) problemText(it.code) else format(
++                        if (it.code == Code.MISSING_REQUIRED) R.string.SafeGramRecipeEditorRequiredHint
++                        else R.string.SafeGramRecipeEditorValueHint,
++                        hint.key, hint.options.joinToString(", "),
++                    )
+                     val detail = if (it.firstLine > 0) {
+                         format(R.string.SafeGramRecipeEditorFirst, cause, it.firstLine)
+                     } else cause
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorState.kt b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorState.kt
+index 438478c..9fe4c94 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorState.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorState.kt
+@@ -17,13 +17,25 @@ internal object SafeGramRecipeEditorState {
+         val truncated: Boolean,
+         val firstErrorOffset: Int?,
+         val overAbsoluteLimit: Boolean,
++        private val format: SafeRecipeCodec.Format?,
+     ) {
+         val valid: Boolean get() = canonical != null
++
++        fun fieldHint(issue: SafeRecipeCodec.Diagnostic): FieldHint? {
++            if (issue.code != SafeRecipeCodec.Code.INVALID_VALUE &&
++                issue.code != SafeRecipeCodec.Code.MISSING_REQUIRED) return null
++            val key = issue.key ?: return null
++            // Only the known format's documented data fields are eligible as hints.
++            val options = SafeRecipeCodec.fields(format)[key]?.takeIf { it.isNotEmpty() } ?: return null
++            return FieldHint(key, options)
++        }
+     }
+ 
++    data class FieldHint(val key: String, val options: List<String>)
++
+     fun evaluate(source: CharSequence): Review {
+         if (source.length > SafeRecipeCodec.MAX_CHARS) {
+-            return Review(source.length, SafeRecipeCodec.MAX_CHARS, null, emptyList(), 0, false, null, true)
++            return Review(source.length, SafeRecipeCodec.MAX_CHARS, null, emptyList(), 0, false, null, true, null)
+         }
+         val result = SafeRecipeCodec.preflight(source.toString())
+         val first = result.diagnostics.firstOrNull { it.line > 0 }?.line
+@@ -36,6 +48,7 @@ internal object SafeGramRecipeEditorState {
+             result.diagnosticsTruncated,
+             first?.let { offsetForLine(source, it) },
+             false,
++            result.format,
+         )
+     }
+ 
+diff --git a/TMessagesProj/src/main/res/values/safegram_recipe_editor.xml b/TMessagesProj/src/main/res/values/safegram_recipe_editor.xml
+index 9c85d3d..a9e8445 100644
+--- a/TMessagesProj/src/main/res/values/safegram_recipe_editor.xml
++++ b/TMessagesProj/src/main/res/values/safegram_recipe_editor.xml
+@@ -33,6 +33,8 @@
+   <string name="SafeGramRecipeEditorDuplicate">The key is repeated.</string>
+   <string name="SafeGramRecipeEditorValue">The key does not support this value.</string>
+   <string name="SafeGramRecipeEditorRequired">A mandatory line is missing.</string>
++  <string name="SafeGramRecipeEditorValueHint">Invalid value for %1$s. Allowed values: %2$s.</string>
++  <string name="SafeGramRecipeEditorRequiredHint">Add a line for %1$s. Allowed values: %2$s.</string>
+   <string name="SafeGramRecipeEditorNoOption">Add at least one active rule.</string>
+   <string name="SafeGramRecipeEditorUnsupported">The recipe did not pass validation. Compare it with the template.</string>
+   <string name="SafeGramRecipeEditorCopied">Recipe text copied</string>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_recipe_editor.xml b/TMessagesProj/src/main/res/values-ru/safegram_recipe_editor.xml
+index e8bcf57..33d11ad 100644
+--- a/TMessagesProj/src/main/res/values-ru/safegram_recipe_editor.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_recipe_editor.xml
+@@ -33,6 +33,8 @@
+   <string name="SafeGramRecipeEditorDuplicate">Ключ указан повторно.</string>
+   <string name="SafeGramRecipeEditorValue">Такое значение для этого ключа не поддерживается.</string>
+   <string name="SafeGramRecipeEditorRequired">В наборе не хватает обязательной строки.</string>
++  <string name="SafeGramRecipeEditorValueHint">Недопустимое значение для «%1$s». Допустимо: %2$s.</string>
++  <string name="SafeGramRecipeEditorRequiredHint">Добавь строку «%1$s=…». Допустимые значения: %2$s.</string>
+   <string name="SafeGramRecipeEditorNoOption">Добавь хотя бы одно действующее правило.</string>
+   <string name="SafeGramRecipeEditorUnsupported">Набор не прошёл проверку. Сверь его с шаблоном.</string>
+   <string name="SafeGramRecipeEditorCopied">Текст набора скопирован</string>
+diff --git a/Tools/safegram-tests/SafeGramRecipeEditorStateTest.kt b/Tools/safegram-tests/SafeGramRecipeEditorStateTest.kt
+index 92d4a5f..dd89dd9 100644
+--- a/Tools/safegram-tests/SafeGramRecipeEditorStateTest.kt
++++ b/Tools/safegram-tests/SafeGramRecipeEditorStateTest.kt
+@@ -34,4 +34,29 @@ fun main() {
+     check(!Editor.fitsEdit(8, 0, Int.MAX_VALUE))
+     check(Editor.fitsEdit(Editor.MAX_INPUT_CHARS, 1, 0))
+     println("recipe editor: 6 format previews, CRLF jump, error bounds and 4 edit-size cases")
++
++    var coveredFields = 0
++    for (format in Format.values()) {
++        for ((key, options) in SafeRecipeCodec.fields(format)) {
++            val report = Editor.evaluate("${format.header}\n$key=not_a_schema_value")
++            val issue = report.errors.single { it.code == Code.INVALID_VALUE }
++            check(!report.valid && report.canonical == null)
++            check(report.fieldHint(issue) == Editor.FieldHint(key, options))
++            check(report.firstErrorOffset == format.header.length + 1)
++            coveredFields++
++        }
++    }
++    val missing = Editor.evaluate(Format.VISUAL_V1.header)
++    check(missing.errors.mapNotNull(missing::fieldHint) == listOf(
++        Editor.FieldHint("outline", listOf("glare", "solid")),
++        Editor.FieldHint("header", listOf("fade", "progressive")),
++        Editor.FieldHint("menu", listOf("glass", "flat")),
++    ))
++    check(missing.firstErrorOffset == null)
++    check(duplicate.errors.none { duplicate.fieldHint(it) != null })
++    check(bad.errors.none { bad.fieldHint(it) != null })
++    val unsupported = Editor.evaluate("unknown-pack\nopen_chats=not_a_schema_value")
++    check(unsupported.errors.single().code == Code.UNSUPPORTED_FORMAT)
++    check(unsupported.errors.none { unsupported.fieldHint(it) != null })
++    println("recipe editor hints: $coveredFields declared field cases; missing, duplicate, unknown and unsupported")
+ }

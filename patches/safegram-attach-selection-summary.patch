@@ -1,0 +1,311 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertPhotoLayout.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertPhotoLayout.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertPhotoLayout.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertPhotoLayout.java
+@@ -155,7 +155,6 @@
+     private int galleryPermissionMinimumHeight;
+     private int alertOnlyOnce;
+ 
+-    private int currentSelectedCount;
+ 
+     private boolean isHidden;
+ 
+@@ -1776,7 +1775,7 @@
+             if (position >= 0) {
+                 selectedPhotosOrder.remove(position);
+             }
+-            updatePhotosCounter(false);
++            updatePhotosCounter();
+             updateCheckedPhotoIndices();
+             if (index >= 0) {
+                 object.reset();
+@@ -1799,7 +1798,7 @@
+             if (changed) {
+                 updateCheckedPhotos();
+             } else {
+-                updatePhotosCounter(true);
++                updatePhotosCounter();
+             }
+             return -1;
+         }
+@@ -2079,7 +2078,7 @@
+             cameraAttachAdapter.notifyDataSetChanged();
+         }
+         if (entry != null && !external && cameraPhotos.size() > 1) {
+-            updatePhotosCounter(false);
++            updatePhotosCounter();
+             if (cameraView != null) {
+                 zoomControlView.setZoom(0.0f, false);
+                 cameraZoom = 0.0f;
+@@ -2208,7 +2207,7 @@
+                 counterTextView.setVisibility(View.VISIBLE);
+                 cameraPhotoRecyclerView.setVisibility(View.VISIBLE);
+                 counterTextView.setAlpha(1.0f);
+-                updatePhotosCounter(false);
++                updatePhotosCounter();
+             }
+ 
+             @Override
+@@ -2337,42 +2336,35 @@
+         }
+     }
+ 
+-    protected void updatePhotosCounter(boolean added) {
++    private void updatePhotosCounter() {
+         if (counterTextView == null || parentAlert.avatarPicker != 0 || parentAlert.storyMediaPicker || parentAlert.isPollAttach) {
+             return;
+         }
+-        boolean hasVideo = false;
+-        boolean hasPhotos = false;
+-        for (HashMap.Entry<Object, Object> entry : selectedPhotos.entrySet()) {
+-            MediaController.PhotoEntry photoEntry = (MediaController.PhotoEntry) entry.getValue();
+-            if (photoEntry.isVideo) {
+-                hasVideo = true;
+-            } else {
+-                hasPhotos = true;
+-            }
+-            if (hasVideo && hasPhotos) {
+-                break;
+-            }
+-        }
+-        int newSelectedCount = Math.max(1, selectedPhotos.size());
+-        if (hasVideo && hasPhotos) {
+-            counterTextView.setText(LocaleController.formatPluralString("Media", selectedPhotos.size()).toUpperCase());
+-            if (newSelectedCount != currentSelectedCount || added) {
+-                parentAlert.selectedTextView.setText(LocaleController.formatPluralString("MediaSelected", newSelectedCount));
+-            }
+-        } else if (hasVideo) {
+-            counterTextView.setText(LocaleController.formatPluralString("Videos", selectedPhotos.size()).toUpperCase());
+-            if (newSelectedCount != currentSelectedCount || added) {
+-                parentAlert.selectedTextView.setText(LocaleController.formatPluralString("VideosSelected", newSelectedCount));
+-            }
+-        } else {
+-            counterTextView.setText(LocaleController.formatPluralString("Photos", selectedPhotos.size()).toUpperCase());
+-            if (newSelectedCount != currentSelectedCount || added) {
+-                parentAlert.selectedTextView.setText(LocaleController.formatPluralString("PhotosSelected", newSelectedCount));
+-            }
+-        }
+-        parentAlert.setCanOpenPreview(newSelectedCount > 1);
+-        currentSelectedCount = newSelectedCount;
++        int photos = 0;
++        int videos = 0;
++        for (Object item : selectedPhotos.values()) {
++            if (item instanceof MediaController.PhotoEntry) {
++                if (((MediaController.PhotoEntry) item).isVideo) {
++                    videos++;
++                } else {
++                    photos++;
++                }
++            }
++        }
++
++        final int count = selectedPhotos.size();
++        if (count == 0) {
++            counterTextView.setText("");
++            parentAlert.setPhotoSelectionSummary(getString(R.string.ChoosePhotoOrVideo), null, false);
++            return;
++        }
++
++        final String kind = photos == count ? "Photos" : videos == count ? "Videos" : "Media";
++        final String details = photos > 0 && videos > 0 && photos + videos == count
++                ? LocaleController.formatPluralString("Photos", photos) + " · " + LocaleController.formatPluralString("Videos", videos)
++                : null;
++        counterTextView.setText(LocaleController.formatPluralString(kind, count).toUpperCase());
++        parentAlert.setPhotoSelectionSummary(LocaleController.formatPluralString(kind + "Selected", count), details, count > 1);
+     }
+ 
+     private PhotoAttachPhotoCell getCellForIndex(int index) {
+@@ -3230,8 +3222,8 @@
+         selectedPhotos.putAll(newSelectedPhotos);
+         selectedPhotosOrder.clear();
+         selectedPhotosOrder.addAll(newPhotosOrder);
++        updatePhotosCounter();
+         if (updateLayout) {
+-            updatePhotosCounter(false);
+             updateCheckedPhotoIndices();
+ 
+             final int count = gridView.getChildCount();
+@@ -3824,7 +3816,7 @@
+             }
+         }
+         clearSelectedPhotos();
+-        updatePhotosCounter(false);
++        updatePhotosCounter();
+         cameraPhotoLayoutManager.scrollToPositionWithOffset(0, 1000000);
+         layoutManager.scrollToPositionWithOffset(0, 1000000);
+ 
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlert.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlert.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlert.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlert.java
+@@ -285,6 +285,52 @@
+         selectedArrowImageView.setVisibility(canOpenPreview && avatarPicker != 2 ? View.VISIBLE : View.GONE);
+     }
+ 
++    void setPhotoSelectionSummary(CharSequence summary, @Nullable CharSequence details, boolean hasPreview) {
++        if (!TextUtils.equals(selectedTextView.getText(), summary)) {
++            selectedTextView.setText(summary);
++        }
++        setPhotoSelectionBreakdown(details);
++        setCanOpenPreview(hasPreview);
++    }
++
++    private void setPhotoSelectionBreakdown(@Nullable CharSequence details) {
++        if (selectionBreakdownView != null) {
++            final CharSequence shown = details == null ? "" : details;
++            if (!TextUtils.equals(selectionBreakdownView.getText(), shown)) {
++                selectionBreakdownView.setText(shown);
++            }
++            selectionBreakdownView.setVisibility(TextUtils.isEmpty(shown) ? View.GONE : View.VISIBLE);
++        }
++    }
++
++    private boolean isPhotoSelectionPreview() {
++        return photoPreviewLayout != null && currentAttachLayout == photoPreviewLayout;
++    }
++
++    private int photoSelectionHeaderAction(View header) {
++        if (destroyed || isDismissed() || !header.isShown() || header.getAlpha() <= 0f || viewChangeAnimator != null) {
++            return 0;
++        }
++        if (isPhotoSelectionPreview()) {
++            return R.string.Back;
++        }
++        return currentAttachLayout == photoLayout && canOpenPreview && avatarPicker != 2
++                ? R.string.AttachMediaPreviewButton : 0;
++    }
++
++    private CharSequence photoSelectionHeaderLabel() {
++        if (isPhotoSelectionPreview()) {
++            return mediaPreviewTextView == null ? null : mediaPreviewTextView.getText();
++        }
++        final CharSequence title = selectedTextView == null ? null : selectedTextView.getText();
++        if (selectionBreakdownView == null || selectionBreakdownView.getVisibility() != View.VISIBLE
++                || TextUtils.isEmpty(selectionBreakdownView.getText())) {
++            return title;
++        }
++        return TextUtils.isEmpty(title) ? selectionBreakdownView.getText()
++                : TextUtils.concat(title, ". ", selectionBreakdownView.getText());
++    }
++
+     public float getClipLayoutBottom() {
+         float alphaOffset = (frameLayout2.getMeasuredHeight() - dp(84)) * (1f - frameLayout2.getAlpha());
+         return frameLayout2.getMeasuredHeight() - alphaOffset;
+@@ -627,6 +673,7 @@
+         typeButtonsAvailable = false;
+         videosEnabled = false;
+         buttonsRecyclerViewWrapper.setVisibility(View.GONE);
++        setPhotoSelectionBreakdown(null);
+         selectedTextView.setText(title);
+         if (photoLayout != null) {
+             photoLayout.updateAvatarPicker();
+@@ -1110,6 +1157,7 @@
+     private float doneItemAlphaByLayout;
+     protected FrameLayout headerView;
+     protected TextView selectedTextView;
++    private TextView selectionBreakdownView;
+     protected ActionBarMenuItem optionsItem;
+     protected LinearLayout selectedView;
+     protected ImageView selectedArrowImageView;
+@@ -2604,6 +2652,28 @@
+             }
+ 
+             @Override
++            public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
++                super.onInitializeAccessibilityNodeInfo(info);
++                info.setContentDescription(photoSelectionHeaderLabel());
++                info.setVisibleToUser(info.isVisibleToUser() && getAlpha() > 0f);
++                final int action = photoSelectionHeaderAction(this);
++                info.setClickable(action != 0);
++                info.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK);
++                if (action != 0) {
++                    info.setClassName("android.widget.Button");
++                    info.addAction(new AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, getString(action)));
++                }
++            }
++
++            @Override
++            public boolean performAccessibilityAction(int action, Bundle arguments) {
++                if (action == AccessibilityNodeInfo.ACTION_CLICK && photoSelectionHeaderAction(this) == 0) {
++                    return false;
++                }
++                return super.performAccessibilityAction(action, arguments);
++            }
++
++            @Override
+             public boolean onTouchEvent(MotionEvent event) {
+                 if (headerView.getVisibility() != View.VISIBLE) {
+                     return false;
+@@ -2624,11 +2694,16 @@
+         });
+         headerView.setAlpha(0.0f);
+         headerView.setVisibility(View.INVISIBLE);
++        headerView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+ 
+         selectedView = new LinearLayout(context);
+         selectedView.setOrientation(LinearLayout.HORIZONTAL);
+         selectedView.setGravity(Gravity.CENTER_VERTICAL);
+-
++        selectedView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
++
++        LinearLayout selectedLabels = new LinearLayout(context);
++        selectedLabels.setOrientation(LinearLayout.VERTICAL);
++        selectedView.addView(selectedLabels, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL));
+         selectedTextView = new TextView(context);
+         ThemeBind.textColor(selectedTextView, Theme.key_dialogTextBlack, resourcesProvider);
+         selectedTextView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
+@@ -2636,7 +2711,16 @@
+         selectedTextView.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
+         selectedTextView.setMaxLines(1);
+         selectedTextView.setEllipsize(TextUtils.TruncateAt.END);
+-        selectedView.addView(selectedTextView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL));
++        selectedLabels.addView(selectedTextView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
++
++        selectionBreakdownView = new TextView(context);
++        ThemeBind.textColor(selectionBreakdownView, forceDarkTheme ? Theme.key_voipgroup_actionBarItems : Theme.key_dialogTextGray2, resourcesProvider);
++        selectionBreakdownView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
++        selectionBreakdownView.setIncludeFontPadding(false);
++        selectionBreakdownView.setMaxLines(1);
++        selectionBreakdownView.setEllipsize(TextUtils.TruncateAt.END);
++        selectionBreakdownView.setVisibility(View.GONE);
++        selectedLabels.addView(selectionBreakdownView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+ 
+         selectedArrowImageView = new ImageView(context);
+         Drawable arrowRight = getContext().getResources().getDrawable(R.drawable.attach_arrow_right).mutate();
+@@ -2650,6 +2734,7 @@
+         mediaPreviewView = new LinearLayout(context);
+         mediaPreviewView.setOrientation(LinearLayout.HORIZONTAL);
+         mediaPreviewView.setGravity(Gravity.CENTER_VERTICAL);
++        mediaPreviewView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+ 
+         ImageView arrowView = new ImageView(context);
+         Drawable arrowLeft = getContext().getResources().getDrawable(R.drawable.attach_arrow_left).mutate();
+@@ -6684,6 +6769,7 @@
+         avatarSearch = search;
+         avatarWithBulletin = withBulletinClosingAnimation;
+         if (avatarPicker != 0) {
++            setPhotoSelectionBreakdown(null);
+             typeButtonsAvailable = false;
+             if (currentAttachLayout == null || currentAttachLayout == photoLayout) {
+                 buttonsRecyclerViewWrapper.setVisibility(View.GONE);
+@@ -6702,12 +6788,14 @@
+     }
+ 
+     public void setStoryMediaPicker() {
++        setPhotoSelectionBreakdown(null);
+         storyMediaPicker = true;
+         typeButtonsAvailable = false;
+         selectedTextView.setText(getString(R.string.ChoosePhotoOrVideo));
+     }
+ 
+     public void enableStickerMode(Utilities.Callback2<String, TLRPC.InputDocument> customStickerHandler) {
++        setPhotoSelectionBreakdown(null);
+         selectedTextView.setText(getString(R.string.ChoosePhotoForSticker));
+         typeButtonsAvailable = false;
+         buttonsRecyclerViewWrapper.setVisibility(View.GONE);
+@@ -6731,6 +6819,7 @@
+     public void enablePollAttachMode(int allowedLayouts) {
+         typeButtonsAvailable = true;
+         buttonsRecyclerViewWrapper.setVisibility(View.VISIBLE);
++        setPhotoSelectionBreakdown(null);
+         isPollAttach = true;
+         pollAllowedLayouts = allowedLayouts;
+         avatarPicker = 0;

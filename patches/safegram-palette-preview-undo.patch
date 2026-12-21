@@ -1,0 +1,150 @@
+--- a/TMessagesProj/src/main/java/io/safegram/appearance/PalettePlaygroundActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/PalettePlaygroundActivity.kt
+@@ -41,6 +41,14 @@
+     private lateinit var prefs: PalettePrefs
+     private var panel: Playground? = null
+     private var retainedEditorDraft: EditorDraft? = null
++    private var previousPreview: PreviewStep? = null
++
++    private data class PreviewStep(
++        val palette: Palette,
++        val role: Role,
++        val sourceLabel: Int,
++        val editor: EditorDraft?,
++    )
+ 
+     private data class EditorDraft(
+         val role: Role,
+@@ -102,11 +110,40 @@
+             }.create())
+     }
+ 
+-    private fun updatePalette(next: Palette, label: Int = R.string.sg_palette_edited) {
++    private fun updatePalette(
++        next: Palette,
++        label: Int = R.string.sg_palette_edited,
++        nextRole: Role = role,
++        restoreEditorOnUndo: Boolean = true,
++    ) {
++        val nextLabel = if (next == palette && label == R.string.sg_palette_edited) sourceLabel else label
++        if (next == palette && nextLabel == sourceLabel && nextRole == role) return
++        val editor = if (restoreEditorOnUndo) panel?.captureEditorDraft() ?: retainedEditorDraft else null
++        previousPreview = PreviewStep(palette, role, sourceLabel, editor)
+         palette = next
+-        sourceLabel = label
++        role = nextRole
++        sourceLabel = nextLabel
+         resetEditorDraft()
+         panel?.redraw()
++    }
++
++    private fun undoPreview() {
++        val previous = previousPreview ?: return
++        previousPreview = null
++        palette = previous.palette
++        role = previous.role
++        sourceLabel = if (previous.sourceLabel == R.string.sg_palette_saved && prefs.load() != previous.palette) {
++            R.string.sg_palette_edited
++        } else previous.sourceLabel
++        val view = panel
++        if (view == null) {
++            retainedEditorDraft = previous.editor
++        } else {
++            retainedEditorDraft = null
++            view.restoreEditorDraft(previous.editor)
++            view.redraw()
++            view.say(safeString(R.string.sg_palette_undo_preview_done))
++        }
+     }
+ 
+     private fun resetEditorDraft() {
+@@ -158,8 +195,7 @@
+                 PalettePlayground.formatHex(proposed.palette.get(changed)), proposed.ratio))
+             .setNegativeButton(safeString(R.string.sg_palette_cancel), null)
+             .setPositiveButton(safeString(R.string.sg_palette_preview_change)) { _, _ ->
+-                role = changed
+-                updatePalette(proposed.palette)
++                updatePalette(proposed.palette, nextRole = changed)
+                 panel?.say(safeString(R.string.sg_palette_preview_only))
+             }.create())
+     }
+@@ -185,6 +221,7 @@
+             setPaddingRelative(dp(12), dp(6), dp(12), dp(6))
+         }
+         private val applyColor = button(context, safeString(R.string.sg_palette_preview_change)) { setColorFromInput() }
++        private val undoColor = button(context, safeString(R.string.sg_palette_undo_preview)) { undoPreview() }
+         private val reportTitle = heading(context, R.string.sg_palette_report)
+         private val disclaimer = label(context, safeString(R.string.sg_palette_report_detail), 14f)
+         private val report = column(context)
+@@ -211,6 +248,7 @@
+             body.addView(hexLabel, row(10))
+             body.addView(hex, row(6))
+             body.addView(applyColor, row(8))
++            body.addView(undoColor, row(6))
+             body.addView(status, row(10))
+             body.addView(heading(context, R.string.sg_palette_quick_accents), row(18))
+             body.addView(accentSwatches(), row(8))
+@@ -235,7 +273,11 @@
+             listOf(intro, sampleTitle, editorTitle, hexLabel, reportTitle, disclaimer, summary, status).forEach {
+                 it.setTextColor(text)
+             }
+-            listOf(mode, roleButton, applyColor, saveCopy, delete).forEach(::tintControl)
++            listOf(mode, roleButton, applyColor, undoColor, saveCopy, delete).forEach(::tintControl)
++            undoColor.setTextColor(ColorStateList(
++                arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
++                intArrayOf(theme(Theme.key_windowBackgroundWhiteGrayText), theme(Theme.key_windowBackgroundWhiteBlueText4)),
++            ))
+             hex.setTextColor(text)
+             hex.setHintTextColor(theme(Theme.key_windowBackgroundWhiteGrayText))
+             hex.background = rounded(theme(Theme.key_windowBackgroundWhite), 14)
+@@ -256,7 +298,13 @@
+             hex.error = null
+             (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
+                 ?.hideSoftInputFromWindow(hex.windowToken, 0)
+-            updatePalette(palette.with(role, color))
++            val next = palette.with(role, color)
++            if (next == palette) {
++                restoreEditorDraft(null)
++            } else {
++                // This text was the confirmed change, not a draft to restore after undo.
++                updatePalette(next, restoreEditorOnUndo = false)
++            }
+             say(safeString(R.string.sg_palette_preview_only))
+         }
+ 
+@@ -281,6 +329,7 @@
+             val results = PalettePlayground.evaluate(palette)
+             summary.text = safeFormat(R.string.sg_palette_report_count, results.count { it.aa }, results.size)
+             sample.render(palette)
++            undoColor.isEnabled = previousPreview != null
+             report.removeAllViews()
+             results.forEach {
+                 report.addView(finding(it), row(8))
+@@ -311,8 +360,7 @@
+             for ((index, accent) in PaletteAccentSwatch.entries.withIndex()) {
+                 val title = swatchName(accent)
+                 val swatch = button(context, title) {
+-                    role = Role.ACCENT
+-                    updatePalette(accent.withAccent(palette))
++                    updatePalette(accent.withAccent(palette), nextRole = Role.ACCENT)
+                     say(safeString(R.string.sg_palette_preview_only))
+                 }.apply {
+                     minimumWidth = 0
+--- a/TMessagesProj/src/main/res/values/safegram_palette.xml
++++ b/TMessagesProj/src/main/res/values/safegram_palette.xml
+@@ -65,4 +65,6 @@
+     <string name="sg_palette_outgoing_message">Outgoing message</string>
+     <string name="sg_palette_accent_text">Accent text on header</string>
+     <string name="sg_palette_accent_icon">Accent icon on wallpaper</string>
++    <string name="sg_palette_undo_preview">Undo preview edit</string>
++    <string name="sg_palette_undo_preview_done">Previous preview restored. The saved copy hasn’t changed.</string>
+ </resources>
+--- a/TMessagesProj/src/main/res/values-ru/safegram_palette.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_palette.xml
+@@ -65,4 +65,6 @@
+     <string name="sg_palette_outgoing_message">Исходящее сообщение</string>
+     <string name="sg_palette_accent_text">Акцентный текст на фоне шапки</string>
+     <string name="sg_palette_accent_icon">Акцентный значок на обоях</string>
++    <string name="sg_palette_undo_preview">Отменить правку предпросмотра</string>
++    <string name="sg_palette_undo_preview_done">Предыдущий предпросмотр восстановлен. Сохранённая копия не изменилась.</string>
+ </resources>

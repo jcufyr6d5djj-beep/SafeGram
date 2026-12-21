@@ -1,0 +1,124 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java
+@@ -178,6 +178,12 @@
+     private ActionBarMenuItem searchItem, otherItem;
+     private String query;
+     private ProfileActivity.SearchAdapter search;
++    private static final int MAX_RESTORED_SEARCH_LENGTH = 512;
++    private boolean restoringSearch;
++    // This draft belongs to the live fragment only. No saved state, preferences or recent items.
++    private SettingsSearchDraft settingsSearchDraft;
++
++    private record SettingsSearchDraft(int account, String query, int selectionStart, int selectionEnd) {}
+ 
+     private ImageUpdater imageUpdater;
+     private AnimatorSet avatarAnimation;
+@@ -268,7 +274,41 @@
+     @Override
+     public void clearViews() {
+         if (ignoreClearViews) return;
++        if (fragmentView != null) rememberSettingsSearch();
++        query = null;
+         super.clearViews();
++    }
++
++    private void rememberSettingsSearch() {
++        settingsSearchDraft = null;
++        if (searchItem == null || !searchItem.isSearchFieldVisible2()) return;
++        final EditText editor = searchItem.getSearchField();
++        final String visibleQuery = editor.getText().toString();
++        if (visibleQuery.length() <= MAX_RESTORED_SEARCH_LENGTH && TextUtils.getTrimmedLength(visibleQuery) > 0) {
++            settingsSearchDraft = new SettingsSearchDraft(currentAccount, visibleQuery, editor.getSelectionStart(), editor.getSelectionEnd());
++        }
++    }
++
++    private void restoreSettingsSearch() {
++        if (settingsSearchDraft == null || fragmentView != contentView || contentView == null
++                || simpleActionBar == null || search == null || listView == null) return;
++        final SettingsSearchDraft draft = settingsSearchDraft;
++        settingsSearchDraft = null;
++        if (draft.account() != currentAccount || simpleActionBar.isSearchFieldVisible()) return;
++        restoringSearch = true;
++        try {
++            // Keep the search open on return without summoning the keyboard or replaying a selection.
++            if (!simpleActionBar.openSearchField(false, false)) return;
++            simpleActionBar.setSearchFieldText(draft.query());
++            final EditText editor = simpleActionBar.getSearchField();
++            final int length = editor.length();
++            if (draft.selectionStart() >= 0 && draft.selectionEnd() >= 0) {
++                editor.setSelection(Math.min(draft.selectionStart(), length), Math.min(draft.selectionEnd(), length));
++            }
++        } finally {
++            restoringSearch = false;
++        }
++        search.search(query = draft.query());
+     }
+ 
+     @Override
+@@ -277,6 +317,7 @@
+         mainTabsHiddenByScroll = false;
+         hideOnScrollTracker.reset();
+         updateMainTabsVisibility();
++        restoreSettingsSearch();
+         if (listView != null && listView.adapter != null) {
+             listView.adapter.update(false);
+         }
+@@ -342,23 +383,32 @@
+ 
+             @Override
+             public void onSearchCollapse() {
++                settingsSearchDraft = null;
+                 animatorSearchPageVisible.setValue(false, true);
++                if (search != null) search.search(query = "");
+                 updateActionBarVisible();
+                 listView.adapter.update(false);
+             }
+ 
+             @Override
+             public void onSearchExpand() {
+-                animatorSearchPageVisible.setValue(true, true);
++                animatorSearchPageVisible.setValue(true, !restoringSearch);
+                 search.prepareExteraItems();
+-                search.search(query = "");
+-                updateActionBarVisible();
++                if (!restoringSearch) {
++                    search.search(query = "");
++                    updateActionBarVisible();
++                } else {
++                    checkUi_menuItems();
++                    updateActionBarVisible(true, false);
++                }
+                 listView.adapter.update(false);
+             }
+ 
+             @Override
+             public void onTextChanged(EditText editText) {
+-                search.search(query = editText.getText().toString());
++                if (!restoringSearch && search != null) {
++                    search.search(query = editText.getText().toString());
++                }
+             }
+         });
+         searchItem.setSearchFieldHint(getString(R.string.Search));
+@@ -370,7 +420,10 @@
+         search = new ProfileActivity.SearchAdapter(this, context) {
+             @Override
+             public void notifyDataSetChanged() {
+-                listView.adapter.update(true);
++                if (SettingsActivity.this.search == this && fragmentView == contentView && !isFinished
++                        && listView != null && searchItem != null && searchItem.isSearchFieldVisible2()) {
++                    listView.adapter.update(true);
++                }
+             }
+         };
+         search.loadFaqWebPage();
+@@ -561,6 +614,8 @@
+ 
+     @Override
+     public void onFragmentDestroy() {
++        settingsSearchDraft = null;
++        query = null;
+         super.onFragmentDestroy();
+         if (observersGroup != null) {
+             observersGroup.removeAllObservers();
