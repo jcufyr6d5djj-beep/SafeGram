@@ -63,6 +63,13 @@ git -C "$dest" apply --check "$kit/patches/safegram-reduce-transparency.patch"
 git -C "$dest" apply "$kit/patches/safegram-reduce-transparency.patch"
 git -C "$dest" apply --check "$kit/patches/safegram-music-sleep-timer.patch"
 git -C "$dest" apply "$kit/patches/safegram-music-sleep-timer.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-runtime-consent.patch"
+git -C "$dest" apply "$kit/patches/safegram-runtime-consent.patch"
+# Only the typed wire contract is shared with the optional companion APK.
+protocol=io/safegram/runner/Protocol.java
+test ! -e "$dest/TMessagesProj/src/main/java/$protocol"
+mkdir -p "$dest/TMessagesProj/src/main/java/io/safegram/runner"
+cp "$kit/runner/src/main/java/$protocol" "$dest/TMessagesProj/src/main/java/$protocol"
 grep -Fq 'public static final boolean SUPPORTS_FPNV = false;' "$dest/TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java"
 rm -f -- "$dest/TMessagesProj/google-services.json"
 # Built-in Kotlin can discover the existing full Java tree even after AGP is

@@ -1,0 +1,28 @@
+plugins {
+    id 'com.android.application' version '9.1.1'
+    id 'com.chaquo.python' version '17.2.0'
+}
+
+android {
+    namespace = 'io.safegram.runner'
+    compileSdk = 36
+    defaultConfig {
+        applicationId = 'io.safegram.runner'
+        minSdk = 28
+        targetSdk = 36
+        versionCode = 1
+        versionName = '1.0'
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    buildTypes {
+        debug { debuggable = false }
+    }
+}
+
+chaquopy {
+    defaultConfig { version = '3.12' }
+}

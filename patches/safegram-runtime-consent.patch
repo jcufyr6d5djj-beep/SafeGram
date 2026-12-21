@@ -1,0 +1,838 @@
+diff --git a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+index 1f6d8dc8642d844db7c9eb0b41a835ace62a777c..02d17ed370ee06211a4acd004aa7adcea27370d0 100644
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -41,7 +41,10 @@ import io.safegram.plugins.SafePluginInventory
+ import io.safegram.plugins.SafePluginReview
+ import io.safegram.plugins.SafeAbilityPolicy
+ import io.safegram.plugins.SafeAbilityPolicy.Group
++import io.safegram.plugins.SafeAbilityPolicy.Option
++import io.safegram.plugins.SafeAbilityPolicy.Mode
+ import io.safegram.plugins.SafeAbilityGrants
++import io.safegram.plugins.SafeRuntimeCheck
+ import io.safegram.plugins.SafeVisualCapabilities
+ import io.safegram.plugins.SafeVisualCapabilityHost
+ import io.safegram.plugins.SafeHookPolicy
+@@ -62,9 +65,25 @@ import org.telegram.ui.Components.UniversalAdapter
+ 
+ /** Also handles the inherited plugin menu routes; none open the old installer. */
+ class PluginsActivity : BasePreferencesActivity() {
+-    enum class PreferenceItem { STYLE, INVENTORY, IMPORT, REMOVE_HOOKS, GRANT_HOOKS, REVOKE_HOOKS, SCREENS, DRAFTS, VISUAL, REMOVE_DRAFTS, REMOVE_VISUAL; val id: Int get() = ordinal + 1 }
++    enum class PreferenceItem {
++        STYLE, INVENTORY, IMPORT, REMOVE_HOOKS, GRANT_HOOKS, REVOKE_HOOKS, SCREENS, DRAFTS, VISUAL,
++        REMOVE_DRAFTS, REMOVE_VISUAL, CHECK_LOCAL, CHECK_PYTHON, CHECK_DEX, REMOVE_RUNTIME,
++        DEVELOPER, DIAGNOSTICS;
++        val id: Int get() = ordinal + 1
++    }
+ 
+     private var expandedGroup = 0
++    private val runtimeCheck = SafeRuntimeCheck(this)
++
++    override fun onPause() {
++        runtimeCheck.cancel()
++        super.onPause()
++    }
++
++    override fun onFragmentDestroy() {
++        runtimeCheck.cancel()
++        super.onFragmentDestroy()
++    }
+ 
+     override fun getTitle(): String = safeString(R.string.SafeGramPluginProtection)
+ 
+@@ -112,7 +131,31 @@ class PluginsActivity : BasePreferencesActivity() {
+                     R.drawable.msg_delete, searchable = false))
+                 }
+             }
++            if (Build.VERSION.SDK_INT >= 28) {
++                val group = Group.RUNTIME
++                val ru = SafeGramStrings.isRussian()
++                val requested = SafeAbilityGrants.configured(activity, group)
++                items.add(UItem.asHeader(abilityTitle(group)))
++                if (Mode.LOCAL.inputs(requested) != 0L) {
++                    items.add(uButton(PreferenceItem.CHECK_LOCAL, safeString(R.string.SafeGramRuntimeLocal), searchable = false))
++                }
++                items.add(uButton(PreferenceItem.CHECK_PYTHON, group.label(Option.PYTHON.ordinal, ru), searchable = false))
++                items.add(uButton(PreferenceItem.CHECK_DEX, group.label(Option.DEX.ordinal, ru), searchable = false))
++                if (requested != 0L) {
++                    items.add(uButton(PreferenceItem.REMOVE_RUNTIME, safeString(R.string.SafeGramAbilityRemove),
++                        R.drawable.msg_delete, searchable = false))
++                }
++                val developer = SafeAbilityGrants.developerMode(activity)
++                items.add(uCheck(PreferenceItem.DEVELOPER, safeString(R.string.SafeGramRuntimeDeveloper),
++                    developer, safeString(R.string.SafeGramRuntimeDeveloperInfo), searchable = false))
++                if (developer) {
++                    items.add(uButton(PreferenceItem.DIAGNOSTICS, safeString(R.string.SafeGramRuntimeBoth),
++                        R.drawable.outline_shield_check, searchable = false))
++                }
++                items.add(UItem.asShadow(safeString(R.string.SafeGramRuntimeInfo)))
++            }
+             for (group in Group.values()) {
++                if (group == Group.RUNTIME) continue
+                 val requested = SafeAbilityGrants.configured(activity, group)
+                 if (requested == 0L) continue
+                 val granted = SafeAbilityGrants.enabled(activity, group)
+@@ -149,6 +192,22 @@ class PluginsActivity : BasePreferencesActivity() {
+                 listView.adapter?.update(false)
+                 return
+             }
++            PreferenceItem.REMOVE_RUNTIME.id -> {
++                runtimeCheck.cancel()
++                SafeAbilityGrants.remove(activity, Group.RUNTIME)
++                listView.adapter?.update(false)
++                return
++            }
++            PreferenceItem.DEVELOPER.id -> {
++                runtimeCheck.cancel()
++                SafeAbilityGrants.setDeveloperMode(activity, !SafeAbilityGrants.developerMode(activity))
++                listView.adapter?.update(false)
++                return
++            }
++            PreferenceItem.DIAGNOSTICS.id -> return runtimeCheck.prompt(Mode.DIAGNOSTICS)
++            PreferenceItem.CHECK_LOCAL.id -> return runtimeCheck.prompt(Mode.LOCAL)
++            PreferenceItem.CHECK_PYTHON.id -> return runtimeCheck.prompt(Mode.PYTHON)
++            PreferenceItem.CHECK_DEX.id -> return runtimeCheck.prompt(Mode.DEX)
+             PreferenceItem.REMOVE_DRAFTS.id, PreferenceItem.REMOVE_VISUAL.id -> {
+                 SafeAbilityGrants.remove(activity, if (item.id == PreferenceItem.REMOVE_DRAFTS.id) Group.DRAFT else Group.VISUAL)
+                 listView.adapter?.update(false)
+@@ -156,6 +215,7 @@ class PluginsActivity : BasePreferencesActivity() {
+             }
+         }
+         for (group in Group.values()) {
++            if (group == Group.RUNTIME) continue
+             val start = if (group == Group.DRAFT) DRAFT_ITEM_START else VISUAL_ITEM_START
+             val index = item.id - start
+             if (index in 0 until group.count()) {
+@@ -290,8 +350,11 @@ class PluginsActivity : BasePreferencesActivity() {
+         private const val VISUAL_ITEM_START = 1000
+         private const val CONTROL_ITEM_START = 1100
+ 
+-        private fun abilityTitle(group: Group) = safeString(if (group == Group.DRAFT)
+-            R.string.SafeGramDraftToolsTitle else R.string.SafeGramVisualControlsTitle)
++        private fun abilityTitle(group: Group) = safeString(when (group) {
++            Group.DRAFT -> R.string.SafeGramDraftToolsTitle
++            Group.VISUAL -> R.string.SafeGramVisualControlsTitle
++            Group.RUNTIME -> R.string.SafeGramRuntimeTitle
++        })
+ 
+         private fun choiceLabel(value: String): String {
+             val label = when (value) {
+@@ -448,13 +511,18 @@ class PluginsActivity : BasePreferencesActivity() {
+                     .joinToString("\n") { "• " + group.label(it, SafeGramStrings.isRussian()) }
+                 fragment.showDialog(AlertDialog.Builder(activity, fragment.resourceProvider)
+                     .setTitle(abilityTitle(group))
+-                    .setMessage(safeString(R.string.SafeGramAbilityImport) + "\n\n" + names)
++                    .setMessage(safeString(if (group == Group.RUNTIME) R.string.SafeGramRuntimeInfo
++                        else R.string.SafeGramAbilityImport) + "\n\n" + names)
+                     .setNegativeButton(getString(R.string.Cancel), null)
+                     .setPositiveButton(safeString(R.string.SafeGramHooksImportOff)) { _, _ ->
+                         if (fragment.parentActivity === activity && !activity.isFinishing) {
+                             SafeAbilityGrants.install(activity, review)
+                             if (fragment is PluginsActivity) {
+-                                fragment.expandedGroup = if (group == Group.DRAFT) PreferenceItem.DRAFTS.id else PreferenceItem.VISUAL.id
++                                fragment.expandedGroup = when (group) {
++                                    Group.DRAFT -> PreferenceItem.DRAFTS.id
++                                    Group.VISUAL -> PreferenceItem.VISUAL.id
++                                    Group.RUNTIME -> 0
++                                }
+                                 fragment.listView.adapter?.update(false)
+                             }
+                         }
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeAbilityGrants.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeAbilityGrants.java
+index 04938cfb3e986a65f3d90c91f2f4a3a813ff1eea..1d0d67f210390d0afd37758c1280dbd4879330b9 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeAbilityGrants.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeAbilityGrants.java
+@@ -11,9 +11,21 @@ import io.safegram.plugins.SafeAbilityPolicy.Group;
+ /** Stores stable IDs, never source bytes or ordinal-indexed permissions. */
+ public final class SafeAbilityGrants {
+     private SafeAbilityGrants() {}
++    // Also invalidates an open prompt on replacement with the very same set of keys.
++    private static volatile Object runtimeInstallation = new Object();
++    static Object runtimeInstallation() { return runtimeInstallation; }
++
++    public static boolean developerMode(Context context) {
++        return prefs(context, Group.RUNTIME).getBoolean("show_diagnostics", false);
++    }
++
++    public static void setDeveloperMode(Context context, boolean show) {
++        prefs(context, Group.RUNTIME).edit().putBoolean("show_diagnostics", show).apply();
++    }
+ 
+     private static SharedPreferences prefs(Context context, Group group) {
+         return context.getApplicationContext().getSharedPreferences(
++                group == Group.RUNTIME ? "safegram_runtime_v1" :
+                 group == Group.DRAFT ? "safegram_draft_tools_v1" : "safegram_visual_controls_v1", Context.MODE_PRIVATE);
+     }
+ 
+@@ -37,6 +49,7 @@ public final class SafeAbilityGrants {
+     }
+ 
+     public static long enabled(Context context, Group group) {
++        if (group == Group.RUNTIME) return 0L;
+         return group.approved(configured(context, group), readMask(context, group, "enabled"));
+     }
+ 
+@@ -47,12 +60,13 @@ public final class SafeAbilityGrants {
+     public static void install(Context context, long review) {
+         Group group = SafeAbilityPolicy.group(review);
+         if (group == null) return;
++        if (group == Group.RUNTIME) runtimeInstallation = new Object();
+         prefs(context, group).edit().putStringSet("configured", ids(group, group.fromReview(review)))
+                 .remove("enabled").apply();
+     }
+ 
+     public static void setEnabled(Context context, Group group, int index, boolean value) {
+-        if (index < 0 || index >= group.count()) return;
++        if (group == Group.RUNTIME || index < 0 || index >= group.count()) return;
+         long bit = 1L << index;
+         if ((configured(context, group) & bit) == 0) return;
+         long before = enabled(context, group);
+@@ -61,6 +75,7 @@ public final class SafeAbilityGrants {
+     }
+ 
+     public static void remove(Context context, Group group) {
++        if (group == Group.RUNTIME) runtimeInstallation = new Object();
+         prefs(context, group).edit().remove("configured").remove("enabled").apply();
+     }
+ }
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeAbilityPolicy.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeAbilityPolicy.java
+index 0bb3f5583dde1d92352355e957d7cf5b88f9b6d1..0f949bfd388d59dadeb2f205bc8ef6b1b60e6069 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeAbilityPolicy.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeAbilityPolicy.java
+@@ -3,17 +3,86 @@ package io.safegram.plugins;
+ 
+ import java.nio.charset.StandardCharsets;
+ 
+-/** Data-only lists of built-in capabilities. Neither group has user-supplied parameters. */
++/** Data-only lists of built-in capabilities. No user-supplied parameters. */
+ public final class SafeAbilityPolicy {
++    public enum Option {
++        USERNAME("account_username", "Публичное имя пользователя", "Public username"),
++        SESSION("session_status", "Статус входа на этом устройстве", "Sign-in status on this device"),
++        PROBE("network_probe", "Проверка доступности telegram.org", "Check reachability of telegram.org"),
++        PYTHON("python", "Проверка на Python", "Python check"),
++        DEX("dex", "Проверка на DEX", "DEX check");
++
++        final String key, ru, en;
++        public final long bit;
++        Option(String key, String ru, String en) {
++            this.key = key;
++            this.ru = ru;
++            this.en = en;
++            this.bit = 1L << ordinal();
++        }
++
++        public boolean inMask(long mask) { return (bit & mask) != 0; }
++    }
++
++    public enum Mode {
++        LOCAL(0), PYTHON(Option.PYTHON.bit), DEX(Option.DEX.bit),
++        DIAGNOSTICS(Option.PYTHON.bit | Option.DEX.bit);
++
++        private static final long DATA = Option.USERNAME.bit | Option.SESSION.bit | Option.PROBE.bit;
++        final long engines;
++        Mode(long engines) { this.engines = engines; }
++
++        /** Standalone checks need no import. Only a declared engine may receive selected fields. */
++        public long inputs(long requested) {
++            if (this == DIAGNOSTICS || (requested & engines) != engines) return 0;
++            return requested & DATA;
++        }
++
++        boolean allows(long requested, long selected) {
++            return selected != 0 && (selected & ~DATA) == engines && (selected & DATA & ~inputs(requested)) == 0;
++        }
++    }
++
++    /** One dialog, one mode and one account. No grant survives the dialog. */
++    public static final class Consent {
++        private final Mode mode;
++        private final long requested, accountId;
++        private final int slot;
++        private final Object installation;
++        private boolean consumed;
++
++        public Consent(Mode mode, long requested, int slot, long accountId, Object installation) {
++            this.mode = mode;
++            this.requested = requested;
++            this.slot = slot;
++            this.accountId = accountId;
++            this.installation = installation;
++        }
++
++        public boolean matches(long mask, int currentSlot, long currentId, Object generation) {
++            return mask == requested && requested >= 0 && requested <= Group.RUNTIME.mask()
++                    && slot == currentSlot && currentId == accountId && installation != null
++                    && installation == generation;
++        }
++
++        public synchronized boolean take(long selection, long mask, int currentSlot, long currentId, Object generation) {
++            if (consumed) return false;
++            consumed = true;
++            return matches(mask, currentSlot, currentId, generation) && mode.allows(requested, selection);
++        }
++    }
++
+     public enum Group {
+         DRAFT("safegram-tools-v1", 2L << 60),
+-        VISUAL("safegram-controls-v1", 3L << 60);
++        VISUAL("safegram-controls-v1", 3L << 60),
++        RUNTIME("safegram-runtime-v1", 1L << 60);
+ 
+         public final String header;
+         final long tag;
+         Group(String header, long tag) { this.header = header; this.tag = tag; }
+ 
+         public int count() {
++            if (this == RUNTIME) return Option.values().length;
+             return this == DRAFT ? SafeDraftTools.Action.values().length : SafeVisualCapabilities.Entry.values().length;
+         }
+ 
+@@ -24,11 +93,13 @@ public final class SafeAbilityPolicy {
+         }
+ 
+         public String key(int index) {
++            if (this == RUNTIME) return Option.values()[index].key;
+             return this == DRAFT ? SafeDraftTools.Action.values()[index].key
+                     : SafeVisualCapabilities.Entry.values()[index].id;
+         }
+ 
+         public String label(int index, boolean ru) {
++            if (this == RUNTIME) return ru ? Option.values()[index].ru : Option.values()[index].en;
+             if (this == VISUAL) return SafeVisualCapabilities.Entry.values()[index].label(ru);
+             SafeDraftTools.Action action = SafeDraftTools.Action.values()[index];
+             return ru ? action.labelRu : action.labelEn;
+@@ -59,6 +130,7 @@ public final class SafeAbilityPolicy {
+         }
+ 
+         public long approved(long configured, long granted) {
++            if (this == RUNTIME) return 0;
+             return configured & granted & mask();
+         }
+     }
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReview.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReview.java
+index a255ea710ba02936dddf8b50759cb58a7b9b13a8..107703e749fa7af6a93fe662a17dc7606119ce1c 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReview.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReview.java
+@@ -84,7 +84,8 @@ public final class SafePluginReview {
+             if (c < ' ' && c != '\r' && c != '\n' && c != '\t') return BINARY_UNSUPPORTED;
+         }
+         if (source.startsWith("safegram-visual-") || source.startsWith("safegram-hooks-")
+-                || source.startsWith("safegram-tools-") || source.startsWith("safegram-controls-")) {
++                || source.startsWith("safegram-tools-") || source.startsWith("safegram-controls-")
++                || source.startsWith("safegram-runtime-")) {
+             int mask = 0;
+             for (String line : source.split("\\r?\\n")) {
+                 int equal = line.indexOf('=');
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeRuntimeCheck.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeRuntimeCheck.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..bf9e4c4cc4e009a40e41d123bc53ab24f466054c
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeRuntimeCheck.java
+@@ -0,0 +1,327 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import android.app.Activity;
++import android.app.AlertDialog;
++import android.content.ComponentName;
++import android.content.Context;
++import android.content.Intent;
++import android.content.ServiceConnection;
++import android.content.pm.PackageManager;
++import android.content.pm.ServiceInfo;
++import android.os.Bundle;
++import android.os.Handler;
++import android.os.IBinder;
++import android.os.Looper;
++import android.os.Message;
++import android.os.Messenger;
++import android.os.Process;
++import android.os.RemoteException;
++import android.widget.CheckBox;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.TextView;
++import io.safegram.SafeGramStrings;
++import io.safegram.plugins.SafeAbilityPolicy.Consent;
++import io.safegram.plugins.SafeAbilityPolicy.Group;
++import io.safegram.plugins.SafeAbilityPolicy.Mode;
++import io.safegram.plugins.SafeAbilityPolicy.Option;
++import io.safegram.runner.Protocol;
++import java.io.IOException;
++import java.util.ArrayList;
++import java.util.concurrent.TimeUnit;
++import java.util.concurrent.atomic.AtomicBoolean;
++import okhttp3.Call;
++import okhttp3.Callback;
++import okhttp3.OkHttpClient;
++import okhttp3.Request;
++import okhttp3.Response;
++import org.telegram.messenger.LocaleController;
++import org.telegram.messenger.R;
++import org.telegram.messenger.UserConfig;
++import org.telegram.messenger.UserObject;
++import org.telegram.ui.ActionBar.BaseFragment;
++
++import static io.safegram.SafeGramStrings.text;
++
++/** Owned by a single visible settings fragment. No hooks, background schedules or saved grants. */
++public final class SafeRuntimeCheck {
++    private static final String SITE = "https://telegram.org/";
++    private static final ComponentName SERVICE = new ComponentName(Protocol.PACKAGE, Protocol.SERVICE);
++    private final BaseFragment fragment;
++    private final Handler ui = new Handler(Looper.getMainLooper());
++    private Run active;
++
++    public SafeRuntimeCheck(BaseFragment fragment) { this.fragment = fragment; }
++
++    public void cancel() {
++        if (active != null) active.close();
++    }
++
++    public void prompt(Mode mode) {
++        Activity activity = fragment.getParentActivity();
++        if (active != null || mode == null || activity == null || fragment.isPaused() || fragment.isFinished
++                || android.os.Build.VERSION.SDK_INT < 28) return;
++        long requested = SafeAbilityGrants.configured(activity, Group.RUNTIME);
++        if (mode == Mode.LOCAL && mode.inputs(requested) == 0) return;
++        active = new Run(activity, requested, mode);
++        active.show();
++    }
++
++    private final class Run implements ServiceConnection {
++        final Activity activity;
++        final long inputs;
++        final Mode mode;
++        final Consent consent;
++        final String title;
++        final Runnable timeout = this::fail;
++        AlertDialog dialog;
++        Call probe;
++        boolean bound, dispatched;
++        int runnerUid = -1;
++        String username;
++        int signedIn = Protocol.ABSENT, http = Protocol.ABSENT;
++
++        Run(Activity activity, long requested, Mode mode) {
++            this.activity = activity;
++            this.inputs = mode.inputs(requested);
++            this.mode = mode;
++            title = switch (mode) {
++                case LOCAL -> text(R.string.SafeGramRuntimeLocal);
++                case PYTHON -> label(Option.PYTHON);
++                case DEX -> label(Option.DEX);
++                case DIAGNOSTICS -> text(R.string.SafeGramRuntimeBoth);
++            };
++            int slot = fragment.getCurrentAccount();
++            consent = new Consent(mode, requested, slot, UserConfig.getInstance(slot).getClientUserId(),
++                    SafeAbilityGrants.runtimeInstallation());
++        }
++
++        String label(Option option) {
++            return Group.RUNTIME.label(option.ordinal(), SafeGramStrings.isRussian());
++        }
++
++        boolean current() {
++            int slot = fragment.getCurrentAccount();
++            return active == this && fragment.getParentActivity() == activity && !fragment.isPaused()
++                    && !fragment.isFinished && !activity.isFinishing() && !activity.isDestroyed()
++                    && UserConfig.selectedAccount == slot
++                    && (mode != Mode.DIAGNOSTICS || SafeAbilityGrants.developerMode(activity))
++                    && consent.matches(SafeAbilityGrants.configured(activity, Group.RUNTIME), slot,
++                        UserConfig.getInstance(slot).getClientUserId(), SafeAbilityGrants.runtimeInstallation());
++        }
++
++        void show() {
++            if (!current()) { close(); return; }
++            AlertDialog.Builder builder = new AlertDialog.Builder(activity).setTitle(title);
++            Context themed = builder.getContext();
++            ScrollView scroll = new ScrollView(themed);
++            LinearLayout list = new LinearLayout(themed);
++            list.setOrientation(LinearLayout.VERTICAL);
++            int pad = (int) (20 * activity.getResources().getDisplayMetrics().density);
++            list.setPadding(pad, pad / 2, pad, pad / 2);
++            scroll.addView(list);
++            TextView disclosure = new TextView(themed);
++            disclosure.setText(text(switch (mode) {
++                case LOCAL -> R.string.SafeGramRuntimeChoose;
++                case DIAGNOSTICS -> R.string.SafeGramRuntimeTestWarning;
++                case PYTHON, DEX -> inputs == 0 ? R.string.SafeGramRuntimeStandalone : R.string.SafeGramRuntimeShare;
++            }));
++            list.addView(disclosure);
++            ArrayList<CheckBox> choices = new ArrayList<>();
++            for (Option option : new Option[]{Option.USERNAME, Option.SESSION, Option.PROBE}) {
++                if (!option.inMask(inputs)) continue;
++                CheckBox box = new CheckBox(themed);
++                box.setTag(option);
++                box.setChecked(false);
++                box.setFilterTouchesWhenObscured(true);
++                box.setSaveEnabled(false);
++                box.setText(option == Option.PROBE ? SafeGramStrings.format(R.string.SafeGramRuntimeWarning, SITE)
++                        : label(option));
++                box.setMinHeight(pad * 5 / 2);
++                choices.add(box);
++                list.addView(box);
++            }
++            AlertDialog prompt = builder.setView(scroll)
++                    .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
++                    .setPositiveButton(text(R.string.SafeGramRuntimeOnce), (d, which) -> {
++                        long selection = mode.engines;
++                        for (CheckBox box : choices) if (box.isChecked()) selection |= ((Option) box.getTag()).bit;
++                        start(selection);
++                    }).create();
++            dialog = prompt;
++            if (fragment.showDialog(prompt, d -> { if (dialog == prompt) close(); }) == null) {
++                close();
++                return;
++            }
++            prompt.getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
++            if (mode == Mode.LOCAL) {
++                prompt.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
++                for (CheckBox box : choices) box.setOnCheckedChangeListener((button, checked) -> {
++                    boolean any = false;
++                    for (CheckBox choice : choices) any |= choice.isChecked();
++                    prompt.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(any);
++                });
++            }
++        }
++
++        void start(long selected) {
++            int slot = fragment.getCurrentAccount();
++            if (!current() || !consent.take(selected, SafeAbilityGrants.configured(activity, Group.RUNTIME),
++                    slot, UserConfig.getInstance(slot).getClientUserId(), SafeAbilityGrants.runtimeInstallation())) {
++                close();
++                return;
++            }
++            if (mode != Mode.LOCAL && (runnerUid = verifiedRunner()) < 0) {
++                finish(text(R.string.SafeGramRuntimeMissing));
++                return;
++            }
++            AlertDialog progress = new AlertDialog.Builder(activity).setTitle(title)
++                    .setMessage(text(R.string.SafeGramRuntimeRunning))
++                    .setNegativeButton(LocaleController.getString(R.string.Cancel), (d, w) -> close()).create();
++            dialog = progress;
++            if (fragment.showDialog(progress, d -> close()) == null) { close(); return; }
++            ui.postDelayed(timeout, 15000);
++            if (Option.PROBE.inMask(selected)) {
++                try {
++                    probe = newProbe();
++                    probe.enqueue(new Callback() {
++                        @Override public void onFailure(Call call, IOException error) {
++                            ui.post(() -> collect(selected, 0));
++                        }
++                        @Override public void onResponse(Call call, Response response) {
++                            int code = response.code();
++                            response.close();
++                            ui.post(() -> collect(selected, code));
++                        }
++                    });
++                } catch (RuntimeException e) { fail(); }
++            } else {
++                collect(selected, Protocol.ABSENT);
++            }
++        }
++
++        void collect(long selected, int status) {
++            if (!current()) { close(); return; }
++            UserConfig user = UserConfig.getInstance(fragment.getCurrentAccount());
++            if (Option.USERNAME.inMask(selected)) {
++                username = UserObject.getPublicUsername(user.getCurrentUser());
++                if (username == null) username = "";
++            }
++            if (Option.SESSION.inMask(selected)) signedIn = user.isClientActivated() ? 1 : 0;
++            http = status;
++            if (!current()) { close(); return; }
++            if (mode == Mode.LOCAL) { report(0); return; }
++            if (runnerUid != verifiedRunner()) { fail(); return; }
++            try {
++                bound = activity.bindService(new Intent().setComponent(SERVICE), this, Context.BIND_AUTO_CREATE);
++                if (!bound) fail();
++            } catch (RuntimeException e) { fail(); }
++        }
++
++        int verifiedRunner() {
++            PackageManager pm = activity.getPackageManager();
++            try {
++                ServiceInfo info = pm.getServiceInfo(SERVICE, 0);
++                int uid = info.applicationInfo.uid;
++                if (uid == Process.myUid() || !info.exported || !Protocol.PERMISSION.equals(info.permission)
++                        || pm.checkSignatures(Process.myUid(), uid) != PackageManager.SIGNATURE_MATCH
++                        || pm.checkPermission(android.Manifest.permission.INTERNET, Protocol.PACKAGE)
++                            != PackageManager.PERMISSION_DENIED) return -1;
++                return uid;
++            } catch (PackageManager.NameNotFoundException | RuntimeException e) { return -1; }
++        }
++
++        @Override public void onServiceConnected(ComponentName name, IBinder binder) {
++            if (!current()) { close(); return; }
++            int which = switch (mode) {
++                case PYTHON -> Protocol.PYTHON;
++                case DEX -> Protocol.DEX;
++                case DIAGNOSTICS -> Protocol.DIAGNOSTICS;
++                case LOCAL -> 0;
++            };
++            if (dispatched || !SERVICE.equals(name) || verifiedRunner() != runnerUid
++                    || !Protocol.validInput(which, username, signedIn, http)) { fail(); return; }
++            dispatched = true;
++            Message request = Message.obtain(null, which, signedIn, http);
++            if (username != null) {
++                Bundle data = new Bundle();
++                data.putString(Protocol.USERNAME, username);
++                request.setData(data);
++            }
++            request.replyTo = new Messenger(new Handler(ui.getLooper(), response -> {
++                if (!current()) { close(); return true; }
++                if (response.what == Protocol.RESULT && response.sendingUid == runnerUid && response.arg2 == 0
++                        && response.peekData() == null && response.obj == null && response.replyTo == null
++                        && (mode == Mode.DIAGNOSTICS ? Protocol.validDiagnostics(response.arg1)
++                            : Protocol.validResult(response.arg1, username, signedIn, http))) {
++                    report(response.arg1);
++                } else fail();
++                return true;
++            }));
++            try { new Messenger(binder).send(request); }
++            catch (RemoteException | RuntimeException e) { fail(); }
++        }
++
++        @Override public void onServiceDisconnected(ComponentName name) { fail(); }
++        @Override public void onBindingDied(ComponentName name) { fail(); }
++        @Override public void onNullBinding(ComponentName name) { fail(); }
++
++        void report(int issues) {
++            if (mode == Mode.DIAGNOSTICS) {
++                String ok = text(R.string.SafeGramRuntimePass), failed = text(R.string.SafeGramRuntimeFail);
++                finish("Python • " + ((issues & Protocol.PYTHON_OK) != 0 ? ok : failed)
++                        + "\nDEX • " + ((issues & Protocol.DEX_OK) != 0 ? ok : failed));
++                return;
++            }
++            ArrayList<String> lines = new ArrayList<>();
++            if (username != null) lines.add(username.isEmpty() ? text(R.string.SafeGramRuntimeNoName) : "@" + username);
++            if (signedIn != Protocol.ABSENT) lines.add(text(signedIn == 1
++                    ? R.string.SafeGramRuntimeSignedIn : R.string.SafeGramRuntimeSignedOut));
++            if (http != Protocol.ABSENT) lines.add(SITE + " • " + (http == 0
++                    ? text(R.string.SafeGramRuntimeOffline) : "HTTP " + http));
++            if (mode != Mode.LOCAL) {
++                if (lines.isEmpty()) lines.add(text(R.string.SafeGramRuntimeSelfTest));
++                else if (issues == 0) lines.add(text(R.string.SafeGramRuntimeOK));
++                if ((issues & Protocol.NO_NAME) != 0) lines.add(text(R.string.SafeGramRuntimeNameHint));
++                if ((issues & Protocol.SIGNED_OUT) != 0) lines.add(text(R.string.SafeGramRuntimeLoginHint));
++                if ((issues & Protocol.SITE_UNAVAILABLE) != 0) lines.add(text(R.string.SafeGramRuntimeSiteHint));
++            }
++            finish(String.join("\n\n", lines));
++        }
++
++        void fail() { finish(text(R.string.SafeGramRuntimeError)); }
++
++        void finish(String message) {
++            boolean visible = current();
++            close();
++            if (visible) fragment.showDialog(new AlertDialog.Builder(activity).setTitle(title).setMessage(message)
++                    .setPositiveButton(LocaleController.getString(R.string.OK), null).create());
++        }
++
++        void close() {
++            if (active != this) return;
++            active = null;
++            ui.removeCallbacks(timeout);
++            if (probe != null) probe.cancel();
++            if (bound) {
++                try { activity.unbindService(this); } catch (IllegalArgumentException ignored) {}
++            }
++            if (dialog != null) dialog.dismiss();
++            username = null;
++        }
++    }
++
++    // A fresh client has no Telegram interceptors, credentials, cookie store or cache.
++    private static Call newProbe() {
++        AtomicBoolean sent = new AtomicBoolean();
++        OkHttpClient client = new OkHttpClient.Builder()
++                .retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false)
++                .callTimeout(6, TimeUnit.SECONDS)
++                .addNetworkInterceptor(chain -> {
++                    if (!sent.compareAndSet(false, true)) throw new IOException("No repeat probes");
++                    return chain.proceed(chain.request());
++                }).build();
++        return client.newCall(new Request.Builder().url(SITE).head().build());
++    }
++}
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram.xml b/TMessagesProj/src/main/res/values-ru/safegram.xml
+index e1a0c2a679b92f854d76d3044b49b0e2cc2c0f65..76e07581d9118666e7c9ed991f8b6f5f2d372687 100644
+--- a/TMessagesProj/src/main/res/values-ru/safegram.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram.xml
+@@ -2,7 +2,33 @@
+     <string name="SafeGramBasedOn">На основе exteraGram</string>
+     <string name="SafeGramPluginProtection">Плагины и защита</string>
+     <string name="SafeGramPresentationOnly">Возможности плагинов</string>
+-    <string name="SafeGramPluginBoundary">Изолированный процесс Android не получает доступ к сессии, микрофону, фото и видео. SafeGram не запускает исполняемые плагины и не даёт плагину установить APK.</string>
++    <string name="SafeGramPluginBoundary">Импортированный файл не может установить приложение или запустить код. Проверки в отдельном приложении SafeGram Runner требуют разового согласия. Ключи сессии, фотографии и аудио ему не передаются.</string>
++    <string name="SafeGramRuntimeTitle">Профиль и подключение</string>
++    <string name="SafeGramRuntimeInfo">Python и DEX работают в отдельном приложении SafeGram Runner с той же подписью, что у клиента. Импорт набора добавляет варианты проверки. Данные для передачи выбираешь при каждом запуске.</string>
++    <string name="SafeGramRuntimeLocal">Проверить в SafeGram</string>
++    <string name="SafeGramRuntimeChoose">Выбери, что проверить один раз для текущего аккаунта. Результат останется в SafeGram.</string>
++    <string name="SafeGramRuntimeShare">Запустить встроенную проверку один раз в SafeGram Runner. Ему передаются только отмеченные данные. Для проверки сайта передаётся код ответа. Оставь все пункты пустыми, чтобы проверить запуск без данных аккаунта и запроса.</string>
++    <string name="SafeGramRuntimeWarning">Отправить HEAD на %1$s без данных аккаунта. Сайт увидит IP. Прокси Telegram не используется.</string>
++    <string name="SafeGramRuntimeOnce">Разрешить один раз</string>
++    <string name="SafeGramRuntimeMissing">Для этой проверки нужен совместимый SafeGram Runner с той же подписью и без доступа в интернет.</string>
++    <string name="SafeGramRuntimeRunning">Идёт проверка…</string>
++    <string name="SafeGramRuntimeNoName">Публичное имя не задано</string>
++    <string name="SafeGramRuntimeSignedIn">На этом устройстве выполнен вход</string>
++    <string name="SafeGramRuntimeSignedOut">На этом устройстве вход не выполнен</string>
++    <string name="SafeGramRuntimeOffline">Нет ответа</string>
++    <string name="SafeGramRuntimeSelfTest">Проверка запущена без данных аккаунта и сетевого запроса.</string>
++    <string name="SafeGramRuntimeOK">Выбранные проверки пройдены.</string>
++    <string name="SafeGramRuntimeNameHint">Чтобы делиться ссылкой на профиль, задай публичное имя в настройках.</string>
++    <string name="SafeGramRuntimeLoginHint">Выбери аккаунт, в который выполнен вход.</string>
++    <string name="SafeGramRuntimeSiteHint">Проверка сайта не удалась. По ней нельзя определить, работает ли подключение в приложении.</string>
++    <string name="SafeGramRuntimeError">Проверка завершилась с ошибкой или истекло время ожидания. Разрешение не сохранено.</string>
++    <string name="SafeGramRuntimeDeveloper">Режим разработчика</string>
++    <string name="SafeGramRuntimeDeveloperInfo">Добавляет диагностику встроенных проверок. Права плагинов не меняются.</string>
++    <string name="SafeGramRuntimeBoth">Проверить Python и DEX</string>
++    <string name="SafeGramRuntimeTestWarning">SafeGram Runner запустит обе проверки на тестовых примерах. Данные аккаунта не передаются. Запросов к сети не будет.</string>
++    <string name="SafeGramRuntimeStandalone">Запустить встроенную проверку в SafeGram Runner один раз без данных аккаунта и обращения к сети?</string>
++    <string name="SafeGramRuntimePass">Работает</string>
++    <string name="SafeGramRuntimeFail">Ошибка</string>
+     <string name="SafeGramPluginHowTo">Импортируй набор, проверь список действий и включи только нужные.</string>
+     <string name="SafeGramAndroidVersion">Плагины оформления требуют Android 9 или новее. На старых версиях нет перехода к исполняемым плагинам.</string>
+     <string name="SafeGramLegacyBlocked">Исполняемый плагин заблокирован. Файл не установлен и не запущен.</string>
+diff --git a/TMessagesProj/src/main/res/values/safegram.xml b/TMessagesProj/src/main/res/values/safegram.xml
+index 3d31609af363278a68474aef4dab1c75ed92e06c..8b4f92a191ddb0b42d609d8ff278a5915a493cde 100644
+--- a/TMessagesProj/src/main/res/values/safegram.xml
++++ b/TMessagesProj/src/main/res/values/safegram.xml
+@@ -2,7 +2,33 @@
+     <string name="SafeGramBasedOn">Based on exteraGram</string>
+     <string name="SafeGramPluginProtection">Plugins and protection</string>
+     <string name="SafeGramPresentationOnly">Plugin capabilities</string>
+-    <string name="SafeGramPluginBoundary">The Android plugin process has no access to your session, microphone, photos or videos. SafeGram rejects executable plugins and does not allow a plugin to install an APK.</string>
++    <string name="SafeGramPluginBoundary">Imported files cannot install apps or run code. Only the separate SafeGram Runner app can run its bundled checks with your one-time approval. It receives no session keys, photos or audio.</string>
++    <string name="SafeGramRuntimeTitle">Profile and connection checks</string>
++    <string name="SafeGramRuntimeInfo">Python and DEX run in a separately installed SafeGram Runner signed like this client. Importing a pack only adds optional inputs. Choose what to share each time.</string>
++    <string name="SafeGramRuntimeLocal">Check in SafeGram</string>
++    <string name="SafeGramRuntimeChoose">Choose what to check once for the current account. Results stay in SafeGram.</string>
++    <string name="SafeGramRuntimeShare">Run the bundled check once in SafeGram Runner. Only selected fields and the website response code, if requested, will be shared. Leave all boxes clear to test the engine without account data or a request.</string>
++    <string name="SafeGramRuntimeWarning">Send HEAD to %1$s without account data. The site sees your IP. The Telegram proxy does not apply.</string>
++    <string name="SafeGramRuntimeOnce">Allow once</string>
++    <string name="SafeGramRuntimeMissing">Install a compatible SafeGram Runner with the same signature and no internet permission to use this check.</string>
++    <string name="SafeGramRuntimeRunning">Running the selected check…</string>
++    <string name="SafeGramRuntimeNoName">No public username</string>
++    <string name="SafeGramRuntimeSignedIn">Signed in on this device</string>
++    <string name="SafeGramRuntimeSignedOut">Signed out on this device</string>
++    <string name="SafeGramRuntimeOffline">No response</string>
++    <string name="SafeGramRuntimeSelfTest">The check ran without account data or a network request.</string>
++    <string name="SafeGramRuntimeOK">The selected checks passed.</string>
++    <string name="SafeGramRuntimeNameHint">Set a username in your profile to share a public link.</string>
++    <string name="SafeGramRuntimeLoginHint">Select an account that is signed in.</string>
++    <string name="SafeGramRuntimeSiteHint">The website check failed. This does not determine whether the app can connect.</string>
++    <string name="SafeGramRuntimeError">The check failed or timed out. No permission was saved.</string>
++    <string name="SafeGramRuntimeDeveloper">Developer mode</string>
++    <string name="SafeGramRuntimeDeveloperInfo">Show diagnostics for the built-in checks. Plugin permissions stay unchanged.</string>
++    <string name="SafeGramRuntimeBoth">Test Python and DEX</string>
++    <string name="SafeGramRuntimeTestWarning">SafeGram Runner will run both checks on sample inputs. It will receive no account data and make no network requests.</string>
++    <string name="SafeGramRuntimeStandalone">Run the bundled check once in SafeGram Runner without account data or a network request?</string>
++    <string name="SafeGramRuntimePass">Passed</string>
++    <string name="SafeGramRuntimeFail">Failed</string>
+     <string name="SafeGramPluginHowTo">Import a pack, review its actions, and enable only what you need.</string>
+     <string name="SafeGramAndroidVersion">Visual plugins require Android 9 or newer. Older Android versions never fall back to executable plugins.</string>
+     <string name="SafeGramLegacyBlocked">Executable plugin blocked. The file was not installed or run.</string>
+diff --git a/TMessagesProj/src/safeFull/AndroidManifest.xml b/TMessagesProj/src/safeFull/AndroidManifest.xml
+index 00d7a7afc8e6f10e72c965ceaf3068f1ad9fb6f8..f3af595090808ed27bc6f2353a51749281e19683 100644
+--- a/TMessagesProj/src/safeFull/AndroidManifest.xml
++++ b/TMessagesProj/src/safeFull/AndroidManifest.xml
+@@ -1,5 +1,9 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <manifest xmlns:android="http://schemas.android.com/apk/res/android">
++    <queries>
++        <package android:name="io.safegram.runner" />
++    </queries>
++    <uses-permission android:name="io.safegram.runner.permission.CHECK" />
+     <application>
+         <service android:name="io.safegram.plugins.SafeVisualPluginService"
+             android:exported="false" android:isolatedProcess="true"
+diff --git a/Tools/safegram/VisualPolicyTest.java b/Tools/safegram/VisualPolicyTest.java
+index 2d7fa3d442594cea1a20ab9261bd419a183f8bf0..5870f55801203a21435bf936b24df5f91d7c892d 100644
+--- a/Tools/safegram/VisualPolicyTest.java
++++ b/Tools/safegram/VisualPolicyTest.java
+@@ -1,6 +1,10 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ package io.safegram.plugins;
+ import io.safegram.plugins.SafePluginInventory;
++import io.safegram.plugins.SafeAbilityPolicy.Consent;
++import io.safegram.plugins.SafeAbilityPolicy.Group;
++import io.safegram.plugins.SafeAbilityPolicy.Option;
++import io.safegram.plugins.SafeAbilityPolicy.Mode;
+ import java.nio.charset.StandardCharsets;
+ import java.nio.file.*;
+ import java.util.Comparator;
+@@ -24,7 +28,62 @@ public class VisualPolicyTest {
+         if (!condition) throw new AssertionError(message);
+         checks++;
+     }
++    private static void runtimeConsent() {
++        String header = "safegram-runtime-v1\n";
++        String pack = header + "account_username=request\nsession_status=request\nnetwork_probe=request\n"
++                + "python=request\ndex=request\n";
++        long all = Group.RUNTIME.mask();
++        check(Group.RUNTIME.fromReview(review(pack.replace("\n", "\r\n"))) == all, "runtime wire format");
++        check(Group.RUNTIME.fromReview(review(header + "account_username=off\npython=request"))
++                == Option.PYTHON.bit, "engine without data");
++        check(review(header + "dex=off") < 0, "no actions");
++        for (String line : new String[]{"token=request", "session=request", "account=request",
++                "network=request", "url=https://telegram.org/", "send=request", "python=run",
++                "dex=path", "module=other", "network_probe=on", "shell=request"}) {
++            check(review(header + "account_username=request\n" + line) < 0, "rejected: " + line);
++        }
++        check(SafePluginReview.blockedCapabilities(review(header + "session=request")) ==
++                SafePluginReview.CAP_SESSION, "raw session stays blocked");
++        check(review(header + "python=request\npython=off\n") < 0, "runtime duplicate");
++        check(review("safegram-controls-v1\npython=request") < 0, "no grant through older groups");
++        check(review("safegram-hooks-v1\nopen_chat=hint\ndex=request") < 0, "no runtime hook");
++        check(!SafePluginReview.isResult(review(pack) + 1), "unknown runtime bit");
++        check(review(header + "python=request\n" + "x".repeat(4096)) < 0, "bounded runtime input");
++
++        Object generation = new Object();
++        long engines = Option.DEX.bit | Option.PYTHON.bit;
++        check(Group.RUNTIME.approved(all, all) == 0, "no persistent runtime grants");
++        for (Mode mode : Mode.values()) {
++            long engine = switch (mode) {
++                case LOCAL -> 0;
++                case PYTHON -> Option.PYTHON.bit;
++                case DEX -> Option.DEX.bit;
++                case DIAGNOSTICS -> engines;
++            };
++            for (long requested = 0; requested <= all; requested++) {
++                for (long selected = 0; selected <= all; selected++) {
++                    long data = selected & ~engines;
++                    boolean allowed = selected != 0 && (selected & engines) == engine
++                            && (data == 0 || (mode != Mode.DIAGNOSTICS && (selected & ~requested) == 0));
++                    Consent c = new Consent(mode, requested, 1, 42, generation);
++                    check(c.take(selected, requested, 1, 42, generation) == allowed, "mode and field isolation");
++                    check(!c.take(selected, requested, 1, 42, generation), "no replay");
++                }
++            }
++        }
++        Consent rejected = new Consent(Mode.PYTHON, 0, 1, 42, generation);
++        check(!rejected.take(Option.PYTHON.bit | 1, 0, 1, 42, generation)
++                && !rejected.take(Option.PYTHON.bit, 0, 1, 42, generation), "rejection consumes prompt");
++        check(!new Consent(Mode.LOCAL, all, 1, 42, generation).take(1, all, 0, 42, generation), "switched account slot");
++        check(!new Consent(Mode.LOCAL, all, 1, 42, generation).take(1, all, 1, 43, generation), "new account in same slot");
++        check(!new Consent(Mode.LOCAL, all, 1, 42, generation).take(1, all, 1, 0, generation), "logout");
++        check(!new Consent(Mode.LOCAL, all, 1, 42, generation).take(1, all, 1, 42, new Object()), "same pack reimported");
++        check(!new Consent(Mode.LOCAL, all, 1, 42, generation).take(1, 0, 1, 42, generation), "pack removed");
++        check(!new Consent(Mode.LOCAL, all, 1, 42, generation).take(-1, all, 1, 42, generation), "unknown selection bits");
++    }
++
+     public static void main(String[] args) throws Exception {
++        runtimeConsent();
+         String valid = "safegram-visual-v1\noutline=glare\nheader=fade\nmenu=glass\n";
+         check(parse(valid) == 7, "valid preset");
+         check(parse(valid.replace("\n", "\r\n")) == 7, "CRLF");
+@@ -114,7 +173,7 @@ public class VisualPolicyTest {
+             check(SafePluginReview.isResult(value) && wireRoundTrip(value) == value, "validated isolated result");
+             check(group.fromReview(value) == group.mask(), "all allowlisted abilities fit");
+             check(group.approved(group.fromReview(value), 0) == 0, "import default off");
+-            check(group.approved(1, Long.MAX_VALUE) == 1, "no undeclared ability grants");
++            check(group.approved(1, Long.MAX_VALUE) == (group == Group.RUNTIME ? 0 : 1), "no undeclared ability grants");
+             check(SafeAbilityPolicy.group(review(text + first + "=off\n")) == null, "duplicate ability rejected");
+             check(SafeAbilityPolicy.group(review(group.header + "\n" + first + "=https://example.org\n")) == null,
+                     "manifest cannot supply an action value");
