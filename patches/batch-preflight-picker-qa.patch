@@ -1,0 +1,122 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBatchPreflightActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBatchPreflightActivity.kt
+index be80909..89faef6 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBatchPreflightActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBatchPreflightActivity.kt
+@@ -64,6 +64,7 @@ class SafeGramRecipeBatchPreflightActivity : BasePreferencesActivity() {
+     }
+ 
+     private var job: Job? = null
++    private var awaitingPicker = false
+     private var batch: Batch? = null
+     private var notice = 0
+ 
+@@ -75,7 +76,7 @@ class SafeGramRecipeBatchPreflightActivity : BasePreferencesActivity() {
+         items.add(UItem.asShadow(format(R.string.SafeGramBatchLimits, SafeRecipeBatchPreflight.MAX_FILES,
+             SafeRecipeBatchPreflight.MAX_FILE_BYTES / 1024, SafeRecipeBatchPreflight.MAX_TOTAL_BYTES / 1024)))
+         items.add(uButton(PICK, text(R.string.SafeGramBatchPick), R.drawable.msg_openin,
+-            searchable = false).setEnabled(job == null))
++            searchable = false).setEnabled(job == null && !awaitingPicker))
+         val current = job
+         if (current != null) {
+             items.add(UItem.asShadow(text(if (current.stopping)
+@@ -102,14 +103,26 @@ class SafeGramRecipeBatchPreflightActivity : BasePreferencesActivity() {
+                     if (row.duplicateOf >= 0) append(" · ").append(format(R.string.SafeGramBatchDuplicate, row.duplicateOf + 1))
+                 }
+                 items.add(BatchFactory.item(FIRST + row.index, format(R.string.SafeGramBatchFileRow, row.index + 1,
+-                    fileName(row)), subtitle))
++                    fileName(row)), subtitle).setEnabled(!awaitingPicker))
+             }
+         }
+-        items.add(uButton(CLEAR, text(R.string.SafeGramBatchClear), searchable = false))
++        items.add(uButton(CLEAR, text(R.string.SafeGramBatchClear), searchable = false).setEnabled(!awaitingPicker))
++    }
++
++    private fun liveHost(activity: Activity) =
++        !isFinished && !isFinishing() && !isRemovingFromStack && !activity.isFinishing && !activity.isDestroyed
++
++    override fun clearViews() {
++        // Keep a pending system picker on this fragment across view recreation, not its old details dialog.
++        dismissCurrentDialog()
++        super.clearViews()
+     }
+ 
+     override fun onClick(item: UItem, view: View, position: Int, x: Float, y: Float) {
+         val activity = parentActivity ?: return
++        val adapter = listView.adapter ?: return
++        if (!liveHost(activity) || !isLastFragment() || isPaused() || awaitingPicker ||
++            visibleDialog?.isShowing == true || adapter.getItem(position) !== item) return
+         when (item.id) {
+             PICK -> {
+                 if (job != null) return
+@@ -119,26 +132,33 @@ class SafeGramRecipeBatchPreflightActivity : BasePreferencesActivity() {
+                     putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                     putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+                 }
++                awaitingPicker = true
++                adapter.update(false)
+                 try {
+                     startActivityForResult(picker, PICK_REQUEST)
+                 } catch (_: ActivityNotFoundException) {
+-                    notice = R.string.SafeGramBatchNoPicker
+-                    listView.adapter?.update(false)
++                    pickerUnavailable()
++                } catch (_: SecurityException) {
++                    pickerUnavailable()
+                 }
+                 return
+             }
+             STOP -> {
+-                job?.stop()
+-                listView.adapter?.update(false)
++                val running = job ?: return
++                if (running.stopping) return
++                running.stop()
++                adapter.update(false)
+                 return
+             }
+             CLEAR -> {
++                if (job != null || batch == null) return
+                 batch = null
+                 notice = 0
+-                listView.adapter?.update(false)
++                adapter.update(false)
+                 return
+             }
+         }
++        if (job != null) return
+         val report = batch ?: return
+         val row = report.result.rows.firstOrNull { it.index == item.id - FIRST } ?: return
+         showDialog(AlertDialog.Builder(activity, resourceProvider)
+@@ -147,10 +167,23 @@ class SafeGramRecipeBatchPreflightActivity : BasePreferencesActivity() {
+             .setPositiveButton(text(R.string.SafeGramBatchClose), null).create())
+     }
+ 
++    private fun pickerUnavailable() {
++        awaitingPicker = false
++        notice = R.string.SafeGramBatchNoPicker
++        listView.adapter?.update(false)
++    }
++
+     override fun onActivityResultFragment(requestCode: Int, resultCode: Int, data: Intent?) {
+         super.onActivityResultFragment(requestCode, resultCode, data)
+-        if (requestCode != PICK_REQUEST || resultCode != Activity.RESULT_OK || data == null || job != null) return
++        if (requestCode != PICK_REQUEST || !awaitingPicker) return
++        awaitingPicker = false
+         val activity = parentActivity ?: return
++        // The system may deliver a valid answer before onResume. Neither decline nor missing data starts a read.
++        if (!liveHost(activity)) return
++        if (resultCode != Activity.RESULT_OK || data == null || job != null) {
++            listView.adapter?.update(false)
++            return
++        }
+         val selection = selectedDocuments(data)
+         if (selection.items.isEmpty()) {
+             batch = null
+@@ -324,6 +357,7 @@ class SafeGramRecipeBatchPreflightActivity : BasePreferencesActivity() {
+     }
+ 
+     override fun onFragmentDestroy() {
++        awaitingPicker = false
+         val running = job
+         job = null
+         batch = null

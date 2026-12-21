@@ -1,0 +1,284 @@
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ThemePreviewActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ThemePreviewActivity.java
+@@ -113,6 +113,7 @@
+ import org.telegram.ui.ActionBar.AlertDialog;
+ import org.telegram.ui.ActionBar.BackDrawable;
+ import org.telegram.ui.ActionBar.BaseFragment;
++import org.telegram.ui.ActionBar.EmojiThemes;
+ import org.telegram.ui.ActionBar.MenuDrawable;
+ import org.telegram.ui.ActionBar.Theme;
+ import org.telegram.ui.ActionBar.ThemeBind;
+@@ -127,6 +128,7 @@
+ import org.telegram.ui.Components.AnimatedFloat;
+ import org.telegram.ui.Components.BackgroundGradientDrawable;
+ import org.telegram.ui.Components.BackupImageView;
++import org.telegram.ui.Components.BulletinFactory;
+ import org.telegram.ui.Components.CircularProgressDrawable;
+ import org.telegram.ui.Components.ColorPicker;
+ import org.telegram.ui.Components.ColoredImageSpan;
+@@ -257,6 +259,7 @@
+     private DialogsAdapter dialogsAdapter;
+     private FragmentFloatingButton floatingButton;
+     MessageObject serverWallpaper;
++    private boolean lastServerWallpaperAppDark;
+ 
+     private boolean wasScroll;
+ 
+@@ -433,79 +436,97 @@
+     private TextView patternTitleView;
+ 
+     public static void showFor(ChatActivity chatActivity, MessageObject message) {
+-        if (message.messageOwner.action instanceof TLRPC.TL_messageActionSetChatWallPaper) {
+-            TLRPC.TL_messageActionSetChatWallPaper actionSetChatWallPaper = (TLRPC.TL_messageActionSetChatWallPaper) message.messageOwner.action;
+-            TLRPC.WallPaper res = actionSetChatWallPaper.wallpaper;
+-            Object object;
+-            if (res.pattern || res.document == null) {
+-                WallpapersListActivity.ColorWallpaper colorWallpaper = new WallpapersListActivity.ColorWallpaper(res.slug, res.settings.background_color, res.settings.second_background_color, res.settings.third_background_color, res.settings.fourth_background_color, AndroidUtilities.getWallpaperRotation(res.settings.rotation, false), res.settings.intensity / 100.0f, res.settings.motion, null);
+-                if (res instanceof TLRPC.TL_wallPaper) {
+-                    colorWallpaper.pattern = (TLRPC.TL_wallPaper) res;
+-                }
+-                object = colorWallpaper;
+-            } else {
+-                object = res;
+-            }
+-            boolean initialIsDark = Theme.getActiveTheme().isDark();
+-            ThemePreviewActivity wallpaperActivity = new ThemePreviewActivity(object, null, true, false) {
+-
+-                @Override
+-                public void onFragmentClosed() {
+-                    super.onFragmentClosed();
+-                    chatActivity.themeDelegate.setCurrentTheme(chatActivity.themeDelegate.getCurrentTheme(), chatActivity.themeDelegate.getCurrentWallpaper(), false, initialIsDark);
+-                }
+-
+-//                @Override
+-//                public boolean finishFragment(boolean animated) {
+-//                    boolean b = super.finishFragment(animated);
+-//                    if (b) {
+-//                        chatActivity.themeDelegate.setCurrentTheme(chatActivity.themeDelegate.getCurrentTheme(), chatActivity.themeDelegate.getCurrentWallpaper(), false, initialIsDark);
+-//                    }
+-//                    return b;
+-//                }
+-//
+-//                @Override
+-//                public boolean onBackPressed() {
+-//                    boolean b = super.onBackPressed();
+-//                    if (b) {
+-//                        chatActivity.themeDelegate.setCurrentTheme(chatActivity.themeDelegate.getCurrentTheme(), chatActivity.themeDelegate.getCurrentWallpaper(), false, initialIsDark);
+-//                    }
+-//                    return b;
+-//                }
+-            };
+-            if (res.settings != null) {
+-                wallpaperActivity.setInitialModes(res.settings.blur, res.settings.motion, res.settings.intensity / 100f);
+-            }
+-            wallpaperActivity.setCurrentServerWallpaper(message);
+-            wallpaperActivity.setDialogId(message.getDialogId());
+-            wallpaperActivity.setResourceProvider(chatActivity.themeDelegate);
+-            wallpaperActivity.setOnSwitchDayNightDelegate(new DayNightSwitchDelegate() {
+-
+-                boolean forceDark = initialIsDark;
+-
+-                @Override
+-                public boolean isDark() {
+-                    return forceDark;
+-                }
+-
+-                @Override
+-                public boolean supportsAnimation() {
+-                    return true;
+-                }
+-
+-                @Override
+-                public void switchDayNight(boolean animated) {
+-                    forceDark = !forceDark;
+-                    chatActivity.themeDelegate.setCurrentTheme(chatActivity.themeDelegate.getCurrentTheme(), chatActivity.themeDelegate.getCurrentWallpaper(), animated, forceDark);
+-                }
+-            });
+-            chatActivity.presentFragment(wallpaperActivity);
+-        }
+-
+-    }
+-
+-    private void setCurrentServerWallpaper(MessageObject messageObject) {
+-        serverWallpaper = messageObject;
++        if (!(message.messageOwner.action instanceof TLRPC.TL_messageActionSetChatWallPaper)) {
++            return;
++        }
++        TLRPC.WallPaper res = message.messageOwner.action.wallpaper;
++        if (res == null || ((res.pattern || res.document == null) && res.settings == null)) {
++            BulletinFactory.of(chatActivity).createErrorBulletin(
++                    LocaleController.getString(R.string.SafeGramChatWallpaperPreviewUnavailable),
++                    chatActivity.getResourceProvider()).show();
++            return;
++        }
++
++        final Object wallpaperSource;
++        if (res.pattern || res.document == null) {
++            WallpapersListActivity.ColorWallpaper colorWallpaper = new WallpapersListActivity.ColorWallpaper(res.slug, res.settings.background_color, res.settings.second_background_color, res.settings.third_background_color, res.settings.fourth_background_color, AndroidUtilities.getWallpaperRotation(res.settings.rotation, false), res.settings.intensity / 100.0f, res.settings.motion, null);
++            if (res instanceof TLRPC.TL_wallPaper && res.document != null) {
++                colorWallpaper.pattern = (TLRPC.TL_wallPaper) res;
++            }
++            wallpaperSource = colorWallpaper;
++        } else {
++            wallpaperSource = res;
++        }
++
++        class ChatWallpaperPreview extends ThemePreviewActivity implements DayNightSwitchDelegate {
++            private boolean switched;
++            private boolean closed;
++
++            ChatWallpaperPreview(Object source) {
++                super(source, null, true, false);
++                serverWallpaper = message;
++            }
++
++            @Override
++            public boolean isDark() {
++                return chatActivity.themeDelegate.isDark();
++            }
++
++            @Override
++            public boolean supportsAnimation() {
++                return true;
++            }
++
++            private EmojiThemes currentChatTheme() {
++                EmojiThemes theme = chatActivity.themeDelegate.getCurrentTheme();
++                // A temporary Default marker is not the dialog's actual theme.
++                return theme != null && theme.showAsDefaultStub ? null : theme;
++            }
++
++            @Override
++            public void switchDayNight(boolean animated) {
++                if (!closed) {
++                    switched = true;
++                    chatActivity.themeDelegate.setChatThemePreview(currentChatTheme(),
++                            chatActivity.themeDelegate.getCurrentWallpaper(), animated, !isDark());
++                }
++            }
++
++            private void restoreChatContrast() {
++                if (closed) {
++                    return;
++                }
++                closed = true;
++                if (switched) {
++                    chatActivity.themeDelegate.setChatThemePreview(currentChatTheme(),
++                            chatActivity.themeDelegate.getCurrentWallpaper(), false,
++                            Theme.getActiveTheme().isDark());
++                }
++            }
++
++            @Override
++            public void onFragmentClosed() {
++                restoreChatContrast();
++                super.onFragmentClosed();
++            }
++
++            @Override
++            public void onFragmentDestroy() {
++                // Swipe-back can destroy the fragment without calling onFragmentClosed().
++                restoreChatContrast();
++                super.onFragmentDestroy();
++            }
++        }
++
++        ChatWallpaperPreview wallpaperActivity = new ChatWallpaperPreview(wallpaperSource);
++        if (res.settings != null) {
++            wallpaperActivity.setInitialModes(res.settings.blur, res.settings.motion, res.settings.intensity / 100f);
++        }
++        wallpaperActivity.setCurrentAccount(chatActivity.getCurrentAccount());
++        wallpaperActivity.setDialogId(message.getDialogId());
++        wallpaperActivity.setResourceProvider(chatActivity.themeDelegate);
++        wallpaperActivity.setOnSwitchDayNightDelegate(wallpaperActivity);
++        chatActivity.presentFragment(wallpaperActivity);
+     }
+ 
+     public void setDialogId(long dialogId) {
+@@ -618,6 +639,9 @@
+         msgOutMediaDrawableSelected.setResourceProvider(getResourceProvider());
+ 
+         hasOwnBackground = true;
++        if (serverWallpaper != null) {
++            lastServerWallpaperAppDark = Theme.getActiveTheme().isDark();
++        }
+         shouldShowDayNightIcon = onSwitchDayNightDelegate != null && dialogId != 0;
+         shouldShowBrightnessControll = shouldShowDayNightIcon && (currentWallpaper instanceof WallpapersListActivity.FileWallpaper || (currentWallpaper instanceof TLRPC.TL_wallPaper && ((TLRPC.TL_wallPaper) currentWallpaper).document != null && !((TLRPC.TL_wallPaper) currentWallpaper).pattern));
+         if (shouldShowBrightnessControll) {
+@@ -4413,8 +4437,9 @@
+                 }
+             }
+         }
++        final boolean dark = serverWallpaper != null ? themeDelegate.isDark() : Theme.getActiveTheme().isDark();
+         if (backgroundGradientColor2 != 0) {
+-            if (intensitySeekBar != null && Theme.getActiveTheme().isDark()) {
++            if (intensitySeekBar != null && dark) {
+                 intensitySeekBar.setTwoSided(true);
+             }
+             Drawable currentBackground = backgroundImage.getBackground();
+@@ -4456,7 +4481,7 @@
+             backgroundImage.getImageReceiver().setColorFilter(new PorterDuffColorFilter(patternColor, blendMode));
+             backgroundImage.getImageReceiver().setAlpha(Math.abs(currentIntensity));
+             backgroundImage.invalidate();
+-            if (Theme.getActiveTheme().isDark() && backgroundImage.getBackground() instanceof MotionBackgroundDrawable) {
++            if (dark && backgroundImage.getBackground() instanceof MotionBackgroundDrawable) {
+                 if (intensitySeekBar != null) {
+                     intensitySeekBar.setTwoSided(true);
+                 }
+@@ -6331,11 +6356,42 @@
+     public void onThemeColorsChanged() {
+         try {
+             super.onThemeColorsChanged();
++            syncServerWallpaperContrast();
+             descriptionDelegateThemeColors();
+             updateThemeColorsExtra();
+     
+         } catch (Exception e) {
+             FileLog.e(e);
++        }
++    }
++
++    private void syncServerWallpaperContrast() {
++        if (serverWallpaper == null || sunDrawable == null) {
++            return;
++        }
++        final boolean appIsDark = Theme.getActiveTheme().isDark();
++        if (lastServerWallpaperAppDark == appIsDark) {
++            return; // Local taps use the existing Day/Night animation.
++        }
++        lastServerWallpaperAppDark = appIsDark;
++        final boolean dark = themeDelegate.isDark();
++        setForceDark(dark, false);
++        if (shouldShowBrightnessControll && dimmingSlider != null && backgroundImage != null) {
++            if (changeDayNightViewAnimator2 != null) {
++                changeDayNightViewAnimator2.removeAllListeners();
++                changeDayNightViewAnimator2.cancel();
++                changeDayNightViewAnimator2 = null;
++            }
++            progressToDarkTheme = dark ? 1f : 0f;
++            dimmingSlider.setValue(dark ? dimAmount : 0f);
++            dimmingSlider.setAlpha(progressToDarkTheme);
++            dimmingSlider.setVisibility(dark ? View.VISIBLE : View.GONE);
++            dimmingSliderContainer.invalidate();
++            backgroundImage.invalidate();
++            if (bottomOverlayChat != null) {
++                bottomOverlayChat.invalidate();
++            }
++            invalidateBlur();
+         }
+     }
+ 
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_chat_wallpaper.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramChatWallpaperPreviewUnavailable">The wallpaper preview is unavailable.</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_chat_wallpaper.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramChatWallpaperPreviewUnavailable">Не удалось открыть предпросмотр обоев.</string>
++</resources>

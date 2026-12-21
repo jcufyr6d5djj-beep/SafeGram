@@ -1,0 +1,257 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java b/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java
+index 1a1cc53..0e96906 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java
+@@ -451,6 +451,11 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+ 
+         private FrameLayout container;
+         private FrameLayout titleLayout;
++        private final Paint headerMetrics = new Paint();
++        private int headerWidth;
++        private int contentTop;
++        private int subtitleTop = dp(30);
++        private float titleStackShift = -dp(11);
+         SimpleTextView[] titleTextView;
+         AnimatedTextView subtitleTextView;
+ 
+@@ -501,7 +506,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+             };
+             titleLayout.setPivotX(dp(16));
+             titleLayout.setPadding(ExteraConfig.getCenterTitle() ? 0 : dp(16), 0, 0, 0);
+-            titleLayout.setClipToPadding(false);
++            titleLayout.setClipToPadding(true);
+             container.addView(titleLayout, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.FILL));
+ 
+             titleTextView = new SimpleTextView[2];
+@@ -513,6 +518,11 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+                 titleTextView[i].setTypeface(AndroidUtilities.bold());
+                 titleTextView[i].setDrawablePadding(dp(4));
+                 titleTextView[i].setScrollNonFitText(true);
++                if (i == 0) {
++                    ViewCompat.setAccessibilityHeading(titleTextView[i], true);
++                } else {
++                    titleTextView[i].setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
++                }
+                 titleLayout.addView(titleTextView[i], LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, ExteraConfig.getCenterTitle() ? Gravity.CENTER_HORIZONTAL | Gravity.CENTER_VERTICAL : Gravity.LEFT | Gravity.CENTER_VERTICAL));
+             }
+ 
+@@ -530,20 +540,104 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+             }
+         }
+ 
+-        private int centerTitleInset = -1;
++        private int centerTitleLeft = -1;
++        private int centerTitleRight = -1;
++
++        private static int centeredReserve(int width, int start, int end, int preferredWidth, boolean leading) {
++            final int symmetric = Math.max(start, end);
++            // Keep the familiar centered appearance while there is space. With a heavy
++            // action cluster, center within the actual free interval instead.
++            if (width <= 0 || width - 2 * symmetric >= preferredWidth) {
++                return symmetric;
++            }
++            return leading ? start : end;
++        }
+ 
+-        private void updateCenterTitleInset(float rightWidth) {
+-            final int inset = Math.max(dp(64), (int) Math.ceil(rightWidth) + dp(10));
+-            if (centerTitleInset == inset) {
++        private void updateCenterTitleInset(float actionsWidth) {
++            final int start = dp(64);
++            final int end = Math.max(start, (int) Math.ceil(actionsWidth) + dp(10));
++            final int preferred = Math.max(dp(124), Math.round(titleTextView[0].getPaint().getTextSize() * 5f));
++            final int left = centeredReserve(headerWidth, start, end, preferred, true);
++            final int right = centeredReserve(headerWidth, start, end, preferred, false);
++            if (centerTitleLeft == left && centerTitleRight == right) {
+                 return;
+             }
+-            centerTitleInset = inset;
+-            titleLayout.setPadding(inset, 0, inset, 0);
++            centerTitleLeft = left;
++            centerTitleRight = right;
++            titleLayout.setPadding(left, 0, right, 0);
+             final FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) subtitleTextView.getLayoutParams();
+-            lp.leftMargin = lp.rightMargin = inset;
++            lp.leftMargin = left;
++            lp.rightMargin = right;
+             subtitleTextView.setLayoutParams(lp);
+         }
+ 
++        private int scaledHeaderText(int sp) {
++            return Math.max(1, Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,
++                    sp, getResources().getDisplayMetrics())));
++        }
++
++        private int fontHeight(Paint source, int size) {
++            headerMetrics.set(source);
++            headerMetrics.setTextSize(size);
++            final Paint.FontMetricsInt fm = headerMetrics.getFontMetricsInt();
++            return fm.bottom - fm.top;
++        }
++
++        private void measureHeaderTypography(int height) {
++            final int gap = dp(4);
++            final int budget = Math.max(0, height - gap);
++            int titlePx = scaledHeaderText(20);
++            int subtitlePx = scaledHeaderText(14);
++            final Paint titlePaint = titleTextView[0].getPaint();
++            final Paint subtitlePaint = subtitleTextView.getPaint();
++            final int want = fontHeight(titlePaint, titlePx) + fontHeight(subtitlePaint, subtitlePx);
++            if (want > budget && want > 0) {
++                final float fit = (float) budget / want;
++                titlePx = Math.max(1, (int) (titlePx * fit));
++                subtitlePx = Math.max(1, (int) (subtitlePx * fit));
++                // Integer font metric rounding can add a pixel after proportional fitting.
++                while (fontHeight(titlePaint, titlePx) + fontHeight(subtitlePaint, subtitlePx) > budget
++                        && (titlePx > 1 || subtitlePx > 1)) {
++                    if (titlePx >= subtitlePx && titlePx > 1) titlePx--;
++                    else if (subtitlePx > 1) subtitlePx--;
++                }
++            }
++            titleTextView[0].setTextSizePx(titlePx);
++            titleTextView[1].setTextSizePx(titlePx);
++            if (subtitlePaint.getTextSize() != subtitlePx) {
++                subtitleTextView.setTextSize(subtitlePx);
++            }
++            final int titleHeight = fontHeight(titlePaint, titlePx);
++            final int subtitleHeight = Math.max(1, fontHeight(subtitlePaint, subtitlePx));
++            final FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) subtitleTextView.getLayoutParams();
++            final int newSubtitleTop = Math.max(0, (height + titleHeight - subtitleHeight + gap) / 2);
++            final float newTitleShift = -(subtitleHeight + gap) / 2f;
++            final boolean needsPosition = lp.height != subtitleHeight || subtitleTop != newSubtitleTop
++                    || titleStackShift != newTitleShift;
++            if (lp.height != subtitleHeight) {
++                lp.height = subtitleHeight;
++                subtitleTextView.setLayoutParams(lp);
++            }
++            if (needsPosition) {
++                subtitleTop = newSubtitleTop;
++                titleStackShift = newTitleShift;
++                if (subtitleAnimator != null) {
++                    subtitleAnimator.cancel();
++                    subtitleAnimator = null;
++                }
++                subtitleTextView.setAlpha(hasSubtitle ? 1f : 0f);
++                subtitleTextView.setTranslationY(subtitleTranslation(hasSubtitle));
++                titleLayout.setTranslationY(hasSubtitle ? titleStackShift : 0f);
++                final float scale = hasSubtitle && !ExteraConfig.getCenterTitle() ? .95f : 1f;
++                titleLayout.setScaleX(scale);
++                titleLayout.setScaleY(scale);
++            }
++        }
++
++        private int subtitleTranslation(boolean visible) {
++            return subtitleTop + (visible ? 0 : dp(3));
++        }
++
+         public void setTextShadows(boolean applyShadows) {
+             titleTextView[0].getPaint().setShadowLayer(dpf2(0.66f), 0, 1, applyShadows ? 0x72000000 : 0);
+             titleTextView[1].getPaint().setShadowLayer(dpf2(0.66f), 0, 1, applyShadows ? 0x72000000 : 0);
+@@ -594,7 +688,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+ 
+             titleTextView[1].copyScrolling(titleTextView[0]);
+             titleTextView[1].setText(titleTextView[0].getText());
+-            titleTextView[1].setRightPadding((int) rightPadding);
++            titleTextView[1].setRightPadding(ExteraConfig.getCenterTitle() ? 0 : (int) rightPadding);
+             titleTextView[0].resetScrolling();
+             titleTextView[0].setText(title);
+ 
+@@ -650,14 +744,13 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+                     subtitleAnimator.cancel();
+                 }
+ 
+-                final boolean isLandscape = AndroidUtilities.displaySize.x > AndroidUtilities.displaySize.y;
+-                final int subtitleTranslation = dp((haveSubtitle ? 30 : 33) - (isLandscape ? 6 : 0));
++                final int subtitleTranslation = subtitleTranslation(haveSubtitle);
+ 
+                 if (animated) {
+                     ArrayList<Animator> arrayList = new ArrayList<>();
+                     arrayList.add(ObjectAnimator.ofFloat(subtitleTextView, View.ALPHA, haveSubtitle ? 1 : 0));
+                     arrayList.add(ObjectAnimator.ofFloat(subtitleTextView, View.TRANSLATION_Y, subtitleTranslation));
+-                    arrayList.add(ObjectAnimator.ofFloat(titleLayout, View.TRANSLATION_Y, haveSubtitle ? dp(-9 - (ExteraConfig.getCenterTitle() ? 2 : 4)) : 0));
++                    arrayList.add(ObjectAnimator.ofFloat(titleLayout, View.TRANSLATION_Y, haveSubtitle ? titleStackShift : 0f));
+                     arrayList.add(ObjectAnimator.ofFloat(titleLayout, View.SCALE_X, haveSubtitle && !ExteraConfig.getCenterTitle() ? .95f : 1));
+                     arrayList.add(ObjectAnimator.ofFloat(titleLayout, View.SCALE_Y, haveSubtitle && !ExteraConfig.getCenterTitle() ? .95f : 1));
+                     subtitleAnimator = new AnimatorSet();
+@@ -667,7 +760,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+                 } else {
+                     subtitleTextView.setAlpha(haveSubtitle ? 1 : 0);
+                     subtitleTextView.setTranslationY(subtitleTranslation);
+-                    titleLayout.setTranslationY(haveSubtitle ? dp(-9 - (ExteraConfig.getCenterTitle() ? 2 : 4)) : 0);
++                    titleLayout.setTranslationY(haveSubtitle ? titleStackShift : 0f);
+                     titleLayout.setScaleX(haveSubtitle && !ExteraConfig.getCenterTitle() ? .95f : 1);
+                     titleLayout.setScaleY(haveSubtitle && !ExteraConfig.getCenterTitle() ? .95f : 1);
+                 }
+@@ -676,11 +769,6 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+             subtitleTextView.setContentDescription(TextUtils.isEmpty(subtitle) ? null : subtitle);
+         }
+ 
+-        public void updateOrientation() {
+-            hasSubtitle = !hasSubtitle;
+-            setSubtitle(subtitleTextView.getText(), false);
+-        }
+-
+         public void updateRightPadding(int rightPadding) {
+             updateRightPadding(rightPadding, true);
+         }
+@@ -689,6 +777,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+         private float rightPadding;
+         public void updateRightPadding(float rightPadding, boolean animated) {
+             if (ExteraConfig.getCenterTitle()) {
++                this.rightPadding = rightPadding;
+                 updateCenterTitleInset(rightPadding);
+                 return;
+             }
+@@ -716,29 +805,31 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+             } else {
+                 this.rightPadding = rightPadding;
+                 titleTextView[0].setRightPadding((int) rightPadding);
++                titleTextView[1].setRightPadding((int) rightPadding);
+                 subtitleTextView.setRightPadding(rightPadding);
+             }
+         }
+ 
+-        int lastHeight;
+-
+         @Override
+         protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+-            int width = MeasureSpec.getSize(widthMeasureSpec);
+-            int height = MeasureSpec.getSize(heightMeasureSpec);
+-            int t = AndroidUtilities.statusBarHeight;
+-            if (lastHeight != AndroidUtilities.displaySize.y) {
+-                lastHeight = AndroidUtilities.displaySize.y;
+-                updateOrientation();
++            final int width = MeasureSpec.getSize(widthMeasureSpec);
++            final int height = MeasureSpec.getSize(heightMeasureSpec);
++            final boolean hasStatusInset = getParent() instanceof ActionBar && ((ActionBar) getParent()).getOccupyStatusBar();
++            contentTop = hasStatusInset ? Math.min(height, AndroidUtilities.statusBarHeight) : 0;
++            final int rowHeight = Math.max(0, height - contentTop);
++            headerWidth = width;
++            measureHeaderTypography(rowHeight);
++            if (ExteraConfig.getCenterTitle()) {
++                updateCenterTitleInset(rightPadding);
+             }
+-            container.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(height - t, MeasureSpec.EXACTLY));
++            container.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
++                    MeasureSpec.makeMeasureSpec(rowHeight, MeasureSpec.EXACTLY));
+             setMeasuredDimension(width, height);
+         }
+ 
+         @Override
+         protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+-            int t = AndroidUtilities.statusBarHeight;
+-            container.layout(0, t, right - left, bottom - top);
++            container.layout(0, contentTop, right - left, bottom - top);
+         }
+ 
+         @Override
+@@ -9050,7 +9141,8 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+         for (int i = 0; i < menu.getChildCount(); ++i) {
+             View child = menu.getChildAt(i);
+             if (child.getVisibility() == View.VISIBLE) {
+-                width += 2 * Math.min(.5f, child.getAlpha()) * child.getWidth();
++                // Fading controls keep their full hit area until GONE.
++                width += Math.max(child.getWidth(), child.getMeasuredWidth());
+             }
+         }
+         if (checkImageView != null && checkImageView.getVisibility() == View.VISIBLE) {

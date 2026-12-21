@@ -1,0 +1,55 @@
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+@@ -47428,6 +47428,11 @@
+                 return;
+             }
+             final EmojiThemes prevTheme = this.chatTheme;
++            // The layout's deferred animation preserves only app-wide theme settings.
++            // During navigation update this chat now instead of putting a local preview in that queue.
++            final boolean navigationBusy = scopedPreview && (act.parentLayout.isTransitionAnimationInProgress() ||
++                    act.parentLayout.isSwipeInProgress());
++            final boolean animate = animated && !navigationBusy;
+             boolean newIsDark = forceDark != null ? forceDark : this.isDark;//Theme.getActiveTheme().isDark();
+             ThemeKey newEmoticon = chatTheme != null ? chatTheme.getThemeKey() : null;
+             ThemeKey oldEmoticon = this.chatTheme != null ? this.chatTheme.getThemeKey() : null;
+@@ -47439,7 +47444,7 @@
+             this.isDark = newIsDark;
+ 
+             Theme.ThemeInfo currentTheme = newIsDark ? Theme.getCurrentNightTheme() : Theme.getCurrentTheme();
+-            ActionBarLayout.ThemeAnimationSettings animationSettings = new ActionBarLayout.ThemeAnimationSettings(currentTheme, currentTheme.currentAccentId, currentTheme.isDark(), !animated);
++            ActionBarLayout.ThemeAnimationSettings animationSettings = new ActionBarLayout.ThemeAnimationSettings(currentTheme, currentTheme.currentAccentId, currentTheme.isDark(), !animate);
+ 
+             if (this.chatTheme == null && wallpaper == null) {
+                 Drawable background = Theme.getCachedWallpaperNonBlocking();
+@@ -47474,17 +47479,17 @@
+             }
+ 
+             animationSettings.applyTheme = false;
+-            if (act.dialog_id < 0)
++            if (scopedPreview || act.dialog_id < 0)
+                 animationSettings.applyTrulyTheme = false;
+             animationSettings.afterStartDescriptionsAddedRunnable = () -> {
+-                setupChatTheme(chatTheme, newWallpaper, animated, true, scopedPreview);
++                setupChatTheme(chatTheme, newWallpaper, animate, true, scopedPreview);
+                 initServiceMessageColors(backgroundDrawable);
+                 //updateBackground();
+                 if (act.contentView != null) {
+                     act.contentView.invalidateBackground();
+                 }
+             };
+-            if (animated) {
++            if (animate) {
+                 animationSettings.animationProgress = p -> {
+                     act.chatListView.invalidate();
+                     animatingMessageDrawable.crossfadeProgress = p;
+@@ -47517,7 +47522,9 @@
+             animationSettings.onlyTopFragment = true;
+             animationSettings.resourcesProvider = this;
+             animationSettings.duration = 250;
+-            act.parentLayout.animateThemedValues(animationSettings, null);
++            if (!navigationBusy) {
++                act.parentLayout.animateThemedValues(animationSettings, null);
++            }
+             if (act.onThemeChange != null) {
+                 act.onThemeChange.run();
+             }
