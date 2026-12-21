@@ -1,0 +1,379 @@
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookPolicy.java
+@@ -0,0 +1,73 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import java.nio.charset.StandardCharsets;
++
++/** A finite event selection. No custom text, handlers, paths, or access to app objects. */
++public final class SafeHookPolicy {
++    public static final int INVALID = -1;
++    public static final int ALL = 63;
++    private static final int TAG = 0x20000;
++    private static final int MAX_BYTES = 2048;
++
++    public enum Event {
++        CHATS("open_chats", "org.telegram.ui.DialogsActivity", 1),
++        CHAT("open_chat", "org.telegram.ui.ChatActivity", 2),
++        PROFILE("open_profile", "org.telegram.ui.ProfileActivity", 4),
++        SETTINGS("open_settings", "com.exteragram.messenger.preferences.MainPreferencesActivity", 8),
++        APPEARANCE("open_appearance", "com.exteragram.messenger.preferences.appearance.AppearancePreferencesActivity", 16),
++        PLUGINS("open_plugins", "com.exteragram.messenger.plugins.ui.PluginsActivity", 32);
++        public final String key, screen;
++        public final int bit;
++
++        Event(String key, String screen, int bit) {
++            this.key = key;
++            this.screen = screen;
++            this.bit = bit;
++        }
++
++        public static Event forScreen(String screen) {
++            for (Event event : values()) if (event.screen.equals(screen)) return event;
++            return null;
++        }
++    }
++
++    private SafeHookPolicy() {}
++
++    public static int review(byte[] bytes) {
++        if (bytes == null || bytes.length == 0 || bytes.length > MAX_BYTES) return INVALID;
++        for (byte b : bytes)
++            if (b != 10 && b != 13 && (b < 32 || b > 126)) return INVALID;
++        String text = new String(bytes, StandardCharsets.US_ASCII).replace("\r\n", "\n");
++        if (text.endsWith("\n")) text = text.substring(0, text.length() - 1);
++        String[] lines = text.split("\n", -1);
++        if (lines.length < 2 || lines.length > 7 || !"safegram-hooks-v1".equals(lines[0])) return INVALID;
++        int seen = 0, allowed = 0;
++        for (int i = 1; i < lines.length; i++) {
++            int equal = lines[i].indexOf('=');
++            if (equal < 0) return INVALID;
++            String key = lines[i].substring(0, equal);
++            String value = lines[i].substring(equal + 1);
++            Event matching = null;
++            for (Event event : Event.values()) {
++                if (event.key.equals(key)) {
++                    matching = event;
++                    break;
++                }
++            }
++            if (matching == null || (seen & matching.bit) != 0) return INVALID;
++            seen |= matching.bit;
++            if ("hint".equals(value)) allowed |= matching.bit;
++            else if (!"off".equals(value)) return INVALID;
++        }
++        return allowed == 0 ? INVALID : TAG + allowed;
++    }
++
++    public static boolean isReview(int value) {
++        return value > TAG && value <= TAG + ALL;
++    }
++
++    public static int fromReview(int value) {
++        return isReview(value) ? value - TAG : 0;
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java
+@@ -0,0 +1,82 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.os.SystemClock;
++import org.telegram.messenger.R;
++import org.telegram.ui.ActionBar.BaseFragment;
++import org.telegram.ui.Components.BulletinFactory;
++import io.safegram.SafeGramStrings;
++
++/** App-owned, UI-thread only. Never calls code from an imported file. */
++public final class SafeHookUi {
++    private static int shown;
++    private static long lastShown = -4000;
++
++    private SafeHookUi() {}
++
++    private static SharedPreferences prefs(Context context) {
++        return context.getApplicationContext().getSharedPreferences("safegram_hooks", Context.MODE_PRIVATE);
++    }
++
++    public static int configured(Context context) {
++        return prefs(context).getInt("configured", 0) & SafeHookPolicy.ALL;
++    }
++
++    public static int enabled(Context context) {
++        return prefs(context).getInt("enabled", 0) & configured(context);
++    }
++
++    public static void install(Context context, int review) {
++        int mask = SafeHookPolicy.fromReview(review);
++        if (mask != 0) prefs(context).edit().putInt("configured", mask).putInt("enabled", mask).apply();
++    }
++
++    public static void setEnabled(Context context, SafeHookPolicy.Event event, boolean value) {
++        if ((configured(context) & event.bit) == 0) return;
++        int mask = enabled(context);
++        prefs(context).edit().putInt("enabled", value ? mask | event.bit : mask & ~event.bit).apply();
++    }
++
++    public static void remove(Context context) {
++        prefs(context).edit().remove("configured").remove("enabled").apply();
++    }
++
++    public static int label(SafeHookPolicy.Event event) {
++        switch (event) {
++            case CHATS: return R.string.SafeGramHookLabelChats;
++            case CHAT: return R.string.SafeGramHookLabelChat;
++            case PROFILE: return R.string.SafeGramHookLabelProfile;
++            case SETTINGS: return R.string.SafeGramHookLabelSettings;
++            case APPEARANCE: return R.string.SafeGramHookLabelAppearance;
++            case PLUGINS: return R.string.SafeGramHookLabelPlugins;
++            default: return R.string.SafeGramHooksTitle;
++        }
++    }
++
++    private static int hint(SafeHookPolicy.Event event) {
++        switch (event) {
++            case CHATS: return R.string.SafeGramHookHintChats;
++            case CHAT: return R.string.SafeGramHookHintChat;
++            case PROFILE: return R.string.SafeGramHookHintProfile;
++            case SETTINGS: return R.string.SafeGramHookHintSettings;
++            case APPEARANCE: return R.string.SafeGramHookHintAppearance;
++            case PLUGINS: return R.string.SafeGramHookHintPlugins;
++            default: return R.string.SafeGramHooksTitle;
++        }
++    }
++
++    public static void onScreenShown(BaseFragment fragment) {
++        final SafeHookPolicy.Event event = SafeHookPolicy.Event.forScreen(fragment.getClass().getName());
++        if (event == null || (shown & event.bit) != 0) return;
++        final long now = SystemClock.elapsedRealtime();
++        if (now - lastShown < 4000 || !BulletinFactory.canShowBulletin(fragment)
++                || fragment.getFragmentView() == null || !fragment.getFragmentView().isShown()
++                || fragment.getVisibleDialog() != null) return;
++        if ((enabled(fragment.getParentActivity()) & event.bit) == 0) return;
++        shown |= event.bit;
++        lastShown = now;
++        BulletinFactory.of(fragment).createSimpleBulletin(R.raw.info, SafeGramStrings.text(hint(event)), 2).show();
++    }
++}
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReview.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReview.java
+@@ -32,7 +32,7 @@
+     private SafePluginReview() {}
+ 
+     public static boolean isResult(int value) {
+-        return SafeVisualPolicy.isApprovedReview(value) || (value <= UNAVAILABLE && value >= BLOCK_EXECUTION)
++        return SafeVisualPolicy.isApprovedReview(value) || SafeHookPolicy.isReview(value) || (value <= UNAVAILABLE && value >= BLOCK_EXECUTION)
+                 || blockedCapabilities(value) != 0;
+     }
+ 
+@@ -47,6 +47,8 @@
+         if (allowAppearance) {
+             int style = SafeVisualPolicy.review(data);
+             if (SafeVisualPolicy.isApprovedReview(style)) return style;
++            int hooks = SafeHookPolicy.review(data);
++            if (SafeHookPolicy.isReview(hooks)) return hooks;
+         }
+ 
+         if (magic(data, 'd', 'e', 'x', '\n') || magic(data, 'c', 'd', 'e', 'x')) {
+@@ -75,7 +77,7 @@
+             char c = source.charAt(i);
+             if (c < ' ' && c != '\r' && c != '\n' && c != '\t') return BINARY_UNSUPPORTED;
+         }
+-        if (source.startsWith("safegram-visual-")) {
++        if (source.startsWith("safegram-visual-") || source.startsWith("safegram-hooks-")) {
+             int mask = 0;
+             for (String line : source.split("\\r?\\n")) {
+                 int equal = line.indexOf('=');
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginInventory.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginInventory.java
+@@ -98,7 +98,8 @@
+                 || name.endsWith(".apk") || name.endsWith(".so") || name.endsWith(".pyo")
+                 || name.endsWith(".class")) return Format.CODE;
+         if (SafeVisualPolicy.isVisualName(name)) {
+-            if (SafeVisualPolicy.isApprovedStyle(SafeVisualPolicy.parse(data))) return Format.PRESET;
++            if (SafeVisualPolicy.isApprovedStyle(SafeVisualPolicy.parse(data))
++                    || SafeHookPolicy.isReview(SafeHookPolicy.review(data))) return Format.PRESET;
+             return name.endsWith(".plugin") ? Format.CODE : Format.OTHER;
+         }
+         return Format.OTHER;
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/BaseFragment.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/BaseFragment.java
+@@ -927,6 +927,7 @@
+         }
+         updateSheetsVisibility();
+         checkSystemBarColors();
++        io.safegram.plugins.SafeHookUi.onScreenShown(this);
+     }
+ 
+     protected void checkSystemBarColors() {
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -37,6 +37,8 @@
+ import com.exteragram.messenger.replyBackground
+ import io.safegram.plugins.SafePluginInventory
+ import io.safegram.plugins.SafePluginReview
++import io.safegram.plugins.SafeHookPolicy
++import io.safegram.plugins.SafeHookUi
+ import io.safegram.plugins.SafeVisualPluginClient
+ import io.safegram.plugins.SafeVisualPolicy
+ import java.io.File
+@@ -53,7 +55,7 @@
+ 
+ /** Also handles the inherited plugin menu routes; none open the old installer. */
+ class PluginsActivity : BasePreferencesActivity() {
+-    enum class PreferenceItem { STYLE, INVENTORY, IMPORT; val id: Int get() = ordinal + 1 }
++    enum class PreferenceItem { STYLE, INVENTORY, IMPORT, REMOVE_HOOKS; val id: Int get() = ordinal + 1 }
+ 
+     override fun getTitle(): String = safeString(R.string.SafeGramPluginProtection)
+ 
+@@ -73,10 +75,36 @@
+         items.add(uButton(PreferenceItem.INVENTORY, safeString(R.string.SafeGramCheckPlugins),
+             R.drawable.outline_shield_check))
+         items.add(uButton(PreferenceItem.STYLE, safeString(R.string.SafeGramStylePreset), R.drawable.msg_theme))
++        parentActivity?.let { activity ->
++            val configured = SafeHookUi.configured(activity)
++            if (configured != 0) {
++                items.add(UItem.asHeader(safeString(R.string.SafeGramHooksTitle)))
++                val enabled = SafeHookUi.enabled(activity)
++                for (event in SafeHookPolicy.Event.values()) {
++                    if ((configured and event.bit) != 0) {
++                        items.add(uCheck(HOOK_ITEM_START + event.ordinal, safeString(SafeHookUi.label(event)),
++                            (enabled and event.bit) != 0, searchable = false))
++                    }
++                }
++                items.add(uButton(PreferenceItem.REMOVE_HOOKS, safeString(R.string.SafeGramHooksRemove),
++                    R.drawable.msg_delete, searchable = false))
++            }
++        }
+     }
+ 
+     override fun onClick(item: UItem, view: View, position: Int, x: Float, y: Float) {
+-        if (parentActivity == null) return
++        val activity = parentActivity ?: return
++        val event = SafeHookPolicy.Event.values().getOrNull(item.id - HOOK_ITEM_START)
++        if (event != null) {
++            SafeHookUi.setEnabled(activity, event, (SafeHookUi.enabled(activity) and event.bit) == 0)
++            listView.adapter?.update(false)
++            return
++        }
++        if (item.id == PreferenceItem.REMOVE_HOOKS.id) {
++            SafeHookUi.remove(activity)
++            listView.adapter?.update(false)
++            return
++        }
+         if (item.id == PreferenceItem.IMPORT.id) {
+             try {
+                 startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
+@@ -146,6 +174,7 @@
+ 
+     companion object {
+         private const val IMPORT_PLUGIN_REQUEST = 5416
++        private const val HOOK_ITEM_START = 800
+ 
+         fun presetHint(context: android.content.Context?, event: io.safegram.plugins.SafePluginEvents.Event): String? {
+             val app = context?.applicationContext ?: return null
+@@ -263,6 +292,22 @@
+         private fun showVisualReview(
+             fragment: BaseFragment, activity: Activity, review: Int, fromPinnedChannel: Boolean, inChat: Boolean,
+         ) {
++            if (SafeHookPolicy.isReview(review)) {
++                val chosen = SafeHookPolicy.fromReview(review)
++                val names = SafeHookPolicy.Event.values().filter { (it.bit and chosen) != 0 }
++                    .joinToString("\n") { "• " + safeString(SafeHookUi.label(it)) }
++                fragment.showDialog(AlertDialog.Builder(activity)
++                    .setTitle(safeString(R.string.SafeGramHooksTitle))
++                    .setMessage(safeString(R.string.SafeGramHooksConfirm) + "\n\n" + names)
++                    .setNegativeButton(getString(R.string.Cancel), null)
++                    .setPositiveButton(safeString(R.string.SafeGramApply)) { _, _ ->
++                        if (fragment.parentActivity === activity && !activity.isFinishing) {
++                            SafeHookUi.install(activity, review)
++                            if (fragment is PluginsActivity) fragment.listView.adapter?.update(false)
++                        }
++                    }.create())
++                return
++            }
+             val style = SafeVisualPolicy.styleFromReview(review)
+             if (!SafeVisualPolicy.isApprovedStyle(style)) {
+                 showRejectedReview(fragment, activity, review, inChat)
+--- a/TMessagesProj/src/main/res/values/safegram.xml
++++ b/TMessagesProj/src/main/res/values/safegram.xml
+@@ -75,4 +75,19 @@
+     <string name="SafeGramV3ReplyEmojiOff">Hide decorative emoji in replies</string>
+     <string name="SafeGramV3ReplyBackgroundOn">Show reply background</string>
+     <string name="SafeGramV3ReplyBackgroundOff">Use a plain reply background</string>
++    <string name="SafeGramHooksTitle">Screen event hints</string>
++    <string name="SafeGramHooksRemove">Remove hint preset</string>
++    <string name="SafeGramHooksConfirm">Enable built-in hints on the selected screens? This replaces the previous hint preset. Nothing runs and the file receives no data.</string>
++    <string name="SafeGramHookLabelChats">Chat list</string>
++    <string name="SafeGramHookHintChats">Browse your conversations or search from the top.</string>
++    <string name="SafeGramHookLabelChat">Conversation</string>
++    <string name="SafeGramHookHintChat">Use the paperclip to attach a file.</string>
++    <string name="SafeGramHookLabelProfile">Profile</string>
++    <string name="SafeGramHookHintProfile">Open the menu for profile actions.</string>
++    <string name="SafeGramHookLabelSettings">SafeGram settings</string>
++    <string name="SafeGramHookHintSettings">Appearance and plugin protection have separate sections.</string>
++    <string name="SafeGramHookLabelAppearance">Appearance</string>
++    <string name="SafeGramHookHintAppearance">Appearance settings do not change message contents.</string>
++    <string name="SafeGramHookLabelPlugins">Plugins</string>
++    <string name="SafeGramHookHintPlugins">Review a preset before applying it.</string>
+ </resources>
+--- a/TMessagesProj/src/main/res/values-ru/safegram.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram.xml
+@@ -75,4 +75,19 @@
+     <string name="SafeGramV3ReplyEmojiOff">Скрывать декоративные эмодзи в ответах</string>
+     <string name="SafeGramV3ReplyBackgroundOn">Показывать фон ответов</string>
+     <string name="SafeGramV3ReplyBackgroundOff">Использовать простой фон ответов</string>
++    <string name="SafeGramHooksTitle">Подсказки по событиям</string>
++    <string name="SafeGramHooksRemove">Удалить набор подсказок</string>
++    <string name="SafeGramHooksConfirm">Включить системные подсказки на указанных экранах? Новый набор заменит прошлый. Плагин не получит данные и не запустит код.</string>
++    <string name="SafeGramHookLabelChats">Список чатов</string>
++    <string name="SafeGramHookHintChats">Открой нужный чат или воспользуйся поиском сверху.</string>
++    <string name="SafeGramHookLabelChat">Переписка</string>
++    <string name="SafeGramHookHintChat">Чтобы прикрепить файл, нажми на скрепку.</string>
++    <string name="SafeGramHookLabelProfile">Профиль</string>
++    <string name="SafeGramHookHintProfile">Действия профиля доступны в меню ⋮.</string>
++    <string name="SafeGramHookLabelSettings">Настройки SafeGram</string>
++    <string name="SafeGramHookHintSettings">Оформление и защита плагинов находятся в разных разделах.</string>
++    <string name="SafeGramHookLabelAppearance">Оформление</string>
++    <string name="SafeGramHookHintAppearance">Оформление не меняет содержание сообщений.</string>
++    <string name="SafeGramHookLabelPlugins">Плагины</string>
++    <string name="SafeGramHookHintPlugins">Проверь изменения плагина перед применением.</string>
+ </resources>
+--- a/Tools/safegram/VisualPolicyTest.java
++++ b/Tools/safegram/VisualPolicyTest.java
+@@ -50,6 +50,18 @@
+         check(parse(chatAppearance.replace("reply_emoji=off", "session=read")) < 0, "v3 rejects session request");
+         check(parse(chatAppearance.replace("-v3", "-v2")) < 0, "legacy header rejects v3 fields");
+         check(!SafeVisualPolicy.isApprovedStyle(2048), "reject unassigned style range");
++        String hooks = "safegram-hooks-v1\nopen_chat=hint\nopen_profile=off\n";
++        int h = review(hooks);
++        check(SafeHookPolicy.isReview(h) && SafePluginReview.isResult(h), "typed hook preset");
++        check(SafeHookPolicy.fromReview(h) == SafeHookPolicy.Event.CHAT.bit, "only approved event enabled");
++        check(!SafeVisualPolicy.isApprovedReview(h), "hook tag distinct from styles");
++        check(!SafeHookPolicy.isReview(review(hooks + "open_chat=off\n")), "duplicate event rejected");
++        check(!SafeHookPolicy.isReview(review(hooks.replace("hint", "send"))), "unapproved action rejected");
++        check(!SafeHookPolicy.isReview(review(hooks + "server=remote\n")), "unknown field rejected");
++        check(!SafeHookPolicy.isReview(SafePluginReview.inspect(hooks.getBytes(StandardCharsets.US_ASCII), false)),
++                "legacy executable route does not accept hook presets");
++        check(SafeHookPolicy.Event.forScreen("org.telegram.ui.ChatActivity") == SafeHookPolicy.Event.CHAT
++                && SafeHookPolicy.Event.forScreen("other.ChatActivity") == null, "fixed screen route");
+         check(parse(official + "author=@SafeGramPlugin") < 0, "forged author field");
+         check(parse(official.replace("title=center", "title=start")) == 55, "beginning-aligned title");
+         check(parse(official.replace("sections=round", "session=read")) < 0, "forbidden key");
+--- a/gradle.properties
++++ b/gradle.properties
+@@ -11,8 +11,8 @@
+ # When configured, Gradle will run in incubating parallel mode.
+ # This option should only be used with decoupled projects. More details, visit
+ # http://www.gradle.org/docs/current/userguide/multi_project_builds.html#sec:decoupled_projects
+-APP_VERSION_CODE=7305
+-APP_VERSION_NAME=0.1.2-safegram
++APP_VERSION_CODE=7306
++APP_VERSION_NAME=0.1.3-safegram
+ APP_PACKAGE=io.github.safegram.messenger
+ 
+ org.gradle.jvmargs=-Xmx8192M -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8 -XX:+UseParallelGC

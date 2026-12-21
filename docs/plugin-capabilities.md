@@ -17,7 +17,7 @@ The stable channel is pinned to the publisher-provided Telegram channel ID 56941
 | Decorative reply emoji (v3) | On / off |
 | Reply background (v3) | On / off |
 
-The app presents exactly these changes before applying. It stores only a small validated settings value, not an installed script. Two app-owned hooks display a hint when the plugin settings or appearance screen is built. They receive only the active preset value and a fixed view enum; they do not invoke scripts or hand plugins raw UI objects. Future actions need independent permission and review; there is no promise of 2,000 actions or exteraGram compatibility.
+The app presents exactly these changes before applying. It stores only a small validated settings value, not an installed script. Two app-owned hooks display a hint when the plugin settings or appearance screen is built. They receive only the active preset value and a fixed view enum; they do not invoke scripts or hand plugins raw UI objects. Future actions need independent permission and review; there is no promise of 2,000 actions or exteraGram compatibility. Separately, the [screen-hint preset](../README-PLUGINS.md) can enable six host-owned hints. The user confirms the preset, can toggle each enabled event, and can remove the preset. The app dispatches no subscriber callbacks and passes no message or profile data.
 
 ## Review and download are separate
 
