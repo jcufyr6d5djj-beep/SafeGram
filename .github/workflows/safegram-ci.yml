@@ -21,7 +21,7 @@ jobs:
           p=TMessagesProj/src/main/java/io/safegram/plugins
           "$JAVA_HOME_17_X64/bin/javac" -d "$RUNNER_TEMP/safegram-check" \
             "$p"/SafeVisualPolicy.java "$p"/SafePluginInventory.java \
-            "$p"/SafePluginProvenance.java "$p"/SafeDexEnvelope.java "$p"/SafePluginEvents.java "$p"/SafePluginReview.java "$p"/SafeHookPolicy.java \
+            "$p"/SafePluginProvenance.java "$p"/SafeDexEnvelope.java "$p"/SafePluginEvents.java "$p"/SafePluginReview.java "$p"/SafeHookPolicy.java "$p"/SafeDraftTrim.java \
             Tools/safegram/VisualPolicyTest.java
           "$JAVA_HOME_17_X64/bin/java" -cp "$RUNNER_TEMP/safegram-check" io.safegram.plugins.VisualPolicyTest
   apk:

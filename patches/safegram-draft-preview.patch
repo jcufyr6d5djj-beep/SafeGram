@@ -1,0 +1,241 @@
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookPolicy.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookPolicy.java
+@@ -6,7 +6,7 @@
+ /** A finite event selection. No custom text, handlers, paths, or access to app objects. */
+ public final class SafeHookPolicy {
+     public static final int INVALID = -1;
+-    public static final int ALL = 63;
++    public static final int ALL = 127;
+     private static final int TAG = 0x20000;
+     private static final int MAX_BYTES = 2048;
+ 
+@@ -16,7 +16,8 @@
+         PROFILE("open_profile", "org.telegram.ui.ProfileActivity", 4),
+         SETTINGS("open_settings", "com.exteragram.messenger.preferences.MainPreferencesActivity", 8),
+         APPEARANCE("open_appearance", "com.exteragram.messenger.preferences.appearance.AppearancePreferencesActivity", 16),
+-        PLUGINS("open_plugins", "com.exteragram.messenger.plugins.ui.PluginsActivity", 32);
++        PLUGINS("open_plugins", "com.exteragram.messenger.plugins.ui.PluginsActivity", 32),
++        DRAFT_TRIM("draft_preview", "", 64);
+         public final String key, screen;
+         public final int bit;
+ 
+@@ -41,7 +42,7 @@
+         String text = new String(bytes, StandardCharsets.US_ASCII).replace("\r\n", "\n");
+         if (text.endsWith("\n")) text = text.substring(0, text.length() - 1);
+         String[] lines = text.split("\n", -1);
+-        if (lines.length < 2 || lines.length > 7 || !"safegram-hooks-v1".equals(lines[0])) return INVALID;
++        if (lines.length < 2 || lines.length > 8 || !"safegram-hooks-v1".equals(lines[0])) return INVALID;
+         int seen = 0, allowed = 0;
+         for (int i = 1; i < lines.length; i++) {
+             int equal = lines[i].indexOf('=');
+@@ -57,7 +58,7 @@
+             }
+             if (matching == null || (seen & matching.bit) != 0) return INVALID;
+             seen |= matching.bit;
+-            if ("hint".equals(value)) allowed |= matching.bit;
++            if ((matching == Event.DRAFT_TRIM ? "trim" : "hint").equals(value)) allowed |= matching.bit;
+             else if (!"off".equals(value)) return INVALID;
+         }
+         return allowed == 0 ? INVALID : TAG + allowed;
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java
+@@ -51,6 +51,7 @@
+             case SETTINGS: return R.string.SafeGramHookLabelSettings;
+             case APPEARANCE: return R.string.SafeGramHookLabelAppearance;
+             case PLUGINS: return R.string.SafeGramHookLabelPlugins;
++            case DRAFT_TRIM: return R.string.SafeGramDraftTrimLabel;
+             default: return R.string.SafeGramHooksTitle;
+         }
+     }
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeDraftTrim.java
+@@ -0,0 +1,29 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++/** Pure local edit. No source-file-supplied code, networking, or send action. */
++public final class SafeDraftTrim {
++    private static final int MAX_UTF16 = 4096;
++    private SafeDraftTrim() {}
++
++    // Return an inclusive start/exclusive end. Never offer to erase a draft.
++    public static int[] range(String text) {
++        if (text == null || text.isEmpty() || text.length() > MAX_UTF16) return null;
++        int start = 0, end = text.length();
++        while (start < end) {
++            int cp = text.codePointAt(start);
++            if (!space(cp)) break;
++            start += Character.charCount(cp);
++        }
++        while (end > start) {
++            int cp = text.codePointBefore(end);
++            if (!space(cp)) break;
++            end -= Character.charCount(cp);
++        }
++        return start == end || (start == 0 && end == text.length()) ? null : new int[] {start, end};
++    }
++
++    private static boolean space(int value) {
++        return Character.isWhitespace(value) || Character.isSpaceChar(value);
++    }
++}
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+@@ -525,7 +525,8 @@
+     private ActionBarMenuItem.Item timeItem2;
+     private ComposeDrawable otherIcon;
+     private ActionBarMenu.LazyItem attachItem;
+-    private ActionBarMenuItem.Item savedChatsItem, savedChatsGap;;
++    private ActionBarMenuItem.Item savedChatsItem, savedChatsGap;
++    private ActionBarMenuItem.Item safeGramTrimDraftItem;
+     private ActionBarMenuItem headerItem;
+     protected ActionBarMenuItem searchItem;
+     protected ActionBarMenuItem topicCreateItem;
+@@ -1905,6 +1906,7 @@
+     private final static int chat_menu_attach = 14;
+     private final static int chat_menu_search = -1;
+     private final static int chat_menu_options = -2;
++    private static final int SAFEGRAM_PREVIEW_DRAFT = 74601;
+     private final static int clear_history = 15;
+     private final static int delete_chat = 16;
+     private final static int share_contact = 17;
+@@ -4419,6 +4421,8 @@
+                         quickReplyShortcut = name;
+                         avatarContainer.setTitle(name);
+                     });
++                } else if (id == SAFEGRAM_PREVIEW_DRAFT) {
++                    previewSafeGramDraftTrim();
+                 } else if (id == chat_menu_attach) {
+                     ActionBarMenuSubItem attach = new ActionBarMenuSubItem(context, false, true, true, getResourceProvider());
+                     attach.setTextAndIcon(LocaleController.getString(R.string.AttachMenu), R.drawable.input_attach);
+@@ -4732,6 +4736,9 @@
+                 @Override
+                 public void onShowSubMenu() {
+                     updateScrimSourceBitmap();
++                    if (safeGramTrimDraftItem != null) {
++                        safeGramTrimDraftItem.setVisibility(isSafeGramDraftTrimAvailable() ? View.VISIBLE : View.GONE);
++                    }
+                 }
+ 
+                 @Override
+@@ -4742,6 +4749,11 @@
+             otherIcon.addView(headerItem.getIconView());
+             headerItem.setContentDescription(LocaleController.getString(R.string.AccDescrMoreOptions));
+             applyHeaderMenuGlass();
++            if (chatMode == MODE_DEFAULT) {
++                safeGramTrimDraftItem = headerItem.lazilyAddSubItem(SAFEGRAM_PREVIEW_DRAFT, R.drawable.msg_edit,
++                        io.safegram.SafeGramStrings.text(R.string.SafeGramDraftTrimLabel));
++                safeGramTrimDraftItem.setVisibility(isSafeGramDraftTrimAvailable() ? View.VISIBLE : View.GONE);
++            }
+ 
+             if (currentUser != null && currentUser.self && chatMode != MODE_SAVED) {
+                 savedChatsItem = headerItem.lazilyAddSubItem(view_as_topics, R.drawable.msg_topics, LocaleController.getString(R.string.SavedViewAsChats));
+@@ -33402,6 +33414,53 @@
+         if (tagSelector != null) {
+             hideTagSelector();
+         }
++    }
++
++    private boolean isSafeGramDraftTrimAvailable() {
++        Activity activity = getParentActivity();
++        return activity != null && !activity.isFinishing() && chatMode == MODE_DEFAULT
++                && chatActivityEnterView != null && chatActivityEnterView.getEditField() != null
++                && chatActivityEnterView.getFieldText() != null && !chatActivityEnterView.isEditingMessage()
++                && !chatActivityEnterView.hasAudioToSend() && !chatActivityEnterView.isRecordingAudioVideo()
++                && (io.safegram.plugins.SafeHookUi.enabled(activity)
++                    & io.safegram.plugins.SafeHookPolicy.Event.DRAFT_TRIM.bit) != 0;
++    }
++
++    private void previewSafeGramDraftTrim() {
++        if (!isSafeGramDraftTrimAvailable() || !isLastFragment()) return;
++        final Activity activity = getParentActivity();
++        final var composer = chatActivityEnterView;
++        final var field = composer.getEditField();
++        final long dialog = getDialogId();
++        final long topic = getTopicId();
++        final String source = field.getText().toString();
++        final int[] range = io.safegram.plugins.SafeDraftTrim.range(source);
++        if (range == null) {
++            if (BulletinFactory.canShowBulletin(this)) {
++                BulletinFactory.of(this).createSimpleBulletin(R.raw.info,
++                        io.safegram.SafeGramStrings.text(R.string.SafeGramDraftTrimNoChange), 2).show();
++            }
++            return;
++        }
++
++        final AlertDialog.Builder confirmation = new AlertDialog.Builder(activity, themeDelegate);
++        confirmation.setTitle(io.safegram.SafeGramStrings.text(R.string.SafeGramDraftTrimPreview));
++        confirmation.setMessage(source.substring(range[0], range[1]));
++        confirmation.setNegativeButton(getString(R.string.Cancel), null);
++        confirmation.setPositiveButton(io.safegram.SafeGramStrings.text(R.string.SafeGramDraftTrimApply), (dialogInterface, which) -> {
++            if (!isSafeGramDraftTrimAvailable() || getParentActivity() != activity || !isLastFragment()
++                    || getDialogId() != dialog || getTopicId() != topic || chatActivityEnterView != composer
++                    || composer.getEditField() != field || !source.contentEquals(field.getText())) return;
++            // Keep Android text spans inside the retained slice. Do not call send or auto-submit.
++            field.beginBatchEdit();
++            try {
++                if (range[1] < source.length()) field.getText().delete(range[1], source.length());
++                if (range[0] > 0) field.getText().delete(0, range[0]);
++            } finally {
++                field.endBatchEdit();
++            }
++        });
++        showDialog(confirmation.create());
+     }
+ 
+     private boolean createMenu(View v, boolean single, boolean listView, float x, float y, boolean longpress) {
+--- a/TMessagesProj/src/main/res/values/safegram.xml
++++ b/TMessagesProj/src/main/res/values/safegram.xml
+@@ -90,4 +90,8 @@
+     <string name="SafeGramHookHintAppearance">Appearance settings do not change message contents.</string>
+     <string name="SafeGramHookLabelPlugins">Plugins</string>
+     <string name="SafeGramHookHintPlugins">Review a preset before applying it.</string>
++    <string name="SafeGramDraftTrimLabel">Trim draft spaces</string>
++    <string name="SafeGramDraftTrimPreview">Draft preview</string>
++    <string name="SafeGramDraftTrimApply">Replace draft</string>
++    <string name="SafeGramDraftTrimNoChange">No changes offered: text is already trimmed, only whitespace, or too long.</string>
+ </resources>
+--- a/TMessagesProj/src/main/res/values-ru/safegram.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram.xml
+@@ -90,4 +90,8 @@
+     <string name="SafeGramHookHintAppearance">Оформление не меняет содержание сообщений.</string>
+     <string name="SafeGramHookLabelPlugins">Плагины</string>
+     <string name="SafeGramHookHintPlugins">Проверь изменения плагина перед применением.</string>
++    <string name="SafeGramDraftTrimLabel">Убрать пробелы по краям черновика</string>
++    <string name="SafeGramDraftTrimPreview">Предпросмотр черновика</string>
++    <string name="SafeGramDraftTrimApply">Заменить черновик</string>
++    <string name="SafeGramDraftTrimNoChange">Нет правки: пробелов по краям нет, в поле только пробелы или черновик слишком длинный.</string>
+ </resources>
+--- a/Tools/safegram/VisualPolicyTest.java
++++ b/Tools/safegram/VisualPolicyTest.java
+@@ -57,6 +57,17 @@
+         check(!SafeVisualPolicy.isApprovedReview(h), "hook tag distinct from styles");
+         check(!SafeHookPolicy.isReview(review(hooks + "open_chat=off\n")), "duplicate event rejected");
+         check(!SafeHookPolicy.isReview(review(hooks.replace("hint", "send"))), "unapproved action rejected");
++        check(SafeHookPolicy.fromReview(review("safegram-hooks-v1\ndraft_preview=trim\n"))
++                == SafeHookPolicy.Event.DRAFT_TRIM.bit, "manual draft preview option");
++        check(!SafeHookPolicy.isReview(review("safegram-hooks-v1\ndraft_preview=hint\n")),
++                "draft deliberately has no automatic hint action");
++        check(!SafeHookPolicy.isReview(review("safegram-hooks-v1\ndraft_preview=send\n")),
++                "no auto-send action");
++        check(java.util.Arrays.equals(SafeDraftTrim.range("\u00a0 a  б\n"), new int[]{2, 6}),
++                "trim Unicode edges only");
++        check(SafeDraftTrim.range("x  y") == null && SafeDraftTrim.range("  \n") == null,
++                "preserve internal whitespace and never clear a draft");
++        check(SafeDraftTrim.range(" " + "x".repeat(4096)) == null, "bounded draft preview");
+         check(!SafeHookPolicy.isReview(review(hooks + "server=remote\n")), "unknown field rejected");
+         check(!SafeHookPolicy.isReview(SafePluginReview.inspect(hooks.getBytes(StandardCharsets.US_ASCII), false)),
+                 "legacy executable route does not accept hook presets");
+--- a/gradle.properties
++++ b/gradle.properties
+@@ -11,8 +11,8 @@
+ # When configured, Gradle will run in incubating parallel mode.
+ # This option should only be used with decoupled projects. More details, visit
+ # http://www.gradle.org/docs/current/userguide/multi_project_builds.html#sec:decoupled_projects
+-APP_VERSION_CODE=7306
+-APP_VERSION_NAME=0.1.3-safegram
++APP_VERSION_CODE=7307
++APP_VERSION_NAME=0.1.4-safegram
+ APP_PACKAGE=io.github.safegram.messenger
+ 
+ org.gradle.jvmargs=-Xmx8192M -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8 -XX:+UseParallelGC
