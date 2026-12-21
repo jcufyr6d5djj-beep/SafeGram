@@ -1,0 +1,341 @@
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+@@ -47339,6 +47339,24 @@
+             setCurrentTheme(chatTheme, newWallpaper, animated, forceDark, false);
+         }
+         public void setCurrentTheme(final EmojiThemes chatTheme, TLRPC.WallPaper newWallpaper, boolean animated, Boolean forceDark, boolean force) {
++            setCurrentTheme(chatTheme, newWallpaper, animated, forceDark, force, false);
++        }
++
++        /** The chat theme picker must not install an app-wide theme for its temporary contrast preview. */
++        public void setChatThemePreview(EmojiThemes chatTheme, TLRPC.WallPaper wallpaper, boolean animated, boolean dark) {
++            setChatThemePreview(chatTheme, wallpaper, animated, dark, false);
++        }
++
++        public void setChatThemePreview(EmojiThemes chatTheme, TLRPC.WallPaper wallpaper, boolean animated, boolean dark, boolean force) {
++            EmojiThemes previewTheme = chatTheme;
++            if (previewTheme == null && dark != Theme.getActiveTheme().isDark()) {
++                previewTheme = EmojiThemes.createChatThemesDefault(currentAccount);
++            }
++            setCurrentTheme(previewTheme, wallpaper, animated, dark, force, true);
++        }
++
++        private void setCurrentTheme(final EmojiThemes chatTheme, TLRPC.WallPaper newWallpaper, boolean animated,
++                Boolean forceDark, boolean force, boolean scopedPreview) {
+             var act = activity.get();
+             if (act == null || act.parentLayout == null || act.parentThemeDelegate != null) {
+                 return;
+@@ -47393,7 +47411,7 @@
+             if (act.dialog_id < 0)
+                 animationSettings.applyTrulyTheme = false;
+             animationSettings.afterStartDescriptionsAddedRunnable = () -> {
+-                setupChatTheme(chatTheme, newWallpaper, animated, true);
++                setupChatTheme(chatTheme, newWallpaper, animated, true, scopedPreview);
+                 initServiceMessageColors(backgroundDrawable);
+                 //updateBackground();
+                 if (act.contentView != null) {
+@@ -47440,6 +47458,11 @@
+         }
+ 
+         private void setupChatTheme(EmojiThemes chatTheme, TLRPC.WallPaper wallPaper, boolean withAnimation, boolean createNewResources) {
++            setupChatTheme(chatTheme, wallPaper, withAnimation, createNewResources, false);
++        }
++
++        private void setupChatTheme(EmojiThemes chatTheme, TLRPC.WallPaper wallPaper, boolean withAnimation,
++                boolean createNewResources, boolean scopedPreview) {
+             if (!ExteraConfig.getCustomThemes()) {
+                 return;
+             }
+@@ -47470,23 +47493,9 @@
+                 }
+                 backgroundDrawable = null;//wallpaperDrawable;
+ 
+-                Theme.ThemeInfo activeTheme;
+-                if (Theme.getActiveTheme().isDark() == isDark) {
+-                    activeTheme = Theme.getActiveTheme();
+-                } else {
+-                    SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("themeconfig", Activity.MODE_PRIVATE);
+-                    String dayThemeName = preferences.getString("lastDayTheme", "Blue");
+-                    if (Theme.getTheme(dayThemeName) == null || Theme.getTheme(dayThemeName).isDark()) {
+-                        dayThemeName = "Blue";
+-                    }
+-                    String nightThemeName = preferences.getString("lastDarkTheme", "Dark Blue");
+-                    if (Theme.getTheme(nightThemeName) == null || !Theme.getTheme(nightThemeName).isDark()) {
+-                        nightThemeName = "Dark Blue";
+-                    }
+-                    activeTheme = isDark ? Theme.getTheme(nightThemeName) : Theme.getTheme(dayThemeName);
++                if (!scopedPreview) {
++                    syncAppThemeForChatMode();
+                 }
+-
+-                Theme.applyTheme(activeTheme, false, isDark);
+                 initServiceMessageColors(backgroundDrawable);
+                 ownCompactResources = false;
+                 updateCompactResources();
+@@ -47497,6 +47506,10 @@
+                 }
+                 if (chatTheme == null) {
+                     currentColors = new SparseIntArray();
++                } else if (scopedPreview && chatTheme.showAsDefaultStub) {
++                    // The sheet's synthetic Default sample uses the app's matching palette locally.
++                    currentColors = getScopedDefaultPreviewColors(isDark);
++                    pinMediaOverlayColors();
+                 } else {
+                     currentColors = chatTheme.createColors(currentAccount, isDark ? 1 : 0);
+                     pinMediaOverlayColors();
+@@ -47505,6 +47518,8 @@
+                     backgroundDrawable = PreviewView.getBackgroundDrawable(backgroundDrawable, currentAccount, wallpaper, isDark);
+                 } else if (wallPaper != null) {
+                     backgroundDrawable = ChatBackgroundDrawable.getOrCreate(backgroundDrawable, wallPaper, isDark);
++                } else if (scopedPreview && chatTheme != null && chatTheme.showAsDefaultStub) {
++                    backgroundDrawable = new ColorDrawable(getColor(Theme.key_chat_wallpaper));
+                 } else {
+                     backgroundDrawable = getBackgroundDrawableFromTheme(chatTheme, prevPhase);
+                 }
+@@ -47545,24 +47560,8 @@
+                     patternAlphaAnimator.start();
+                 }
+ 
+-                if (chatTheme == null && dialog_id >= 0) {
+-                    Theme.ThemeInfo activeTheme;
+-                    if (Theme.getActiveTheme().isDark() == isDark) {
+-                        activeTheme = Theme.getActiveTheme();
+-                    } else {
+-                        SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("themeconfig", Activity.MODE_PRIVATE);
+-                        String dayThemeName = preferences.getString("lastDayTheme", "Blue");
+-                        if (Theme.getTheme(dayThemeName) == null || Theme.getTheme(dayThemeName).isDark()) {
+-                            dayThemeName = "Blue";
+-                        }
+-                        String nightThemeName = preferences.getString("lastDarkTheme", "Dark Blue");
+-                        if (Theme.getTheme(nightThemeName) == null || !Theme.getTheme(nightThemeName).isDark()) {
+-                            nightThemeName = "Dark Blue";
+-                        }
+-                        activeTheme = isDark ? Theme.getTheme(nightThemeName) : Theme.getTheme(dayThemeName);
+-                    }
+-
+-                    Theme.applyTheme(activeTheme, false, isDark);
++                if (!scopedPreview && chatTheme == null && dialog_id >= 0) {
++                    syncAppThemeForChatMode();
+                 }
+                 if (createNewResources) {
+                     int[] colors = AndroidUtilities.calcDrawableColor(backgroundDrawable);
+@@ -47575,6 +47574,45 @@
+             }
+         }
+ 
++        private static SparseIntArray getScopedDefaultPreviewColors(boolean dark) {
++            SparseIntArray colors = EmojiThemes.getPreviewColors(EmojiThemes.getDefaultThemeInfo(dark));
++            SparseIntArray fallback = Theme.getFallbackKeys();
++            for (int i = 0; i < fallback.size(); i++) {
++                int key = fallback.keyAt(i);
++                int source = colors.indexOfKey(fallback.valueAt(i));
++                if (source >= 0 && colors.indexOfKey(key) < 0) {
++                    colors.put(key, colors.valueAt(source));
++                }
++            }
++            int[] defaults = Theme.getDefaultColors();
++            for (int i = 0; i < defaults.length; i++) {
++                if (colors.indexOfKey(i) < 0) {
++                    colors.put(i, defaults[i]);
++                }
++            }
++            return colors;
++        }
++
++        private void syncAppThemeForChatMode() {
++            Theme.ThemeInfo activeTheme;
++            if (Theme.getActiveTheme().isDark() == isDark) {
++                activeTheme = Theme.getActiveTheme();
++            } else {
++                SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("themeconfig", Activity.MODE_PRIVATE);
++                String dayThemeName = preferences.getString("lastDayTheme", "Blue");
++                if (Theme.getTheme(dayThemeName) == null || Theme.getTheme(dayThemeName).isDark()) {
++                    dayThemeName = "Blue";
++                }
++                String nightThemeName = preferences.getString("lastDarkTheme", "Dark Blue");
++                if (Theme.getTheme(nightThemeName) == null || !Theme.getTheme(nightThemeName).isDark()) {
++                    nightThemeName = "Dark Blue";
++                }
++                activeTheme = isDark ? Theme.getTheme(nightThemeName) : Theme.getTheme(dayThemeName);
++            }
++
++            Theme.applyTheme(activeTheme, false, isDark);
++        }
++
+         private void initDrawables() {
+             Map<String, Drawable> chatDrawablesMap = Theme.getThemeDrawablesMap();
+             for (Map.Entry<String, Drawable> entry : chatDrawablesMap.entrySet()) {
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatThemeBottomSheet.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatThemeBottomSheet.java
+@@ -8,7 +8,6 @@
+ import android.animation.ValueAnimator;
+ import android.annotation.SuppressLint;
+ import android.app.Activity;
+-import android.content.SharedPreferences;
+ import android.graphics.Bitmap;
+ import android.graphics.Canvas;
+ import android.graphics.Color;
+@@ -99,7 +98,6 @@
+     private final Adapter adapter;
+     private final ChatActivity.ThemeDelegate themeDelegate;
+     private final EmojiThemes originalTheme;
+-    private final boolean originalIsDark;
+     private final ChatActivity chatActivity;
+     private final RecyclerListView recyclerView;
+     private final LinearLayoutManager layoutManager;
+@@ -136,7 +134,6 @@
+         this.themeDelegate = themeDelegate;
+         this.originalTheme = themeDelegate.getCurrentTheme();
+         this.currentWallpaper = themeDelegate.getCurrentWallpaper();
+-        this.originalIsDark = Theme.getActiveTheme().isDark();
+         adapter = new Adapter(currentAccount, chatActivity.getDialogId(), themeDelegate, ThemeSmallPreviewView.TYPE_DEFAULT);
+         setDimBehind(false);
+         setCanDismissWithSwipe(false);
+@@ -382,9 +379,9 @@
+         chatActivity.forceDisallowApplyWallpeper = false;
+         TLRPC.WallPaper wallpaper = hasChanges() ? null : currentWallpaper;
+         if (selectedItem.chatTheme.showAsDefaultStub) {
+-            themeDelegate.setCurrentTheme(null, wallpaper, true, forceDark);
++            themeDelegate.setChatThemePreview(null, wallpaper, true, forceDark);
+         } else {
+-            themeDelegate.setCurrentTheme(selectedItem.chatTheme, wallpaper, true, forceDark);
++            themeDelegate.setChatThemePreview(selectedItem.chatTheme, wallpaper, true, forceDark);
+         }
+     }
+ 
+@@ -598,62 +595,18 @@
+         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.emojiLoaded);
+         super.dismiss();
+         chatActivity.forceDisallowApplyWallpeper = false;
+-        final ThemeRevealView reveal = !isApplyClicked && forceDark != originalIsDark ? captureChatForReveal() : null;
++        final boolean appIsDark = Theme.getActiveTheme().isDark();
++        final ThemeRevealView reveal = !isApplyClicked && forceDark != appIsDark ? captureChatForReveal() : null;
+         if (!isApplyClicked) {
+             TLRPC.WallPaper wallpaper = themeDelegate.getCurrentWallpaper();
+             if (wallpaper == null) {
+                 wallpaper = currentWallpaper;
+             }
+-            themeDelegate.setCurrentTheme(originalTheme, wallpaper, reveal == null, originalIsDark);
++            themeDelegate.setChatThemePreview(originalTheme, wallpaper, reveal == null, appIsDark);
+         }
+-        if (forceDark != originalIsDark) {
+-            final Theme.ThemeInfo activeTheme = Theme.getActiveTheme().isDark() == originalIsDark ? Theme.getActiveTheme() : appThemeFor(originalIsDark);
+-            if (appThemeSwitched) {
+-                // the sheet switched the whole app (list next to the chat): switch it back the same way
+-                switchAppTheme(activeTheme);
+-            } else {
+-                Theme.applyTheme(activeTheme, false, originalIsDark);
+-            }
+-        }
+-        appThemeSwitched = false;
+         startChatReveal(reveal);
+     }
+ 
+-    /** the day or night theme the app switches to (the last used one) */
+-    private static Theme.ThemeInfo appThemeFor(boolean dark) {
+-        SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("themeconfig", Activity.MODE_PRIVATE);
+-        String dayThemeName = preferences.getString("lastDayTheme", "Blue");
+-        if (Theme.getTheme(dayThemeName) == null || Theme.getTheme(dayThemeName).isDark()) {
+-            dayThemeName = "Blue";
+-        }
+-        String nightThemeName = preferences.getString("lastDarkTheme", "Dark Blue");
+-        if (Theme.getTheme(nightThemeName) == null || !Theme.getTheme(nightThemeName).isDark()) {
+-            nightThemeName = "Dark Blue";
+-        }
+-        return dark ? Theme.getTheme(nightThemeName) : Theme.getTheme(dayThemeName);
+-    }
+-
+-    /** set while this sheet switches the app theme itself: the chat then forwards that switch back here (needSetDayNightTheme) */
+-    private boolean switchingAppTheme;
+-    /** the app theme was switched by this sheet's light/dark button and is switched back when it closes */
+-    private boolean appThemeSwitched;
+-
+-    /**
+-     * Switches the whole app instantly (the regular switch, no reveal of its own): the caller already lays a screenshot
+-     * over the screen and reveals the change.
+-     */
+-    private void switchAppTheme(Theme.ThemeInfo theme) {
+-        if (theme == null || theme == Theme.getActiveTheme()) {
+-            return;
+-        }
+-        switchingAppTheme = true;
+-        try {
+-            NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.needSetDayNightTheme, theme, false, null, -1);
+-        } finally {
+-            switchingAppTheme = false;
+-        }
+-    }
+-
+     /** both windows copied from the screen into one bitmap in the coordinates of the upper window, or null */
+     private static Bitmap captureForReveal(Window lowerWindow, View lowerDecor, Window upperWindow, View upperDecor) {
+         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || upperDecor.getWidth() <= 0 || upperDecor.getHeight() <= 0) {
+@@ -815,7 +768,7 @@
+ 
+     @SuppressLint("NotifyDataSetChanged")
+     public void setupLightDarkTheme(boolean isDark) {
+-        if (isDismissed() || switchingAppTheme) {
++        if (isDismissed()) {
+             return;
+         }
+         if (changeDayNightViewAnimator != null) {
+@@ -899,18 +852,9 @@
+                 isLightDarkChangeAnimation = true;
+                 TLRPC.WallPaper wallpaper = hasChanges() ? null : themeDelegate.getCurrentWallpaper();
+                 if (selectedItem.chatTheme.showAsDefaultStub) {
+-                    themeDelegate.setCurrentTheme(null, wallpaper, false, isDark);
++                    themeDelegate.setChatThemePreview(null, wallpaper, false, isDark);
+                 } else {
+-                    themeDelegate.setCurrentTheme(selectedItem.chatTheme, wallpaper, false, isDark);
+-                }
+-            }
+-            if (AndroidUtilities.isTablet()) {
+-                // the chat list is next to the chat: the button switches the whole app (under the same reveal, which
+-                // covers the whole screen), and closing the sheet switches it back
+-                final Theme.ThemeInfo appTheme = appThemeFor(isDark);
+-                if (appTheme != null && appTheme != Theme.getActiveTheme()) {
+-                    appThemeSwitched = isDark != originalIsDark;
+-                    switchAppTheme(appTheme);
++                    themeDelegate.setChatThemePreview(selectedItem.chatTheme, wallpaper, false, isDark);
+                 }
+             }
+             if (adapter != null && adapter.items != null) {
+@@ -1140,11 +1084,12 @@
+             ChatThemeController.getInstance(currentAccount).clearWallpaper(chatActivity.getDialogId(), false);
+             ChatThemeController.getInstance(currentAccount).setDialogTheme(chatActivity.getDialogId(), tlChatTheme, true);
+             TLRPC.WallPaper wallpaper = hasChanges() ? null : themeDelegate.getCurrentWallpaper();
+-            final ThemeRevealView reveal = forceDark != originalIsDark ? captureChatForReveal() : null;
++            final boolean appIsDark = Theme.getActiveTheme().isDark();
++            final ThemeRevealView reveal = forceDark != appIsDark ? captureChatForReveal() : null;
+             if (!chatTheme.showAsDefaultStub) {
+-                themeDelegate.setCurrentTheme(chatTheme, wallpaper, reveal == null, originalIsDark);
++                themeDelegate.setChatThemePreview(chatTheme, wallpaper, reveal == null, appIsDark);
+             } else {
+-                themeDelegate.setCurrentTheme(null, wallpaper, reveal == null, originalIsDark);
++                themeDelegate.setChatThemePreview(null, wallpaper, reveal == null, appIsDark);
+             }
+             startChatReveal(reveal);
+             isApplyClicked = true;
+@@ -1650,9 +1595,9 @@
+         Theme.disallowChangeServiceMessageColor = false;
+         TLRPC.WallPaper wallpaper = hasChanges() ? null : themeDelegate.getCurrentWallpaper();
+         if (selectedItem.chatTheme.showAsDefaultStub) {
+-            themeDelegate.setCurrentTheme(null, wallpaper, false, forceDark, true);
++            themeDelegate.setChatThemePreview(null, wallpaper, false, forceDark, true);
+         } else {
+-            themeDelegate.setCurrentTheme(selectedItem.chatTheme, wallpaper, false, forceDark, true);
++            themeDelegate.setChatThemePreview(selectedItem.chatTheme, wallpaper, false, forceDark, true);
+         }
+         if (chatAttachAlert != null) {
+             if (chatAttachAlert.colorsLayout != null) {
+@@ -1715,9 +1660,9 @@
+                     chatActivity.forceDisallowRedrawThemeDescriptions = true;
+                     TLRPC.WallPaper wallpaper = hasChanges() ? null : themeDelegate.getCurrentWallpaper();
+                     if (selectedItem.chatTheme.showAsDefaultStub) {
+-                        themeDelegate.setCurrentTheme(null, wallpaper, animated, forceDark);
++                        themeDelegate.setChatThemePreview(null, wallpaper, animated, forceDark);
+                     } else {
+-                        themeDelegate.setCurrentTheme(selectedItem.chatTheme, wallpaper, animated, forceDark);
++                        themeDelegate.setChatThemePreview(selectedItem.chatTheme, wallpaper, animated, forceDark);
+                     }
+                     chatActivity.forceDisallowRedrawThemeDescriptions = false;
+                 }

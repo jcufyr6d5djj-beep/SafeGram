@@ -1,0 +1,260 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
+@@ -258,6 +258,7 @@
+ import org.telegram.ui.Cells.SettingsSearchCell;
+ import org.telegram.ui.Cells.SettingsSuggestionCell;
+ import org.telegram.ui.Cells.ShadowSectionCell;
++import org.telegram.ui.Cells.SafeGramProfileSettingsCell;
+ import org.telegram.ui.Cells.TextCell;
+ import org.telegram.ui.Cells.TextCheckCell;
+ import org.telegram.ui.Cells.TextDetailCell;
+@@ -4820,7 +4821,7 @@
+                 fragment.setInfo(chatInfo);
+                 presentFragment(fragment);
+             } else if (position == exteraRow) {
+-                presentFragment(new MainPreferencesActivity());
++                openSafeGramSettingsFromProfile(view);
+             } else if (position == notificationRow) {
+                 presentFragment(new NotificationsSettingsActivity());
+             } else if (position == privacyRow) {
+@@ -10442,6 +10443,17 @@
+         return actionBar.isEnabled();
+     }
+ 
++    private void openSafeGramSettingsFromProfile(View anchor) {
++        if (!(anchor instanceof SafeGramProfileSettingsCell) || exteraRow < 0
++                || listView == null || listView.getAdapter() != listAdapter
++                || listView.getChildAdapterPosition(anchor) != exteraRow
++                || userId != getUserConfig().getClientUserId() || myProfile
++                || isPaused() || isFinished || !anchor.isEnabled() || !anchor.isAttachedToWindow() || !anchor.isShown()) {
++            return;
++        }
++        presentFragment(new MainPreferencesActivity());
++    }
++
+     public boolean isSettings() {
+         return imageUpdater != null && !myProfile;
+     }
+@@ -12945,6 +12957,8 @@
+                 ((HeaderCell) view).setTextColor(dontApplyPeerColor(getThemedColor(Theme.key_windowBackgroundWhiteBlueHeader), false));
+             } else if (view instanceof TextDetailCell) {
+                 ((TextDetailCell) view).updateColors();
++            } else if (view instanceof SafeGramProfileSettingsCell) {
++                ((SafeGramProfileSettingsCell) view).updateColors();
+             } else if (view instanceof TextCell) {
+                 ((TextCell) view).updateColors();
+             } else if (view instanceof AboutLinkCell) {
+@@ -14083,7 +14097,8 @@
+                 VIEW_TYPE_TEXT_DETAIL_MULTILINE_2 = 30,
+                 VIEW_TYPE_EMPTY2 = 31,
+                 VIEW_TYPE_TEXT2 = 32,
+-                VIEW_TYPE_LINKED_COMMUNITY = 33
++                VIEW_TYPE_LINKED_COMMUNITY = 33,
++                VIEW_TYPE_SAFEGRAM_SETTINGS = 34
+                         ;
+ 
+         private Context mContext;
+@@ -14143,6 +14158,10 @@
+                     };
+                     break;
+                 }
++                case VIEW_TYPE_SAFEGRAM_SETTINGS:
++                    view = new SafeGramProfileSettingsCell(mContext, resourcesProvider);
++                    view.setOnClickListener(ProfileActivity.this::openSafeGramSettingsFromProfile);
++                    break;
+                 case VIEW_TYPE_TEXT: {
+                     view = new TextCell(mContext, 18, false, false, resourcesProvider) {
+                         @Override
+@@ -14726,6 +14745,9 @@
+                         textView.setText(sb);
+                     }
+                     break;
++                case VIEW_TYPE_SAFEGRAM_SETTINGS:
++                    ((SafeGramProfileSettingsCell) holder.itemView).bind(needsDivider);
++                    break;
+                 case VIEW_TYPE_PREMIUM_TEXT_CELL:
+                 case VIEW_TYPE_STARS_TEXT_CELL:
+                 case VIEW_TYPE_TEXT:
+@@ -14865,9 +14887,6 @@
+                         textCell.setTextAndValueAndIcon(LocaleController.getString(R.string.Language), LocaleController.getCurrentLanguageName(), false, R.drawable.msg2_language, false);
+                         if (IconManager.INSTANCE.isBasePackOnly(IconPackType.DEFAULT))
+                             textCell.setImageLeft(23);
+-                    } else if (position == exteraRow) {
+-                        textCell.setTextAndIcon(textCell.getContext().getString(R.string.safegram_settings_title), R.drawable.safegram_settings_shield, true);
+-                        textCell.setColors(Theme.key_windowBackgroundWhiteBlueIcon, Theme.key_windowBackgroundWhiteBlackText);
+                     } else if (position == notificationRow) {
+                         textCell.setTextAndIcon(LocaleController.getString(R.string.NotificationsAndSounds), R.drawable.msg2_notifications, true);
+                     } else if (position == privacyRow) {
+@@ -15364,10 +15383,12 @@
+                 return VIEW_TYPE_TEXT_DETAIL_MULTILINE_2;
+             } else if (position == userInfoRow || position == channelInfoRow || position == bioRow) {
+                 return VIEW_TYPE_ABOUT_LINK;
++            } else if (position == exteraRow) {
++                return VIEW_TYPE_SAFEGRAM_SETTINGS;
+             } else if (position == settingsTimerRow || position == settingsKeyRow || position == reportRow || position == reportReactionRow || position == deleteReactionRow ||
+                     position == subscribersRow || position == subscribersRequestsRow || position == administratorsRow || position == settingsRow || position == blockedUsersRow ||
+                     position == addMemberRow || position == joinRow || position == unblockRow ||
+-                    position == sendMessageRow || position == notificationRow || position == exteraRow || position == privacyRow ||
++                    position == sendMessageRow || position == notificationRow || position == privacyRow ||
+                     position == languageRow || position == dataRow || position == chatRow ||
+                     position == questionRow || position == devicesRow || position == filtersRow || position == stickersRow ||
+                     position == policyRow || position == sendLogsRow || position == sendLastLogsRow ||
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/SafeGramProfileSettingsCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/SafeGramProfileSettingsCell.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/SafeGramProfileSettingsCell.java
+@@ -0,0 +1,124 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package org.telegram.ui.Cells;
++
++import static org.telegram.messenger.AndroidUtilities.dp;
++
++import android.content.Context;
++import android.graphics.Canvas;
++import android.graphics.Color;
++import android.graphics.drawable.ColorDrawable;
++import android.graphics.drawable.Drawable;
++import android.graphics.drawable.GradientDrawable;
++import android.graphics.drawable.StateListDrawable;
++import android.os.Build;
++import android.util.TypedValue;
++import android.view.Gravity;
++import android.view.View;
++import android.widget.Button;
++
++import androidx.core.content.ContextCompat;
++import androidx.core.graphics.ColorUtils;
++
++import java.util.HashSet;
++
++import io.safegram.SafeGramStrings;
++import org.telegram.messenger.AndroidUtilities;
++import org.telegram.messenger.LocaleController;
++import org.telegram.messenger.R;
++import org.telegram.ui.ActionBar.Theme;
++
++/** Native disclosure button for the existing SafeGram entry in one's own settings profile. */
++public final class SafeGramProfileSettingsCell extends Button implements Theme.Colorable {
++    private final Theme.ResourcesProvider provider;
++    private final GradientDrawable focusOutline = new GradientDrawable();
++    private final GradientDrawable pressed = new GradientDrawable();
++    private final Drawable shield;
++    private boolean divider;
++
++    public SafeGramProfileSettingsCell(Context context, Theme.ResourcesProvider provider) {
++        super(context);
++        this.provider = provider;
++        setAllCaps(false);
++        setFocusable(true);
++        setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
++        setStateListAnimator(null);
++        setBackgroundTintList(null);
++        if (Build.VERSION.SDK_INT >= 26) setDefaultFocusHighlightEnabled(false);
++        setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
++        setMinHeight(dp(50));
++        setMinWidth(0);
++        setPaddingRelative(dp(18), dp(9), dp(16), dp(9));
++        setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
++        setTypeface(AndroidUtilities.regular());
++        setSingleLine(false);
++        setHorizontallyScrolling(false);
++        setMaxLines(Integer.MAX_VALUE);
++        setEllipsize(null);
++        setCompoundDrawablePadding(dp(15));
++
++        final Drawable icon = ContextCompat.getDrawable(context, R.drawable.safegram_settings_shield);
++        shield = icon == null ? null : icon.mutate();
++        if (shield != null) shield.setBounds(0, 0, dp(24), dp(24));
++        setCompoundDrawablesRelative(shield, null, null, null);
++
++        focusOutline.setCornerRadius(dp(10));
++        focusOutline.setColor(Color.TRANSPARENT);
++        pressed.setCornerRadius(dp(10));
++        pressed.setColor(Color.TRANSPARENT);
++        final StateListDrawable selector = new StateListDrawable();
++        selector.addState(new int[]{-android.R.attr.state_enabled}, new ColorDrawable(Color.TRANSPARENT));
++        selector.addState(new int[]{android.R.attr.state_focused}, focusOutline);
++        selector.addState(new int[]{android.R.attr.state_pressed}, pressed);
++        selector.addState(new int[]{}, new ColorDrawable(Color.TRANSPARENT));
++        setBackground(selector);
++        updateColors();
++    }
++
++    public void bind(boolean hasDivider) {
++        divider = hasDivider;
++        setLayoutDirection(LocaleController.isRTL ? LAYOUT_DIRECTION_RTL : LAYOUT_DIRECTION_LTR);
++        setText(SafeGramStrings.text(R.string.safegram_settings_title));
++        updateColors();
++    }
++
++    @Override
++    public void addColorKeys(HashSet<Integer> keys) {
++        keys.add(Theme.key_windowBackgroundWhite);
++        keys.add(Theme.key_windowBackgroundGray);
++        keys.add(Theme.key_windowBackgroundWhiteBlackText);
++        keys.add(Theme.key_windowBackgroundWhiteBlueIcon);
++        keys.add(Theme.key_divider);
++    }
++
++    @Override
++    public void updateColors() {
++        final int surface = ColorUtils.compositeColors(color(Theme.key_windowBackgroundWhite),
++                ColorUtils.setAlphaComponent(color(Theme.key_windowBackgroundGray), 255));
++        setTextColor(readableInk(color(Theme.key_windowBackgroundWhiteBlackText), surface, 4.5));
++        final int accent = readableInk(color(Theme.key_windowBackgroundWhiteBlueIcon), surface, 3.0);
++        if (shield != null) shield.setTint(accent);
++        focusOutline.setStroke(dp(2), accent);
++        // A transparent pressed outline leaves the verified text/ink contrast unchanged.
++        pressed.setStroke(dp(1), accent);
++        invalidate();
++    }
++
++    private int color(int key) { return Theme.getColor(key, provider); }
++
++    private static int readableInk(int preferred, int surface, double minimum) {
++        final int ink = ColorUtils.compositeColors(preferred, surface);
++        if (ColorUtils.calculateContrast(ink, surface) >= minimum) return ink;
++        return ColorUtils.calculateContrast(Color.BLACK, surface) >= ColorUtils.calculateContrast(Color.WHITE, surface)
++                ? Color.BLACK : Color.WHITE;
++    }
++
++    @Override
++    protected void onDraw(Canvas canvas) {
++        super.onDraw(canvas);
++        if (!divider) return;
++        final int start = Math.min(dp(57), getWidth());
++        final boolean rtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
++        canvas.drawLine(rtl ? 0 : start, getHeight() - 1f, rtl ? getWidth() - start : getWidth(),
++                getHeight() - 1f, Theme.getThemePaint(Theme.key_paint_divider, provider));
++    }
++}
+diff --git a/Tools/safegram-tests/check-safegram-profile-settings-link.py b/Tools/safegram-tests/check-safegram-profile-settings-link.py
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram-tests/check-safegram-profile-settings-link.py
+@@ -0,0 +1,24 @@
++"""Source contract for the self-profile's presentation-only SafeGram disclosure."""
++from pathlib import Path
++import sys
++
++root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[2]
++ui = root / "TMessagesProj/src/main/java/org/telegram/ui"
++profile = (ui / "ProfileActivity.java").read_text()
++cell = (ui / "Cells/SafeGramProfileSettingsCell.java").read_text()
++route = profile.split("private void openSafeGramSettingsFromProfile(View anchor)", 1)[1].split("public boolean isSettings()", 1)[0]
++assert profile.count("return VIEW_TYPE_SAFEGRAM_SETTINGS;") == 1
++assert "position == exteraRow) {\n                return VIEW_TYPE_SAFEGRAM_SETTINGS;" in profile
++assert "view.setOnClickListener(ProfileActivity.this::openSafeGramSettingsFromProfile);" in profile
++assert "openSafeGramSettingsFromProfile(view)" in profile
++assert "listView.getChildAdapterPosition(anchor) != exteraRow" in route
++assert "userId != getUserConfig().getClientUserId() || myProfile" in route
++assert "!anchor.isEnabled() || !anchor.isAttachedToWindow() || !anchor.isShown()" in route
++assert "presentFragment(new MainPreferencesActivity())" in route
++assert not any(write in route for write in (".edit()", ".apply()", ".sendRequest(", "requestPermissions(", "setCurrentAccount("))
++assert "extends Button" in cell and "setFocusable(true)" in cell
++assert "state_focused" in cell and "focusOutline.setStroke(dp(2), accent)" in cell
++assert "4.5" in cell and "3.0" in cell and "ColorUtils.calculateContrast" in cell
++assert "safegram_settings_shield" in cell and "SafeGramStrings.text(R.string.safegram_settings_title)" in cell
++assert "LAYOUT_DIRECTION_RTL" in cell and "TypedValue.COMPLEX_UNIT_SP" in cell and "Integer.MAX_VALUE" in cell
++print("Self-profile native settings disclosure: live row/account only, focus/contrast, RU/EN existing label, no writes")
