@@ -1,0 +1,1706 @@
+diff --git a/Tools/safegram/backup-selection-test/SafeRecipeBackupReviewTest.java b/Tools/safegram/backup-selection-test/SafeRecipeBackupReviewTest.java
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/backup-selection-test/SafeRecipeBackupReviewTest.java
+@@ -0,0 +1,166 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe;
++
++import io.safegram.plugins.recipe.SafeRecipeBackupReview.Inspection;
++import io.safegram.plugins.recipe.SafeRecipeBackupReview.Integrity;
++import io.safegram.plugins.recipe.SafeRecipeBackupReview.Preview;
++import io.safegram.plugins.recipe.SafeRecipeBackupReview.PreviewStatus;
++import io.safegram.plugins.recipe.SafeRecipeBackupReview.Row;
++import io.safegram.plugins.recipe.SafeRecipeBackupReview.Scope;
++import io.safegram.plugins.recipe.SafeRecipeShelf.Code;
++import java.io.ByteArrayInputStream;
++import java.io.ByteArrayOutputStream;
++import java.io.DataOutputStream;
++import java.io.IOException;
++import java.io.InputStream;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.Arrays;
++import java.util.Comparator;
++import java.util.List;
++import java.util.zip.CRC32;
++
++public final class SafeRecipeBackupReviewTest {
++    private static final String HOOK = "safegram-hooks-v1\nopen_chats=hint\n";
++    private static final String TOOL = "safegram-tools-v1\ntrim=request\n";
++    private static int checks;
++
++    private static void check(boolean ok, String message) {
++        checks++;
++        if (!ok) throw new AssertionError(message);
++    }
++
++    private static SafeRecipeShelf shelf(Path root, String name) {
++        return new SafeRecipeShelf(root.resolve(name).toFile());
++    }
++
++    private static void text(DataOutputStream out, String data) throws IOException {
++        byte[] encoded = data.getBytes(StandardCharsets.UTF_8);
++        out.writeShort(encoded.length);
++        out.write(encoded);
++    }
++
++    private static byte[] fixture(int version, int count, String... values) throws IOException {
++        ByteArrayOutputStream sink = new ByteArrayOutputStream();
++        try (DataOutputStream out = new DataOutputStream(sink)) {
++            out.writeInt(0x53475242);
++            out.writeShort(version);
++            out.writeShort(count);
++            for (int i = 0; i < values.length; i += 2) {
++                text(out, values[i]);
++                text(out, "");
++                out.writeByte(0);
++                text(out, values[i + 1]);
++            }
++            CRC32 crc = new CRC32();
++            crc.update(sink.toByteArray());
++            out.writeInt((int) crc.getValue());
++        }
++        return sink.toByteArray();
++    }
++
++    private static void rejects(SafeRecipeShelf shelf, byte[] bytes, Integrity kind) {
++        Inspection checked = SafeRecipeBackupReview.inspect(bytes);
++        check(checked.integrity == kind && checked.count == 0 && checked.allMask == 0,
++                "rejected file exposes no partially parsed entries: " + kind);
++        Preview preview = SafeRecipeBackupReview.preview(shelf, checked, 0);
++        check(preview.status == PreviewStatus.FILE_INVALID && preview.rows.isEmpty() && preview.plan == null,
++                "rejected file cannot produce a write plan");
++    }
++
++    public static void main(String[] ignored) throws Exception {
++        Path root = Files.createTempDirectory("safegram-backup-review-test");
++        try {
++            SafeRecipeShelf source = shelf(root, "source");
++            source.create("Last to fit", "Категория", List.of("тег", "🧊"), TOOL);
++            source.create("Duplicate", "", List.of(), TOOL);
++            source.create("Conflict", "", List.of(), HOOK);
++            source.create("First to fit", "", List.of(), HOOK);
++            byte[] bytes = SafeRecipeBackup.encode(source.load());
++            Inspection good = SafeRecipeBackupReview.inspect(new ByteArrayInputStream(bytes));
++            check(good.integrity == Integrity.VALID && good.count == 4 && good.allMask == 15
++                    && good.scope == Scope.RECIPE_SHELF_ONLY, "whole file passed without importing");
++            Arrays.fill(bytes, (byte) 0); // caller cannot mutate the inspection after decoding.
++
++            SafeRecipeShelf target = shelf(root, "target");
++            target.create("duplicate", "", List.of(), TOOL);
++            target.create("conflict", "", List.of(), TOOL);
++            for (int i = 0; i < SafeRecipeShelf.MAX_ITEMS - 3; i++) target.create("Filler " + i, "", List.of(), HOOK);
++            Path data = root.resolve("target").resolve(RecipeShelfFile.DATA_NAME);
++            byte[] original = Files.readAllBytes(data);
++            long revision = target.load().revision;
++            Preview zero = SafeRecipeBackupReview.preview(target, good, 0);
++            check(zero.status == PreviewStatus.EMPTY_SELECTION && zero.plan == null && zero.rows.size() == 4
++                    && zero.chosenCount == 0 && zero.omittedCount == 4, "opening preview never chooses for the user");
++            check(zero.rows.get(0).eligible && !zero.rows.get(1).eligible && !zero.rows.get(2).eligible
++                    && zero.rows.get(3).eligible, "initial eligibility is deterministic and capacity can be reconsidered");
++            Row last = zero.rows.get(3);
++            check(last.index == 3 && last.title.equals("Last to fit") && last.category.equals("Категория")
++                    && last.tags.equals(List.of("тег", "🧊")) && !last.selected, "typed metadata continuity, stable index");
++            check(SafeRecipeBackupReview.preview(target, good, 1L << 63).status == PreviewStatus.INVALID_SELECTION,
++                    "unknown/sign bit is not implicitly accepted");
++            Preview blocked = SafeRecipeBackupReview.preview(target, good, (1L << 1) | (1L << 2));
++            check(blocked.status == PreviewStatus.NOTHING_TO_ADD && blocked.plan == null && blocked.duplicateCount == 1
++                    && blocked.conflictCount == 1 && blocked.chosenCount == 2, "non-overwrite policy is explicit");
++            Preview full = SafeRecipeBackupReview.preview(target, good, good.allMask);
++            check(full.status == PreviewStatus.PARTIAL && full.plan != null && full.addedCount == 1
++                    && full.noSpaceCount == 1 && full.duplicateCount == 1 && full.conflictCount == 1
++                    && full.omittedCount == 0, "partial outcome lists separate reasons");
++            Preview one = SafeRecipeBackupReview.preview(target, good, 1L << last.index);
++            check(one.status == PreviewStatus.READY && one.addedCount == 1 && one.plan != null
++                    && one.omittedCount == 3 && one.noSpaceCount == 0 && one.rows.get(3).selected
++                    && one.rows.get(3).status == SafeRecipeBackup.Status.ADD_COPY
++                    && one.rows.get(3).index == last.index, "replan after omission frees a slot for the selected item");
++            check(Arrays.equals(original, Files.readAllBytes(data)) && target.load().revision == revision,
++                    "repeated validation and replan never writes even one recipe");
++            check(target.importBackup(one.plan) == 1 && target.load().entries.get(0).title.equals(last.title),
++                    "confirmation writes exactly the selected recipe");
++            check(target.load().entries.stream().noneMatch(entry -> entry.title.equals("First to fit")),
++                    "no omitted recipe was applied");
++            try {
++                target.importBackup(full.plan);
++                throw new AssertionError("obsolete plan shouldn't be applied");
++            } catch (SafeRecipeShelf.Failure expected) { check(expected.code == Code.STALE, "older plan rejected after write"); }
++            Preview after = SafeRecipeBackupReview.preview(target, good, 1L << last.index);
++            check(after.status == PreviewStatus.NOTHING_TO_ADD && after.duplicateCount == 1
++                    && after.plan == null, "fresh preview of previously imported same bytes");
++            try {
++                after.rows.clear();
++                throw new AssertionError("mutable preview");
++            } catch (UnsupportedOperationException expected) { checks++; }
++
++            rejects(target, fixture(7, 0), Integrity.WRONG_VERSION);
++            rejects(target, new byte[SafeRecipeBackup.MAX_BYTES + 1], Integrity.LIMIT);
++            rejects(target, fixture(1, 2, "Valid", HOOK, "invalid", "not a declarative recipe"), Integrity.INVALID_RECIPE);
++            rejects(target, fixture(1, 2, "Valid", HOOK, " bad title ", TOOL), Integrity.INVALID_METADATA);
++            rejects(target, fixture(1, 2, "Same", HOOK, "ＳＡＭＥ", TOOL), Integrity.DUPLICATE_NAMES);
++            byte[] brokenChecksum = fixture(1, 1, "Valid", HOOK);
++            brokenChecksum[brokenChecksum.length - 1] ^= 1;
++            rejects(target, brokenChecksum, Integrity.DAMAGED);
++            rejects(target, fixture(1, 2, "Valid", HOOK), Integrity.DAMAGED);
++            rejects(target, fixture(1, 2, "Valid", HOOK, "Runtime", "safegram-runtime-v1\nnetwork_probe=request\n"), Integrity.INVALID_RECIPE);
++            check(SafeRecipeBackupReview.inspect(new InputStream() {
++                @Override public int read() throws IOException { throw new IOException("fixture"); }
++            }).integrity == Integrity.UNREADABLE, "unreadable input is not a checksum failure");
++            check(SafeRecipeBackupReview.inspect(new InputStream() {
++                @Override public int read() { throw new IllegalStateException("provider fixture"); }
++            }).integrity == Integrity.UNREADABLE, "provider runtime failure maps to unreadable");
++
++            Preview noShelf = SafeRecipeBackupReview.preview(null, good, 1);
++            check(noShelf.status == PreviewStatus.SHELF_UNAVAILABLE && noShelf.shelfFailure == Code.IO
++                    && noShelf.plan == null, "valid file and unreadable shelf separate");
++            SafeRecipeShelf damagedShelf = shelf(root, "bad-store");
++            damagedShelf.create("Local", "", List.of(), HOOK);
++            Files.write(root.resolve("bad-store").resolve(RecipeShelfFile.DATA_NAME), new byte[24]);
++            Preview corrupt = SafeRecipeBackupReview.preview(damagedShelf, good, 1);
++            check(corrupt.status == PreviewStatus.SHELF_UNAVAILABLE && corrupt.shelfFailure == Code.CORRUPT
++                    && corrupt.plan == null && corrupt.rows.isEmpty(), "never plan over corrupt local state");
++            System.out.println("SafeGram selective backup validation: " + checks + " checks passed");
++        } finally {
++            try (java.util.stream.Stream<Path> walked = Files.walk(root)) {
++                for (Path path : (Iterable<Path>) walked.sorted(Comparator.reverseOrder())::iterator) Files.deleteIfExists(path);
++            }
++        }
++    }
++}
+diff --git a/Tools/safegram/backup-selection-test/check.sh b/Tools/safegram/backup-selection-test/check.sh
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/backup-selection-test/check.sh
+@@ -0,0 +1,14 @@
++#!/usr/bin/env bash
++# SPDX-License-Identifier: GPL-3.0-or-later
++set -eu
++here=$(cd "$(dirname "$0")" && pwd)
++root=$(cd "$here/../../.." && pwd)
++src="$root/TMessagesProj/src/main/java/io/safegram/plugins"
++out=$(mktemp -d)
++trap 'rm -rf -- "$out"' EXIT
++if command -v javac >/dev/null; then compiler=(javac); else compiler=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
++"${compiler[@]}" -encoding UTF-8 -d "$out" \
++    "$src/"{SafeAbilityPolicy,SafeDraftTools,SafeHookPolicy,SafeVisualCapabilities,SafeVisualPolicy,SafeRecipeCodec}.java \
++    "$src/recipe/"{RecipeShelfFile,RecipeShelfMetadata,SafeRecipeShelf,SafeRecipeBackup,SafeRecipeBackupReview}.java \
++    "$here/SafeRecipeBackupReviewTest.java"
++java -cp "$out" io.safegram.plugins.recipe.SafeRecipeBackupReviewTest
+diff --git a/Tools/safegram/recipe-backup-test/check.sh b/Tools/safegram/recipe-backup-test/check.sh
+--- a/Tools/safegram/recipe-backup-test/check.sh
++++ b/Tools/safegram/recipe-backup-test/check.sh
+@@ -9,7 +9,7 @@
+ if command -v javac >/dev/null; then compiler=(javac); else compiler=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
+ "${compiler[@]}" -encoding UTF-8 -d "$out" \
+     "$src/"{SafeAbilityPolicy,SafeDraftTools,SafeHookPolicy,SafeVisualCapabilities,SafeVisualPolicy,SafeRecipeCodec}.java \
+-    "$src/recipe/"{RecipeShelfFile,RecipeShelfMetadata,SafeRecipeShelf,SafeRecipeBackup}.java \
++    "$src/recipe/"{RecipeShelfFile,RecipeShelfMetadata,SafeRecipeShelf,SafeRecipeBackup,SafeRecipeBackupReview}.java \
+     "$here/SafeRecipeBackupTest.java" "$here/../SafeRecipeShelfTest.java"
+ java -cp "$out" io.safegram.plugins.recipe.SafeRecipeBackupTest
+ java -cp "$out" io.safegram.plugins.recipe.SafeRecipeShelfTest
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeRecipeBackupReview.java b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeRecipeBackupReview.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeRecipeBackupReview.java
+@@ -0,0 +1,155 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe;
++
++import io.safegram.plugins.SafeRecipeCodec.Format;
++import io.safegram.plugins.recipe.SafeRecipeBackup.Decoded;
++import io.safegram.plugins.recipe.SafeRecipeBackup.Plan;
++import io.safegram.plugins.recipe.SafeRecipeBackup.Status;
++import io.safegram.plugins.recipe.SafeRecipeShelf.Code;
++import io.safegram.plugins.recipe.SafeRecipeShelf.Failure;
++import io.safegram.plugins.recipe.SafeRecipeShelf.Snapshot;
++
++import java.io.InputStream;
++import java.nio.file.Path;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.List;
++
++/**
++ * Two-step, read-only validation of an inert backup. File structure, checksum and every
++ * declarative record must pass the existing codec before any subset becomes selectable.
++ * A valid checksum detects accidental damage; it does not verify an author or grant access.
++ */
++public final class SafeRecipeBackupReview {
++    public enum Scope { RECIPE_SHELF_ONLY }
++
++    public enum Integrity {
++        VALID, UNREADABLE, WRONG_VERSION, LIMIT, INVALID_METADATA, INVALID_RECIPE, DUPLICATE_NAMES, DAMAGED
++    }
++
++    public enum PreviewStatus {
++        READY, PARTIAL, NOTHING_TO_ADD, EMPTY_SELECTION, SHELF_UNAVAILABLE, INVALID_SELECTION, FILE_INVALID
++    }
++
++    public static final class Inspection {
++        public final Scope scope = Scope.RECIPE_SHELF_ONLY;
++        public final Integrity integrity;
++        public final int count;
++        /** Stable original backup order. Depends on this inspected document only. */
++        public final long allMask;
++        private final Decoded decoded;
++
++        private Inspection(Integrity integrity, Decoded decoded) {
++            this.integrity = integrity;
++            this.decoded = decoded;
++            this.count = decoded == null ? 0 : decoded.count;
++            this.allMask = (1L << count) - 1;
++        }
++    }
++
++    public static final class Row {
++        public final int index;
++        public final String title, category;
++        public final List<String> tags;
++        public final Format format;
++        public final boolean selected, eligible;
++        public final Status status;
++
++        private Row(Decoded backup, int index, boolean selected, Status status) {
++            RecipeShelfMetadata.Value metadata = backup.metadata(index);
++            this.index = index;
++            title = metadata.title;
++            category = metadata.category;
++            tags = metadata.tags;
++            format = backup.format(index);
++            this.selected = selected;
++            this.status = status;
++            // NO_SPACE can change when other rows are deselected. Conflicts never replace existing recipes.
++            eligible = status == Status.ADD_COPY || status == Status.NO_SPACE;
++        }
++    }
++
++    public static final class Preview {
++        public final Scope scope = Scope.RECIPE_SHELF_ONLY;
++        public final PreviewStatus status;
++        public final List<Row> rows;
++        /** Existing stale-protected insertion plan, not an authorization to run any recipe. */
++        public final Plan plan;
++        public final int chosenCount, addedCount, duplicateCount, conflictCount, noSpaceCount, omittedCount;
++        public final Code shelfFailure;
++
++        private Preview(PreviewStatus status, List<Row> rows, int chosenCount, Plan computed, Code shelfFailure) {
++            this.status = status;
++            this.rows = Collections.unmodifiableList(rows);
++            this.chosenCount = chosenCount;
++            addedCount = computed == null ? 0 : computed.addedCount;
++            duplicateCount = computed == null ? 0 : computed.duplicateCount;
++            conflictCount = computed == null ? 0 : computed.conflictCount;
++            noSpaceCount = computed == null ? 0 : computed.noSpaceCount;
++            omittedCount = rows.size() - chosenCount;
++            plan = addedCount == 0 ? null : computed;
++            this.shelfFailure = shelfFailure;
++        }
++    }
++
++    private SafeRecipeBackupReview() {}
++
++    public static Inspection inspect(InputStream selected) {
++        try { return new Inspection(Integrity.VALID, SafeRecipeBackup.decode(selected)); }
++        catch (Failure failure) { return rejected(failure.code); }
++        catch (RuntimeException unreadableProvider) { return rejected(Code.IO); }
++    }
++
++    public static Inspection inspect(byte[] bytes) {
++        try { return new Inspection(Integrity.VALID, SafeRecipeBackup.decode(bytes)); }
++        catch (Failure failure) { return rejected(failure.code); }
++    }
++
++    private static Inspection rejected(Code code) {
++        Integrity integrity;
++        switch (code) {
++            case IO: integrity = Integrity.UNREADABLE; break;
++            case UNSUPPORTED_VERSION: integrity = Integrity.WRONG_VERSION; break;
++            case LIMIT: integrity = Integrity.LIMIT; break;
++            case INVALID_METADATA: integrity = Integrity.INVALID_METADATA; break;
++            case INVALID_RECIPE: integrity = Integrity.INVALID_RECIPE; break;
++            case DUPLICATE_NAME: integrity = Integrity.DUPLICATE_NAMES; break;
++            default: integrity = Integrity.DAMAGED; break;
++        }
++        return new Inspection(integrity, null);
++    }
++
++    public static Preview preview(SafeRecipeShelf shelf, Inspection inspected, long selectedMask) {
++        if (inspected == null || inspected.integrity != Integrity.VALID)
++            return unavailable(PreviewStatus.FILE_INVALID, null);
++        if ((selectedMask & ~inspected.allMask) != 0)
++            return unavailable(PreviewStatus.INVALID_SELECTION, null);
++        if (shelf == null) return unavailable(PreviewStatus.SHELF_UNAVAILABLE, Code.IO);
++        try {
++            return shelf.reviewBackupSelection(inspected.decoded, selectedMask);
++        } catch (Failure failure) {
++            return unavailable(PreviewStatus.SHELF_UNAVAILABLE, failure.code);
++        }
++    }
++
++    private static Preview unavailable(PreviewStatus status, Code code) {
++        return new Preview(status, Collections.emptyList(), 0, null, code);
++    }
++
++    /** Called under the shelf's existing lock with one current snapshot for both comparisons. */
++    static Preview plan(Path shelf, Snapshot latest, Decoded backup, long selectedMask) {
++        Plan all = SafeRecipeBackup.plan(shelf, latest, backup);
++        Plan selection = SafeRecipeBackup.plan(shelf, latest, backup.selected(selectedMask));
++        List<Row> rows = new ArrayList<>(backup.count);
++        int selectedIndex = 0;
++        for (int i = 0; i < backup.count; i++) {
++            boolean selected = (selectedMask & (1L << i)) != 0;
++            Status status = selected ? selection.rows.get(selectedIndex++).status : all.rows.get(i).status;
++            rows.add(new Row(backup, i, selected, status));
++        }
++        PreviewStatus status = selectedIndex == 0 ? PreviewStatus.EMPTY_SELECTION
++                : selection.addedCount == 0 ? PreviewStatus.NOTHING_TO_ADD
++                : selection.addedCount == selectedIndex ? PreviewStatus.READY : PreviewStatus.PARTIAL;
++        return new Preview(status, rows, selectedIndex, selection, null);
++    }
++}
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeRecipeBackup.java b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeRecipeBackup.java
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeRecipeBackup.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeRecipeBackup.java
+@@ -58,6 +58,15 @@
+         private Decoded(List<Item> items) {
+             this.items = Collections.unmodifiableList(new ArrayList<>(items));
+             this.count = items.size();
++        }
++
++        RecipeShelfMetadata.Value metadata(int index) { return items.get(index).metadata; }
++        SafeRecipeCodec.Format format(int index) { return items.get(index).recipe.format; }
++
++        Decoded selected(long mask) {
++            List<Item> selection = new ArrayList<>(Long.bitCount(mask));
++            for (int i = 0; i < count; i++) if ((mask & (1L << i)) != 0) selection.add(items.get(i));
++            return new Decoded(selection);
+         }
+     }
+ 
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeRecipeShelf.java b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeRecipeShelf.java
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeRecipeShelf.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeRecipeShelf.java
+@@ -138,6 +138,11 @@
+         return transaction(store -> SafeRecipeBackup.plan(directory, store.read(), backup));
+     }
+ 
++    SafeRecipeBackupReview.Preview reviewBackupSelection(SafeRecipeBackup.Decoded backup, long selectedMask)
++            throws Failure {
++        return transaction(store -> SafeRecipeBackupReview.plan(directory, store.read(), backup, selectedMask));
++    }
++
+     /** Call only on user confirmation of this exact plan. Adds inert copies in one atomic write. */
+     public int importBackup(SafeRecipeBackup.Plan plan) throws Failure {
+         if (plan == null) throw new Failure(Code.STALE);
+
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramBackupSelection.kt b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramBackupSelection.kt
+new file mode 100644
+index 0000000..c440568
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramBackupSelection.kt
+@@ -0,0 +1,39 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe
++
++/** Original-document indices only. A changed selection invalidates the previous review. */
++internal class SafeGramBackupSelection {
++    private var allowed = 0L
++    private var reviewed: Long? = null
++    var mask: Long = 0
++        private set
++    val count: Int get() = java.lang.Long.bitCount(mask)
++    val isReviewed: Boolean get() = reviewed == mask
++
++    fun replaceDocument(allMask: Long) {
++        allowed = allMask and ((1L shl 48) - 1)
++        mask = 0
++        invalidate()
++    }
++
++    fun setMask(value: Long) {
++        val next = value and allowed
++        if (next != mask) {
++            mask = next
++            invalidate()
++        }
++    }
++
++    fun isSelected(index: Int): Boolean = index in 0 until 48 && (mask and (1L shl index)) != 0L
++
++    fun toggle(index: Int, eligible: Boolean) {
++        if (index !in 0 until 48) return
++        if (isSelected(index) || eligible) setMask(mask xor (1L shl index))
++    }
++
++    fun markReviewed(value: Long) {
++        if (value == mask) reviewed = value
++    }
++
++    fun invalidate() { reviewed = null }
++}
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBackupActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBackupActivity.kt
+index febe649..a39e284 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBackupActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBackupActivity.kt
+@@ -5,24 +5,29 @@ import android.app.Activity
+ import android.content.ActivityNotFoundException
+ import android.content.Context
+ import android.content.Intent
++import android.content.res.ColorStateList
+ import android.net.Uri
+ import android.view.View
++import android.widget.CheckBox
+ import android.widget.LinearLayout
+ import io.safegram.SafeGramStrings.format
+ import io.safegram.SafeGramStrings.text
++import org.telegram.messenger.AndroidUtilities
+ import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.Theme
+ import org.telegram.ui.ActionBar.AlertDialog
+ import java.io.IOException
+ 
+ /** Backs up only the declarative recipe shelf. Never imports an installed pack or executes a file. */
+ class SafeGramRecipeBackupActivity : SafeGramRecipeShelfScreen() {
+-    private data class Prepared(val data: SafeRecipeBackup.Decoded, val plan: SafeRecipeBackup.Plan)
++    private data class Prepared(val data: SafeRecipeBackupReview.Inspection, val preview: SafeRecipeBackupReview.Preview?)
+ 
+     private var body: LinearLayout? = null
+     private var busy = false
+     private val picker = SafeGramRecipeBackupGate()
+-    private var staged: SafeRecipeBackup.Decoded? = null
+-    private var plan: SafeRecipeBackup.Plan? = null
++    private var staged: SafeRecipeBackupReview.Inspection? = null
++    private var preview: SafeRecipeBackupReview.Preview? = null
++    private val selection = SafeGramBackupSelection()
+     private var status: String? = null
+ 
+     override fun createView(context: Context): View = page(context, R.string.SafeGramRecipeBackupTitle) {
+@@ -39,7 +44,7 @@ class SafeGramRecipeBackupActivity : SafeGramRecipeShelfScreen() {
+         body = null
+         picker.clear()
+         staged = null
+-        plan = null
++        preview = null
+         super.onFragmentDestroy()
+     }
+ 
+@@ -49,7 +54,7 @@ class SafeGramRecipeBackupActivity : SafeGramRecipeShelfScreen() {
+     private fun render() {
+         val root = body ?: return
+         val context = root.context
+-        val preview = plan
++        val report = preview
+         root.removeAllViews()
+         val intro = card(context)
+         intro.addView(label(context, text(R.string.SafeGramRecipeBackupHeading), true))
+@@ -62,27 +67,41 @@ class SafeGramRecipeBackupActivity : SafeGramRecipeShelfScreen() {
+         })
+         status?.let { intro.addView(notice(context, it)) }
+         root.addView(intro)
+-        if (preview == null) {
+-            if (staged != null) {
+-                val review = card(context)
+-                review.addView(button(context, text(R.string.SafeGramRecipeBackupRefresh)) { refreshPreview() }.apply {
+-                    isEnabled = !locked()
+-                })
+-                review.addView(button(context, text(R.string.SafeGramRecipeBackupDiscard)) { discard() }.apply {
+-                    isEnabled = !locked()
+-                })
+-                root.addView(review)
+-            }
+-            return
+-        }
+-
++        if (staged == null) return
+         val review = card(context)
+         review.addView(label(context, text(R.string.SafeGramRecipeBackupPreview), true))
+-        review.addView(label(context, format(R.string.SafeGramRecipeBackupTotals,
+-            preview.addedCount, preview.duplicateCount, preview.conflictCount, preview.noSpaceCount)))
++        review.addView(label(context, text(R.string.SafeGramRecipeBackupSelectOnlyShelf)))
+         review.addView(label(context, text(R.string.SafeGramRecipeBackupPreserve)))
+-        if (preview.addedCount > 0) {
+-            review.addView(button(context, text(R.string.SafeGramRecipeBackupImport)) { confirmImport(preview) }.apply {
++        review.addView(label(context, format(R.string.SafeGramRecipeBackupSelectCount,
++            selection.count, staged?.count ?: 0)))
++        if (report != null) {
++            var available = 0L
++            for (row in report.rows) if (row.eligible) available = available or (1L shl row.index)
++            review.addView(button(context, text(R.string.SafeGramRecipeBackupSelectAll)) {
++                selection.setMask(available)
++                render()
++            }.apply { isEnabled = !locked() && available != 0L && selection.mask != available })
++            review.addView(button(context, text(R.string.SafeGramRecipeBackupSelectNone)) {
++                selection.setMask(0)
++                render()
++            }.apply { isEnabled = !locked() && selection.count > 0 })
++        }
++        if (report != null && selection.isReviewed) {
++            review.addView(label(context, format(R.string.SafeGramRecipeBackupTotals,
++                report.addedCount, report.duplicateCount, report.conflictCount, report.noSpaceCount)))
++            review.addView(label(context, format(R.string.SafeGramRecipeBackupSelectOmitted, report.omittedCount)))
++            if (report.status == SafeRecipeBackupReview.PreviewStatus.NOTHING_TO_ADD) {
++                review.addView(label(context, text(R.string.SafeGramRecipeBackupSelectNothing)))
++            }
++        } else if (report != null) {
++            review.addView(label(context, text(R.string.SafeGramRecipeBackupSelectNeedsReview)))
++        }
++        review.addView(button(context, text(R.string.SafeGramRecipeBackupSelectReview)) { refreshPreview() }.apply {
++            isEnabled = !locked()
++        })
++        val insertion = report?.plan
++        if (insertion != null && selection.isReviewed) {
++            review.addView(button(context, text(R.string.SafeGramRecipeBackupImport)) { confirmImport(insertion) }.apply {
+                 isEnabled = !locked()
+             })
+         }
+@@ -90,17 +109,38 @@ class SafeGramRecipeBackupActivity : SafeGramRecipeShelfScreen() {
+             isEnabled = !locked()
+         })
+         root.addView(review)
++        if (report == null) return
+ 
+         val entries = card(context)
+         entries.addView(label(context, text(R.string.SafeGramRecipeBackupEntries), true))
+-        if (preview.rows.isEmpty()) entries.addView(label(context, text(R.string.SafeGramRecipeBackupEmpty)))
+-        for (row in preview.rows) {
+-            entries.addView(label(context, row.title, true))
++        if (report.rows.isEmpty() && staged?.count == 0) entries.addView(label(context, text(R.string.SafeGramRecipeBackupEmpty)))
++        for (row in report.rows) {
++            val checked = selection.isSelected(row.index)
++            val reviewed = selection.isReviewed && row.selected
++            entries.addView(CheckBox(context).apply {
++                text = row.title
++                setTextSize(16f)
++                setTextColor(getThemedColor(Theme.key_windowBackgroundWhiteBlackText))
++                buttonTintList = ColorStateList(
++                    arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
++                    intArrayOf(getThemedColor(Theme.key_windowBackgroundWhiteGrayText),
++                        getThemedColor(Theme.key_windowBackgroundWhiteBlueText)),
++                )
++                minHeight = AndroidUtilities.dp(48f)
++                isChecked = checked
++                isEnabled = !locked() && (row.eligible || checked)
++                setOnClickListener {
++                    if (!locked()) {
++                        selection.toggle(row.index, row.eligible)
++                        render()
++                    }
++                }
++            })
+             val state = when (row.status) {
+-                SafeRecipeBackup.Status.ADD_COPY -> R.string.SafeGramRecipeBackupWillAdd
++                SafeRecipeBackup.Status.ADD_COPY -> if (reviewed) R.string.SafeGramRecipeBackupWillAdd else R.string.SafeGramRecipeBackupSelectPossible
+                 SafeRecipeBackup.Status.ALREADY_PRESENT -> R.string.SafeGramRecipeBackupIdentical
+                 SafeRecipeBackup.Status.NAME_CONFLICT -> R.string.SafeGramRecipeBackupConflict
+-                SafeRecipeBackup.Status.NO_SPACE -> R.string.SafeGramRecipeBackupNoSpace
++                SafeRecipeBackup.Status.NO_SPACE -> if (reviewed) R.string.SafeGramRecipeBackupNoSpace else R.string.SafeGramRecipeBackupSelectCapacity
+             }
+             entries.addView(label(context, format(R.string.SafeGramRecipeBackupEntryDetail, row.format.header, text(state))))
+         }
+@@ -110,7 +150,8 @@ class SafeGramRecipeBackupActivity : SafeGramRecipeShelfScreen() {
+     private fun discard() {
+         if (locked()) return
+         staged = null
+-        plan = null
++        preview = null
++        selection.replaceDocument(0)
+         status = null
+         render()
+     }
+@@ -202,22 +243,31 @@ class SafeGramRecipeBackupActivity : SafeGramRecipeShelfScreen() {
+         val activity = parentActivity ?: return
+         val resolver = activity.applicationContext.contentResolver
+         staged = null
+-        plan = null
++        preview = null
++        selection.replaceDocument(0)
+         busy = true
+         status = text(R.string.SafeGramRecipeBackupReading)
+         render()
+         SafeGramRecipeShelfAccess.run(activity, { shelf ->
+-            val decoded = fileOperation {
++            val checked = fileOperation {
+                 val input = resolver.openInputStream(uri) ?: throw IOException("Document provider returned no stream")
+-                input.use { SafeRecipeBackup.decode(it) }
++                input.use { SafeRecipeBackupReview.inspect(it) }
+             }
+-            Prepared(decoded, shelf.planBackup(decoded))
+-        }) { prepared, failed ->
++            val candidate = if (checked.integrity == SafeRecipeBackupReview.Integrity.VALID) {
++                SafeRecipeBackupReview.preview(shelf, checked, 0)
++            } else null
++            Prepared(checked, candidate)
++        }) { prepared, failure ->
+             busy = false
+             if (!isFinished) {
+-                staged = prepared?.data
+-                plan = prepared?.plan
+-                status = if (prepared == null) describe(failed) else text(R.string.SafeGramRecipeBackupChecked)
++                if (prepared == null) status = describe(failure)
++                else if (prepared.data.integrity != SafeRecipeBackupReview.Integrity.VALID) {
++                    status = describeFile(prepared.data.integrity)
++                } else {
++                    staged = prepared.data
++                    selection.replaceDocument(prepared.data.allMask)
++                    acceptPreview(prepared.preview, 0, null)
++                }
+                 render()
+             }
+         }
+@@ -227,22 +277,49 @@ class SafeGramRecipeBackupActivity : SafeGramRecipeShelfScreen() {
+         val data = staged ?: return
+         val activity = parentActivity ?: return
+         if (locked()) return
++        val selected = selection.mask
++        selection.invalidate()
+         busy = true
+         status = text(R.string.SafeGramRecipeBackupReading)
+         render()
+-        SafeGramRecipeShelfAccess.run(activity, { shelf -> shelf.planBackup(data) }) { value, failed ->
++        SafeGramRecipeShelfAccess.run(activity, { shelf -> SafeRecipeBackupReview.preview(shelf, data, selected) }) { value, failed ->
+             busy = false
+-            if (!isFinished) {
+-                plan = value
+-                status = if (value == null) describe(failed) else text(R.string.SafeGramRecipeBackupChecked)
++            if (!isFinished && staged === data) {
++                acceptPreview(value, selected, failed)
+                 render()
+             }
+         }
+     }
+ 
++    private fun acceptPreview(value: SafeRecipeBackupReview.Preview?, selected: Long, failed: SafeRecipeShelf.Code?) {
++        val checked = value ?: run { status = describe(failed); return }
++        when (checked.status) {
++            SafeRecipeBackupReview.PreviewStatus.FILE_INVALID,
++            SafeRecipeBackupReview.PreviewStatus.INVALID_SELECTION,
++            SafeRecipeBackupReview.PreviewStatus.SHELF_UNAVAILABLE -> {
++                status = describe(checked.shelfFailure)
++            }
++            else -> {
++                preview = checked
++                selection.markReviewed(selected)
++                status = text(R.string.SafeGramRecipeBackupChecked)
++            }
++        }
++    }
++
++    private fun describeFile(integrity: SafeRecipeBackupReview.Integrity): String = when (integrity) {
++        SafeRecipeBackupReview.Integrity.WRONG_VERSION -> text(R.string.SafeGramRecipeBackupVersion)
++        SafeRecipeBackupReview.Integrity.LIMIT -> format(R.string.SafeGramRecipeBackupLimit, SafeRecipeBackup.MAX_BYTES)
++        SafeRecipeBackupReview.Integrity.UNREADABLE -> text(R.string.SafeGramRecipeBackupIo)
++        SafeRecipeBackupReview.Integrity.INVALID_METADATA -> text(R.string.SafeGramRecipeBackupSelectBadMetadata)
++        SafeRecipeBackupReview.Integrity.INVALID_RECIPE -> text(R.string.SafeGramRecipeBackupSelectBadRecipe)
++        SafeRecipeBackupReview.Integrity.DUPLICATE_NAMES -> text(R.string.SafeGramRecipeBackupSelectDuplicateFile)
++        else -> text(R.string.SafeGramRecipeBackupBad)
++    }
++
+     private fun confirmImport(preview: SafeRecipeBackup.Plan) {
+         val activity = parentActivity ?: return
+-        if (locked() || plan !== preview || preview.addedCount <= 0) return
++        if (locked() || !selection.isReviewed || this.preview?.plan !== preview || preview.addedCount <= 0) return
+         showDialog(AlertDialog.Builder(activity, resourceProvider)
+             .setTitle(text(R.string.SafeGramRecipeBackupConfirm))
+             .setMessage(format(R.string.SafeGramRecipeBackupConfirmBody, preview.addedCount))
+@@ -253,7 +330,7 @@ class SafeGramRecipeBackupActivity : SafeGramRecipeShelfScreen() {
+ 
+     private fun importReviewed(preview: SafeRecipeBackup.Plan) {
+         val activity = parentActivity ?: return
+-        if (locked() || plan !== preview || preview.addedCount <= 0) return
++        if (locked() || !selection.isReviewed || this.preview?.plan !== preview || preview.addedCount <= 0) return
+         busy = true
+         status = text(R.string.SafeGramRecipeBackupImporting)
+         render()
+@@ -262,10 +339,11 @@ class SafeGramRecipeBackupActivity : SafeGramRecipeShelfScreen() {
+             if (!isFinished) {
+                 if (count != null) {
+                     staged = null
+-                    plan = null
++                    this.preview = null
++                    selection.replaceDocument(0)
+                     status = format(R.string.SafeGramRecipeBackupImported, count)
+                 } else {
+-                    if (failed == SafeRecipeShelf.Code.STALE) plan = null
++                    if (failed == SafeRecipeShelf.Code.STALE) selection.invalidate()
+                     status = describe(failed)
+                 }
+                 render()
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_recipe_backup_selection.xml b/TMessagesProj/src/main/res/values-ru/safegram_recipe_backup_selection.xml
+new file mode 100644
+index 0000000..27b8f6c
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_recipe_backup_selection.xml
+@@ -0,0 +1,16 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramRecipeBackupSelectOnlyShelf">Выбери записи из локальной копии. По умолчанию ничего не выбрано. Будут добавлены только проверенные записи на полку, без установки или выдачи прав.</string>
++    <string name="SafeGramRecipeBackupSelectCount">Выбрано %1$d из %2$d записей.</string>
++    <string name="SafeGramRecipeBackupSelectAll">Выбрать доступные записи</string>
++    <string name="SafeGramRecipeBackupSelectNone">Снять выбор</string>
++    <string name="SafeGramRecipeBackupSelectOmitted">Не выбрано и не будет добавлено: %1$d.</string>
++    <string name="SafeGramRecipeBackupSelectNothing">Из текущего выбора нечего добавить. Проверь конфликты или измени выбор.</string>
++    <string name="SafeGramRecipeBackupSelectNeedsReview">Выбор изменился или снимок устарел. Проверь выбранные записи перед импортом.</string>
++    <string name="SafeGramRecipeBackupSelectReview">Проверить выбранные записи</string>
++    <string name="SafeGramRecipeBackupSelectPossible">Можно выбрать</string>
++    <string name="SafeGramRecipeBackupSelectCapacity">Место зависит от выбора</string>
++    <string name="SafeGramRecipeBackupSelectBadMetadata">В копии неверные имена, категории или метки. Полка не изменилась.</string>
++    <string name="SafeGramRecipeBackupSelectBadRecipe">Один из наборов не прошёл проверку формата. Полка не изменилась.</string>
++    <string name="SafeGramRecipeBackupSelectDuplicateFile">В копии несколько наборов с одинаковым именем. Полка не изменилась.</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values/safegram_recipe_backup_selection.xml b/TMessagesProj/src/main/res/values/safegram_recipe_backup_selection.xml
+new file mode 100644
+index 0000000..f569d45
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_recipe_backup_selection.xml
+@@ -0,0 +1,16 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramRecipeBackupSelectOnlyShelf">Select recipes from the local backup. Nothing is selected by default. Only reviewed recipes are added to the shelf, without installation or grants.</string>
++    <string name="SafeGramRecipeBackupSelectCount">Selected %1$d of %2$d recipes.</string>
++    <string name="SafeGramRecipeBackupSelectAll">Select eligible recipes</string>
++    <string name="SafeGramRecipeBackupSelectNone">Clear selection</string>
++    <string name="SafeGramRecipeBackupSelectOmitted">Not selected and will not be added: %1$d.</string>
++    <string name="SafeGramRecipeBackupSelectNothing">Nothing in the current selection can be added. Review conflicts or change the selection.</string>
++    <string name="SafeGramRecipeBackupSelectNeedsReview">The selection changed or the preview expired. Review selected recipes before importing.</string>
++    <string name="SafeGramRecipeBackupSelectReview">Review selected recipes</string>
++    <string name="SafeGramRecipeBackupSelectPossible">Can be selected</string>
++    <string name="SafeGramRecipeBackupSelectCapacity">Space depends on the selection</string>
++    <string name="SafeGramRecipeBackupSelectBadMetadata">The backup has invalid names, categories or tags. The shelf was not changed.</string>
++    <string name="SafeGramRecipeBackupSelectBadRecipe">A recipe did not pass format validation. The shelf was not changed.</string>
++    <string name="SafeGramRecipeBackupSelectDuplicateFile">The backup contains duplicate recipe names. The shelf was not changed.</string>
++</resources>
+diff --git a/Tools/safegram-tests/SafeGramBackupSelectionTest.kt b/Tools/safegram-tests/SafeGramBackupSelectionTest.kt
+new file mode 100644
+index 0000000..ff613ba
+--- /dev/null
++++ b/Tools/safegram-tests/SafeGramBackupSelectionTest.kt
+@@ -0,0 +1,54 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe
++
++import java.nio.file.Files
++
++fun main() {
++    val ui = SafeGramBackupSelection()
++    ui.replaceDocument((1L shl 48) - 1)
++    check(ui.count == 0 && !ui.isReviewed)
++    ui.toggle(47, true)
++    ui.toggle(48, true)
++    ui.toggle(-1, true)
++    ui.toggle(0, false)
++    check(ui.count == 1 && ui.isSelected(47))
++    ui.markReviewed(ui.mask)
++    check(ui.isReviewed)
++    ui.toggle(47, false)
++    check(ui.count == 0 && !ui.isReviewed)
++    ui.markReviewed(1L shl 47)
++    check(!ui.isReviewed)
++    ui.setMask(-1)
++    check(ui.count == 48)
++    ui.replaceDocument(3)
++    check(ui.count == 0 && !ui.isReviewed)
++    ui.setMask(5)
++    check(ui.count == 1 && ui.isSelected(0))
++    ui.markReviewed(ui.mask)
++    ui.invalidate()
++    check(!ui.isReviewed && ui.isSelected(0))
++
++    val root = Files.createTempDirectory("safegram-select-test").toFile()
++    try {
++        val original = SafeRecipeShelf(root.resolve("source"))
++        val target = SafeRecipeShelf(root.resolve("target"))
++        val body = "safegram-hooks-v1\nopen_settings=hint\n"
++        original.create("Первый", "", emptyList(), body)
++        original.create("Второй", "", emptyList(), body)
++        val decoded = SafeRecipeBackupReview.inspect(SafeRecipeBackup.encode(original.load()))
++        ui.replaceDocument(decoded.allMask)
++        val empty = SafeRecipeBackupReview.preview(target, decoded, ui.mask)
++        check(empty.rows.size == 2 && empty.plan == null)
++        val selected = empty.rows.single { it.title == "Второй" }
++        ui.toggle(selected.index, selected.eligible)
++        val checked = SafeRecipeBackupReview.preview(target, decoded, ui.mask)
++        ui.markReviewed(ui.mask)
++        check(ui.isReviewed && checked.addedCount == 1 && checked.omittedCount == 1)
++        check(target.load().entries.isEmpty())
++        check(target.importBackup(checkNotNull(checked.plan)) == 1)
++        check(target.load().entries.single().title == "Второй")
++    } finally {
++        root.deleteRecursively()
++    }
++    println("backup UI selection: bounded index, review invalidation, no implicit writes, only selected recipe imported")
++}
+diff --git a/Tools/safegram-tests/check-safegram-backup-selection-ui.sh b/Tools/safegram-tests/check-safegram-backup-selection-ui.sh
+new file mode 100644
+index 0000000..215d5a5
+--- /dev/null
++++ b/Tools/safegram-tests/check-safegram-backup-selection-ui.sh
+@@ -0,0 +1,14 @@
++#!/usr/bin/env bash
++# SPDX-License-Identifier: GPL-3.0-or-later
++set -euo pipefail
++here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
++root="$(cd "$here/../.." && pwd)"
++src="$root/TMessagesProj/src/main/java/io/safegram/plugins"
++out="$(mktemp -d)"
++trap 'rm -rf "$out"' EXIT
++java -m jdk.compiler/com.sun.tools.javac.Main -encoding UTF-8 -d "$out" \
++    "$src"/{SafeAbilityPolicy,SafeDraftTools,SafeHookPolicy,SafeVisualCapabilities,SafeVisualPolicy,SafeRecipeCodec}.java \
++    "$src"/recipe/{SafeRecipeShelf,RecipeShelfFile,RecipeShelfMetadata,SafeRecipeBackup,SafeRecipeBackupReview}.java
++kotlinc -classpath "$out" -include-runtime -d "$out/check.jar" \
++    "$src/recipe/SafeGramBackupSelection.kt" "$here/SafeGramBackupSelectionTest.kt"
++java -cp "$out:$out/check.jar" io.safegram.plugins.recipe.SafeGramBackupSelectionTestKt
+
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/RecipeConfigurationAudit.java b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/RecipeConfigurationAudit.java
+new file mode 100644
+index 0000000..1c81131
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/RecipeConfigurationAudit.java
+@@ -0,0 +1,277 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe;
++
++import io.safegram.plugins.SafeDraftTools;
++import io.safegram.plugins.SafeRecipeCodec;
++import io.safegram.plugins.SafeRecipeCodec.Format;
++
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++import java.util.Objects;
++
++/** Diagnostics and migration previews of declarative text only, not a plugin validation authority. */
++public final class RecipeConfigurationAudit {
++    public enum Presence { DECLARED, OFF, OMITTED }
++    public enum Advice {
++        VISUAL_LAYOUT_UNTOUCHED, VISUAL_CHAT_STYLE_UNTOUCHED,
++        REPLY_BACKGROUND_USES_FALLBACK, QUOTE_BACKGROUND_MAY_REMAIN,
++        OMITTED_AND_OFF_INACTIVE, HOOK_HINTS_RATE_LIMITED, DRAFT_PREVIEW_IS_MANUAL,
++        OPPOSING_CASE_CHOICES, ANALYSIS_ONLY_TOOLS, CONTROL_REQUEST_IS_NOT_VALUE, NAV_LABEL_STYLE_DEPENDENCY
++    }
++
++    public static final class Note {
++        public final Advice code;
++        public final String key, relatedKey;
++        /** Original source line, or 0 for a whole-recipe note or an omitted related field. */
++        public final int line, relatedLine;
++
++        private Note(Advice code, String key, String relatedKey, Map<String, Integer> locations) {
++            this.code = code;
++            this.key = key;
++            this.relatedKey = relatedKey;
++            this.line = key == null ? 0 : locations.getOrDefault(key, 0);
++            this.relatedLine = relatedKey == null ? 0 : locations.getOrDefault(relatedKey, 0);
++        }
++    }
++
++    public static final class FieldState {
++        public final String key, value;
++        public final Presence presence;
++        public final int line;
++        /** A visual off is an explicit setting. A hook/tool/control off is not an active declaration. */
++        public final boolean participates;
++
++        private FieldState(String key, String value, int line, boolean visual) {
++            this.key = key;
++            this.value = value;
++            this.line = line;
++            presence = value == null ? Presence.OMITTED : "off".equals(value) ? Presence.OFF : Presence.DECLARED;
++            participates = value != null && (visual || presence != Presence.OFF);
++        }
++    }
++
++    public static final class Report {
++        public final Format format;
++        public final String canonicalText;
++        /** Exact blocking diagnostics from the existing codec. Never mixed with advisory notes. */
++        public final List<SafeRecipeCodec.Diagnostic> errors;
++        public final List<Note> notes;
++        public final List<FieldState> fields;
++        public final int activeCount, explicitOffCount, omittedCount;
++
++        private Report(SafeRecipeCodec.Result parsed, List<Note> notes, List<FieldState> fields) {
++            format = parsed.format;
++            canonicalText = parsed.canonicalText;
++            errors = parsed.diagnostics;
++            this.notes = Collections.unmodifiableList(new ArrayList<>(notes));
++            this.fields = Collections.unmodifiableList(new ArrayList<>(fields));
++            int active = 0, off = 0, omitted = 0;
++            for (FieldState field : fields) {
++                if (field.participates) active++;
++                if (field.presence == Presence.OFF) off++;
++                if (field.presence == Presence.OMITTED) omitted++;
++            }
++            activeCount = active;
++            explicitOffCount = off;
++            omittedCount = omitted;
++        }
++
++        public boolean valid() { return canonicalText != null; }
++    }
++
++    public enum MigrationStatus { AVAILABLE, SAME_VERSION, UNSUPPORTED_TARGET, INVALID_SOURCE, INVALID_CHOICE, REJECTED_BY_SCHEMA }
++    public enum FieldChange { KEEP, ADD, DROP }
++
++    public static final class MigrationField {
++        public final FieldChange kind;
++        public final String key, before, after, defaultValue;
++        public final List<String> choices;
++        /** Only relevant for ADD. The section-radius choices (12/20 dp) cannot represent the 24 dp factory value. */
++        public final boolean defaultMatchesFactory;
++
++        private MigrationField(FieldChange kind, String key, String before, String after, String defaultValue,
++                List<String> choices) {
++            this.kind = kind;
++            this.key = key;
++            this.before = before;
++            this.after = after;
++            this.defaultValue = defaultValue;
++            this.choices = choices;
++            defaultMatchesFactory = kind == FieldChange.ADD && !"sections".equals(key);
++        }
++    }
++
++    public static final class Migration {
++        public final MigrationStatus status;
++        public final Format from, to;
++        /** Canonical candidate for a separate, explicit copy. No settings are read or applied. */
++        public final String candidate;
++        public final List<MigrationField> fields;
++        public final List<SafeRecipeCodec.Diagnostic> errors;
++        public final SafeRecipeReviewDiff.Result diff;
++
++        private Migration(MigrationStatus status, Format from, Format to, String candidate,
++                List<MigrationField> fields, List<SafeRecipeCodec.Diagnostic> errors, SafeRecipeReviewDiff.Result diff) {
++            this.status = status;
++            this.from = from;
++            this.to = to;
++            this.candidate = candidate;
++            this.fields = Collections.unmodifiableList(new ArrayList<>(fields));
++            this.errors = Collections.unmodifiableList(new ArrayList<>(errors));
++            this.diff = diff;
++        }
++
++        private static Migration unavailable(MigrationStatus status, Format from, Format to) {
++            return new Migration(status, from, to, null, Collections.emptyList(), Collections.emptyList(), null);
++        }
++    }
++
++    private static final List<Format> VISUAL = List.of(Format.VISUAL_V1, Format.VISUAL_V2, Format.VISUAL_V3);
++    // Verified ExteraConfig factory defaults, except sections (round is the nearest supported value).
++    // Older formats do not change these settings; using these suggestions in a new version DOES set them.
++    private static final Map<String, String> FACTORY = Map.of(
++        "title", "center", "sections", "round", "bubble_tail", "hide", "edited", "icon",
++        "reply_colors", "on", "reply_emoji", "on", "reply_background", "on");
++
++    private RecipeConfigurationAudit() {}
++
++    public static Report inspect(String source) {
++        SafeRecipeCodec.Result parsed = SafeRecipeCodec.preflight(source);
++        if (!parsed.valid()) return new Report(parsed, Collections.emptyList(), Collections.emptyList());
++        Map<String, String> values = fields(parsed.canonicalText);
++        Map<String, Integer> positions = locations(source);
++        boolean visual = VISUAL.contains(parsed.format);
++        List<FieldState> states = new ArrayList<>();
++        for (String key : SafeRecipeCodec.fields(parsed.format).keySet()) {
++            states.add(new FieldState(key, values.get(key), positions.getOrDefault(key, 0), visual));
++        }
++        List<Note> notes = new ArrayList<>();
++        if (visual) {
++            if (parsed.format == Format.VISUAL_V1) note(notes, Advice.VISUAL_LAYOUT_UNTOUCHED, null, null, positions);
++            if (parsed.format != Format.VISUAL_V3) note(notes, Advice.VISUAL_CHAT_STYLE_UNTOUCHED, null, null, positions);
++            if (equals(values, "reply_background", "on") && equals(values, "reply_colors", "off")) {
++                note(notes, Advice.REPLY_BACKGROUND_USES_FALLBACK, "reply_background", "reply_colors", positions);
++            } else if (equals(values, "reply_background", "off")) {
++                note(notes, Advice.QUOTE_BACKGROUND_MAY_REMAIN, "reply_background", null, positions);
++            }
++        } else {
++            for (FieldState field : states) if (field.presence == Presence.OFF) {
++                note(notes, Advice.OMITTED_AND_OFF_INACTIVE, field.key, null, positions);
++                break;
++            }
++            if (parsed.format == Format.HOOKS_V1) {
++                for (FieldState field : states) if ("hint".equals(field.value)) {
++                    note(notes, Advice.HOOK_HINTS_RATE_LIMITED, field.key, null, positions);
++                    break;
++                }
++                if (equals(values, "draft_preview", "trim")) note(notes, Advice.DRAFT_PREVIEW_IS_MANUAL, "draft_preview", null, positions);
++            } else if (parsed.format == Format.TOOLS_V1) {
++                if (equals(values, "uppercase", "request") && equals(values, "lowercase", "request")) {
++                    note(notes, Advice.OPPOSING_CASE_CHOICES, "uppercase", "lowercase", positions);
++                }
++                boolean analysisOnly = true;
++                for (FieldState field : states) if (field.participates) {
++                    SafeDraftTools.Action action = SafeDraftTools.Action.fromKey(field.key);
++                    if (action == null || !action.analysis) { analysisOnly = false; break; }
++                }
++                if (analysisOnly) note(notes, Advice.ANALYSIS_ONLY_TOOLS, null, null, positions);
++            } else if (parsed.format == Format.CONTROLS_V1) {
++                note(notes, Advice.CONTROL_REQUEST_IS_NOT_VALUE, null, null, positions);
++                if (equals(values, "bottom_nav_labels_hidden", "request")) {
++                    note(notes, Advice.NAV_LABEL_STYLE_DEPENDENCY, "bottom_nav_labels_hidden", "bottom_nav_style", positions);
++                }
++            }
++        }
++        return new Report(parsed, notes, states);
++    }
++
++    private static boolean equals(Map<String, String> values, String key, String expected) {
++        return expected.equals(values.get(key));
++    }
++
++    private static void note(List<Note> notes, Advice type, String key, String related, Map<String, Integer> positions) {
++        notes.add(new Note(type, key, related, positions));
++    }
++
++    public static List<Format> supportedTargets(Format source) {
++        if (source == null || !VISUAL.contains(source)) return Collections.emptyList();
++        List<Format> targets = new ArrayList<>(VISUAL);
++        targets.remove(source);
++        return Collections.unmodifiableList(targets);
++    }
++
++    public static Migration migrate(String source, Format target) { return migrate(source, target, Collections.emptyMap()); }
++
++    /** Overrides may only fill settings newly introduced by the target visual version. */
++    public static Migration migrate(String source, Format target, Map<String, String> overrides) {
++        Objects.requireNonNull(overrides);
++        SafeRecipeCodec.Result original = SafeRecipeCodec.preflight(source);
++        if (!original.valid()) return new Migration(MigrationStatus.INVALID_SOURCE, original.format, target, null,
++            Collections.emptyList(), original.diagnostics, null);
++        Format from = original.format;
++        if (target == null || !VISUAL.contains(from) || !VISUAL.contains(target)) {
++            return Migration.unavailable(MigrationStatus.UNSUPPORTED_TARGET, from, target);
++        }
++        if (from == target) return Migration.unavailable(MigrationStatus.SAME_VERSION, from, target);
++        Map<String, String> existing = fields(original.canonicalText);
++        Map<String, List<String>> targetSchema = SafeRecipeCodec.fields(target);
++        // Bound the caller's proposed additions before inspecting their entries.
++        if (overrides.size() > targetSchema.size()) return Migration.unavailable(MigrationStatus.INVALID_CHOICE, from, target);
++        for (Map.Entry<String, String> choice : overrides.entrySet()) {
++            List<String> allowed = targetSchema.get(choice.getKey());
++            if (allowed == null || choice.getValue() == null || existing.containsKey(choice.getKey()) || !allowed.contains(choice.getValue())) {
++                return Migration.unavailable(MigrationStatus.INVALID_CHOICE, from, target);
++            }
++        }
++        List<MigrationField> summary = new ArrayList<>();
++        StringBuilder proposal = new StringBuilder(target.header).append('\n');
++        for (Map.Entry<String, List<String>> field : targetSchema.entrySet()) {
++            String key = field.getKey();
++            List<String> choices = field.getValue();
++            String previous = existing.get(key);
++            String value;
++            if (previous == null) {
++                String fallback = FACTORY.get(key);
++                value = overrides.getOrDefault(key, fallback);
++                if (fallback == null || value == null || !choices.contains(fallback) || !choices.contains(value)) {
++                    return Migration.unavailable(MigrationStatus.REJECTED_BY_SCHEMA, from, target);
++                }
++                summary.add(new MigrationField(FieldChange.ADD, key, null, value, fallback, choices));
++            } else {
++                if (!choices.contains(previous)) return Migration.unavailable(MigrationStatus.REJECTED_BY_SCHEMA, from, target);
++                value = previous;
++                summary.add(new MigrationField(FieldChange.KEEP, key, previous, value, null, Collections.emptyList()));
++            }
++            proposal.append(key).append('=').append(value).append('\n');
++        }
++        for (Map.Entry<String, String> field : existing.entrySet()) if (!targetSchema.containsKey(field.getKey())) {
++            summary.add(new MigrationField(FieldChange.DROP, field.getKey(), field.getValue(), null, null, Collections.emptyList()));
++        }
++        SafeRecipeCodec.Result validated = SafeRecipeCodec.preflight(proposal.toString());
++        if (!validated.valid() || validated.format != target) return new Migration(MigrationStatus.REJECTED_BY_SCHEMA,
++            from, target, null, summary, validated.diagnostics, null);
++        SafeRecipeReviewDiff.Result diff = SafeRecipeReviewDiff.compare(original.canonicalText, validated.canonicalText);
++        if (!diff.valid()) return Migration.unavailable(MigrationStatus.REJECTED_BY_SCHEMA, from, target);
++        return new Migration(MigrationStatus.AVAILABLE, from, target, validated.canonicalText, summary, Collections.emptyList(), diff);
++    }
++
++    private static Map<String, String> fields(String canonical) {
++        Map<String, String> fields = new LinkedHashMap<>();
++        String[] lines = canonical.split("\n");
++        for (int i = 1; i < lines.length; i++) {
++            int split = lines[i].indexOf('=');
++            fields.put(lines[i].substring(0, split), lines[i].substring(split + 1));
++        }
++        return fields;
++    }
++
++    private static Map<String, Integer> locations(String approvedInput) {
++        Map<String, Integer> fields = new LinkedHashMap<>();
++        String[] lines = approvedInput.replace("\r\n", "\n").split("\n");
++        for (int i = 1; i < lines.length; i++) fields.put(lines[i].substring(0, lines[i].indexOf('=')), i + 1);
++        return fields;
++    }
++}
+diff --git a/Tools/safegram/RecipeConfigurationAuditTest.java b/Tools/safegram/RecipeConfigurationAuditTest.java
+new file mode 100644
+index 0000000..02e895a
+--- /dev/null
++++ b/Tools/safegram/RecipeConfigurationAuditTest.java
+@@ -0,0 +1,115 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe;
++
++import io.safegram.plugins.SafeRecipeCodec;
++import io.safegram.plugins.SafeRecipeCodec.Format;
++import io.safegram.plugins.recipe.RecipeConfigurationAudit.Advice;
++import io.safegram.plugins.recipe.RecipeConfigurationAudit.FieldChange;
++import io.safegram.plugins.recipe.RecipeConfigurationAudit.Migration;
++import io.safegram.plugins.recipe.RecipeConfigurationAudit.MigrationStatus;
++import io.safegram.plugins.recipe.RecipeConfigurationAudit.Presence;
++import io.safegram.plugins.recipe.RecipeConfigurationAudit.Report;
++
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Map;
++
++public final class RecipeConfigurationAuditTest {
++    private static final String V1 = "safegram-visual-v1\nmenu=flat\noutline=glare\nheader=progressive\n";
++    private static final String V3 = "safegram-visual-v3\noutline=solid\nheader=fade\nmenu=flat\ntitle=center\n"
++        + "sections=compact\nbubble_tail=show\nedited=text\nreply_colors=off\nreply_emoji=on\nreply_background=on\n";
++    private static int checks;
++
++    public static void main(String[] args) {
++        var rejected = inspect("safegram-visual-v1\noutline=glare\n");
++        check(!rejected.valid() && rejected.errors.stream().anyMatch(d -> d.code == SafeRecipeCodec.Code.MISSING_REQUIRED));
++        check(rejected.notes.isEmpty() && rejected.fields.isEmpty());
++        var valid = inspect(V1.replace("\n", "\r\n"));
++        check(valid.valid() && valid.errors.isEmpty());
++        check(valid.activeCount == 3 && valid.explicitOffCount == 0 && valid.omittedCount == 0);
++        check(valid.fields.stream().filter(e -> e.key.equals("menu")).findFirst().orElseThrow().line == 2);
++        check(has(valid, Advice.VISUAL_LAYOUT_UNTOUCHED) && has(valid, Advice.VISUAL_CHAT_STYLE_UNTOUCHED));
++        var appearance = inspect(V3);
++        check(appearance.activeCount == 10 && appearance.explicitOffCount == 1);
++        check(appearance.fields.stream().anyMatch(r -> r.key.equals("reply_colors") && r.participates && r.presence == Presence.OFF));
++        var fallback = appearance.notes.stream().filter(n -> n.code == Advice.REPLY_BACKGROUND_USES_FALLBACK).findFirst().orElseThrow();
++        check(fallback.line == 11 && fallback.relatedLine == 9);
++        check(has(inspect(V3.replace("reply_background=on", "reply_background=off")), Advice.QUOTE_BACKGROUND_MAY_REMAIN));
++
++        var hooks = inspect("safegram-hooks-v1\nopen_chats=off\ndraft_preview=trim\nopen_chat=hint\n");
++        check(hooks.valid() && hooks.explicitOffCount == 1 && hooks.activeCount == 2);
++        check(hooks.fields.stream().anyMatch(f -> f.key.equals("open_profile") && f.presence == Presence.OMITTED && f.line == 0 && !f.participates));
++        check(has(hooks, Advice.DRAFT_PREVIEW_IS_MANUAL) && has(hooks, Advice.HOOK_HINTS_RATE_LIMITED));
++        check(has(hooks, Advice.OMITTED_AND_OFF_INACTIVE));
++        var tools = inspect("safegram-tools-v1\nuppercase=request\nlowercase=request\n");
++        check(tools.valid() && has(tools, Advice.OPPOSING_CASE_CHOICES) && !has(tools, Advice.ANALYSIS_ONLY_TOOLS));
++        check(has(inspect("safegram-tools-v1\nparagraph_count=request\n"), Advice.ANALYSIS_ONLY_TOOLS));
++        var control = inspect("safegram-controls-v1\nbottom_nav_labels_hidden=request\nbottom_nav_style=off\n");
++        check(control.valid() && has(control, Advice.CONTROL_REQUEST_IS_NOT_VALUE));
++        check(control.notes.stream().anyMatch(n -> n.code == Advice.NAV_LABEL_STYLE_DEPENDENCY && n.line == 2 && n.relatedLine == 3));
++        check(!inspect("safegram-runtime-v1\npython=request\n").valid());
++        check(!inspect("safegram-controls-v1\nnetwork=request\n").valid());
++
++        check(RecipeConfigurationAudit.supportedTargets(Format.VISUAL_V1).equals(List.of(Format.VISUAL_V2, Format.VISUAL_V3)));
++        check(RecipeConfigurationAudit.supportedTargets(Format.TOOLS_V1).isEmpty());
++        check(RecipeConfigurationAudit.supportedTargets(null).isEmpty());
++        var upgraded = RecipeConfigurationAudit.migrate(V1, Format.VISUAL_V3);
++        check(upgraded.status == MigrationStatus.AVAILABLE);
++        check(upgraded.diff.valid() && count(upgraded, FieldChange.ADD) == 7 && count(upgraded, FieldChange.KEEP) == 3);
++        for (var e : Map.of("title", "center", "sections", "round", "bubble_tail", "hide", "edited", "icon",
++                "reply_colors", "on", "reply_emoji", "on", "reply_background", "on").entrySet()) {
++            check(upgraded.candidate.contains(e.getKey() + "=" + e.getValue() + "\n"));
++            check(upgraded.fields.stream().anyMatch(f -> f.key.equals(e.getKey()) && f.defaultValue.equals(e.getValue())));
++        }
++        check(upgraded.fields.stream().anyMatch(f -> f.kind == FieldChange.ADD && f.key.equals("sections") && !f.defaultMatchesFactory));
++        check(upgraded.fields.stream().anyMatch(f -> f.kind == FieldChange.ADD && f.key.equals("title") && f.defaultMatchesFactory));
++        var explicit = RecipeConfigurationAudit.migrate(V1, Format.VISUAL_V3, Map.of("reply_colors", "off", "title", "start"));
++        check(explicit.status == MigrationStatus.AVAILABLE && explicit.candidate.contains("reply_colors=off\n"));
++        check(explicit.fields.stream().anyMatch(f -> f.key.equals("title") && f.after.equals("start") && f.defaultValue.equals("center")));
++        var dropped = RecipeConfigurationAudit.migrate(V3, Format.VISUAL_V1);
++        check(dropped.status == MigrationStatus.AVAILABLE && count(dropped, FieldChange.DROP) == 7);
++        check(!dropped.candidate.contains("reply_colors") && dropped.fields.stream().anyMatch(f ->
++            f.kind == FieldChange.DROP && f.key.equals("reply_colors") && f.before.equals("off") && f.after == null));
++        check(RecipeConfigurationAudit.migrate(V1, Format.VISUAL_V1).status == MigrationStatus.SAME_VERSION);
++        check(RecipeConfigurationAudit.migrate(V1, Format.TOOLS_V1).status == MigrationStatus.UNSUPPORTED_TARGET);
++        check(RecipeConfigurationAudit.migrate("invalid", Format.VISUAL_V2).status == MigrationStatus.INVALID_SOURCE);
++        for (var bad : List.of(Map.of("reply_emoji", "true"), Map.of("menu", "glass"), Map.of("unknown", "on"))) {
++            var migration = RecipeConfigurationAudit.migrate(V1, Format.VISUAL_V3, bad);
++            check(migration.status == MigrationStatus.INVALID_CHOICE && migration.candidate == null);
++        }
++
++        int combinations = 0;
++        for (Format from : List.of(Format.VISUAL_V1, Format.VISUAL_V2, Format.VISUAL_V3)) {
++            List<Map.Entry<String, List<String>>> schema = new ArrayList<>(SafeRecipeCodec.fields(from).entrySet());
++            for (int bits = 0; bits < (1 << schema.size()); bits++) {
++                StringBuilder input = new StringBuilder(from.header).append('\n');
++                for (int i = 0; i < schema.size(); i++) {
++                    var field = schema.get(i);
++                    input.append(field.getKey()).append('=').append(field.getValue().get((bits >>> i) & 1)).append('\n');
++                }
++                String original = input.toString();
++                check(inspect(original).valid());
++                for (Format to : RecipeConfigurationAudit.supportedTargets(from)) {
++                    Migration migration = RecipeConfigurationAudit.migrate(original, to);
++                    check(migration.status == MigrationStatus.AVAILABLE);
++                    check(SafeRecipeCodec.preflight(migration.candidate).format == to);
++                    for (var field : migration.fields) {
++                        if (field.kind == FieldChange.KEEP) check(field.before.equals(field.after));
++                        else if (field.kind == FieldChange.ADD) check(field.before == null && field.choices.contains(field.after));
++                        else check(field.before != null && field.after == null);
++                    }
++                    if (SafeRecipeCodec.fields(to).size() > schema.size()) {
++                        check(RecipeConfigurationAudit.migrate(migration.candidate, from).candidate.equals(original));
++                    }
++                    combinations++;
++                }
++            }
++        }
++        System.out.println("RecipeConfigurationAudit: " + checks + " checks, " + combinations + " visual migrations verified");
++    }
++
++    private static Report inspect(String source) { return RecipeConfigurationAudit.inspect(source); }
++    private static boolean has(Report r, Advice advice) { return r.notes.stream().anyMatch(n -> n.code == advice); }
++    private static long count(Migration migration, FieldChange kind) { return migration.fields.stream().filter(f -> f.kind == kind).count(); }
++    private static void check(boolean ok) { if (!ok) throw new AssertionError("check " + checks); checks++; }
++}
+
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeAuditActivity.kt
+@@ -0,0 +1,258 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe
++
++import android.content.Context
++import android.view.View
++import android.widget.LinearLayout
++import io.safegram.SafeGramStrings.format as sf
++import io.safegram.SafeGramStrings.text as sr
++import io.safegram.plugins.SafeRecipeCodec
++import io.safegram.plugins.SafeRecipeCodec.Format
++import io.safegram.plugins.recipe.RecipeConfigurationAudit.Advice
++import io.safegram.plugins.recipe.RecipeConfigurationAudit.FieldChange
++import io.safegram.plugins.recipe.RecipeConfigurationAudit.FieldState
++import io.safegram.plugins.recipe.RecipeConfigurationAudit.Migration
++import io.safegram.plugins.recipe.RecipeConfigurationAudit.MigrationField
++import io.safegram.plugins.recipe.RecipeConfigurationAudit.MigrationStatus
++import io.safegram.plugins.recipe.RecipeConfigurationAudit.Note
++import io.safegram.plugins.recipe.RecipeConfigurationAudit.Presence
++import io.safegram.plugins.recipe.RecipeConfigurationAudit.Report
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.AlertDialog
++
++/** Shows declared settings and a schema-checked migration candidate as editable text only. */
++class SafeGramRecipeAuditActivity : SafeGramRecipeShelfScreen() {
++    private var body: LinearLayout? = null
++    private var entry: SafeRecipeShelf.Entry? = null
++    private var report: Report? = null
++    private var target: Format? = null
++    private val choices = linkedMapOf<String, String>()
++    private var issue: String? = null
++    private var showOmitted = false
++    private var busy = false
++
++    override fun createView(context: Context): View = page(context, R.string.sg_recipe_audit_title) {
++        body = it
++        render()
++    }
++
++    override fun clearViews() {
++        body = null
++        super.clearViews()
++    }
++
++    private fun render() {
++        val root = body ?: return
++        val context = root.context
++        root.removeAllViews()
++        root.addView(card(context).apply {
++            addView(label(context, sr(R.string.sg_recipe_audit_intro)))
++            addView(button(context, entry?.let { sf(R.string.sg_recipe_audit_selected, it.title) }
++                ?: sr(R.string.sg_recipe_audit_choose)) { chooseRecipe() }.apply { isEnabled = !busy })
++            entry?.let { addView(label(context, sf(R.string.sg_recipe_audit_source, it.format.header, it.revision))) }
++            val state = if (busy) sr(R.string.sg_recipe_audit_loading) else issue
++            if (state != null) addView(notice(context, state))
++        })
++        val result = report ?: return
++        if (!result.valid()) {
++            root.addView(card(context).apply {
++                addView(label(context, sr(R.string.sg_recipe_audit_invalid), true))
++                result.errors.forEach { addView(label(context, diagnostic(it))) }
++            })
++            return
++        }
++        root.addView(card(context).apply {
++            addView(label(context, sr(R.string.sg_recipe_audit_fields), true))
++            addView(label(context, sf(R.string.sg_recipe_audit_counts,
++                result.activeCount, result.explicitOffCount, result.omittedCount)))
++            addView(label(context, sr(R.string.sg_recipe_audit_presence_note)))
++            if (result.omittedCount > 0) addView(button(context,
++                sr(if (showOmitted) R.string.sg_recipe_audit_hide_omitted else R.string.sg_recipe_audit_show_omitted)) {
++                showOmitted = !showOmitted
++                render()
++            })
++            result.fields.asSequence().filter { showOmitted || it.presence != Presence.OMITTED }
++                .forEach { addView(fieldLine(context, it)) }
++        })
++        if (result.notes.isNotEmpty()) root.addView(card(context).apply {
++            addView(label(context, sr(R.string.sg_recipe_audit_notes), true))
++            result.notes.forEach { note ->
++                addView(label(context, noteText(note)))
++            }
++        })
++        val available = result.format?.let(RecipeConfigurationAudit::supportedTargets).orEmpty()
++        root.addView(card(context).apply {
++            addView(label(context, sr(R.string.sg_recipe_audit_migration), true))
++            if (available.isEmpty()) addView(label(context, sr(R.string.sg_recipe_audit_no_targets)))
++            else {
++                addView(label(context, sr(R.string.sg_recipe_audit_migration_note)))
++                addView(button(context, target?.let { sf(R.string.sg_recipe_audit_target, it.header) }
++                    ?: sr(R.string.sg_recipe_audit_pick_target)) { chooseTarget(available) })
++            }
++        })
++        val version = target
++        val source = entry
++        if (version != null && source != null) {
++            val conversion = RecipeConfigurationAudit.migrate(source.source, version, choices.toMap())
++            root.addView(migrationCard(context, conversion))
++        }
++    }
++
++    private fun chooseRecipe() {
++        val context = parentActivity ?: return
++        if (busy) return
++        busy = true
++        render()
++        SafeGramRecipeShelfAccess.run(context, { shelf -> shelf.load().entries }) { values, error ->
++            busy = false
++            if (!isFinished) {
++                issue = when {
++                    error != null || values == null -> SafeGramRecipeShelfAccess.message(error ?: SafeRecipeShelf.Code.IO)
++                    values.isEmpty() -> sr(R.string.sg_recipe_audit_empty)
++                    else -> null
++                }
++                render()
++                if (!values.isNullOrEmpty() && error == null) showDialog(AlertDialog.Builder(context, resourceProvider)
++                    .setTitle(sr(R.string.sg_recipe_audit_choose))
++                    .setItems(values.map { it.title + " · " + it.format.header }.toTypedArray()) { _, index ->
++                        values.getOrNull(index)?.let {
++                            entry = it
++                            report = RecipeConfigurationAudit.inspect(it.source)
++                            target = null
++                            choices.clear()
++                            showOmitted = false
++                            render()
++                        }
++                    }.create())
++            }
++        }
++    }
++
++    private fun chooseTarget(formats: List<Format>) {
++        val context = parentActivity ?: return
++        val next = formats.filter { it != report?.format }
++        showDialog(AlertDialog.Builder(context, resourceProvider)
++            .setTitle(sr(R.string.sg_recipe_audit_pick_target))
++            .setItems(next.map { it.header }.toTypedArray()) { _, chosen ->
++                next.getOrNull(chosen)?.let {
++                    if (target != it) {
++                        target = it
++                        choices.clear()
++                        render()
++                    }
++                }
++            }.create())
++    }
++
++    private fun migrationCard(context: Context, move: Migration): View = card(context).apply {
++        addView(label(context, sf(R.string.sg_recipe_audit_versions, move.from?.header.orEmpty(), move.to?.header.orEmpty()), true))
++        if (move.status != MigrationStatus.AVAILABLE) {
++            val error = when (move.status) {
++                MigrationStatus.AVAILABLE -> error("Available result handled separately")
++                MigrationStatus.SAME_VERSION -> R.string.sg_recipe_audit_same_version
++                MigrationStatus.UNSUPPORTED_TARGET -> R.string.sg_recipe_audit_no_targets
++                MigrationStatus.INVALID_SOURCE -> R.string.sg_recipe_audit_invalid
++                MigrationStatus.INVALID_CHOICE -> R.string.sg_recipe_audit_invalid_choice
++                MigrationStatus.REJECTED_BY_SCHEMA -> R.string.sg_recipe_audit_rejected
++            }
++            addView(label(context, sr(error)))
++        } else {
++            val add = move.fields.filter { it.kind == FieldChange.ADD }
++            val drop = move.fields.filter { it.kind == FieldChange.DROP }
++            val keep = move.fields.count { it.kind == FieldChange.KEEP }
++            addView(label(context, sf(R.string.sg_recipe_audit_migration_count, keep, add.size, drop.size)))
++            if (drop.isNotEmpty()) {
++                addView(label(context, sr(R.string.sg_recipe_audit_drops), true))
++                addView(label(context, sr(R.string.sg_recipe_audit_drops_note)))
++                drop.forEach { addView(label(context, sf(R.string.sg_recipe_audit_drop_row, it.key, value(it.before)))) }
++            }
++            if (add.isNotEmpty()) {
++                addView(label(context, sr(R.string.sg_recipe_audit_adds), true))
++                addView(label(context, sr(R.string.sg_recipe_audit_defaults)))
++                add.forEach { row ->
++                    addView(button(context, sf(R.string.sg_recipe_audit_add_row, row.key,
++                        value(row.after), value(row.defaultValue))) { pickValue(row) }.apply {
++                        isEnabled = row.choices.isNotEmpty()
++                    })
++                    if (!row.defaultMatchesFactory) {
++                        addView(label(context, sr(R.string.sg_recipe_audit_sections_nearest)))
++                    }
++                }
++            }
++            val candidate = move.candidate
++            if (candidate != null) {
++                addView(label(context, sr(R.string.sg_recipe_audit_draft_note)))
++                addView(button(context, sr(R.string.sg_recipe_audit_open_copy)) {
++                    presentFragment(SafeGramRecipeSnapshotDraftActivity(candidate))
++                })
++            }
++        }
++    }
++
++    private fun pickValue(field: MigrationField) {
++        val context = parentActivity ?: return
++        val reviewedTarget = target
++        val reviewedEntry = entry
++        if (field.kind != FieldChange.ADD) return
++        val values = field.choices
++        showDialog(AlertDialog.Builder(context, resourceProvider)
++            .setTitle(sf(R.string.sg_recipe_audit_pick_value, field.key))
++            .setItems(values.map(::value).toTypedArray()) { _, index ->
++                if (entry === reviewedEntry && target == reviewedTarget) values.getOrNull(index)?.let {
++                    if (it == field.defaultValue) choices.remove(field.key) else choices[field.key] = it
++                    render()
++                }
++            }.create())
++    }
++
++    private fun fieldLine(context: Context, field: FieldState): View {
++        val caption = when (field.presence) {
++            Presence.DECLARED -> R.string.sg_recipe_audit_declared
++            Presence.OFF -> if (field.participates) R.string.sg_recipe_audit_off_value else R.string.sg_recipe_audit_off
++            Presence.OMITTED -> R.string.sg_recipe_audit_omitted
++        }
++        val description = sf(R.string.sg_recipe_audit_field_row, field.key, value(field.value), sr(caption))
++        return label(context, if (field.line > 0) sf(R.string.sg_recipe_audit_line_note, field.line, description) else description)
++    }
++
++    private fun noteText(note: Note): String {
++        val message = sr(when (note.code) {
++            Advice.VISUAL_LAYOUT_UNTOUCHED -> R.string.sg_recipe_audit_visual_layout
++            Advice.VISUAL_CHAT_STYLE_UNTOUCHED -> R.string.sg_recipe_audit_visual_chat
++            Advice.REPLY_BACKGROUND_USES_FALLBACK -> R.string.sg_recipe_audit_reply_fallback
++            Advice.QUOTE_BACKGROUND_MAY_REMAIN -> R.string.sg_recipe_audit_quote_background
++            Advice.OMITTED_AND_OFF_INACTIVE -> R.string.sg_recipe_audit_inactive
++            Advice.HOOK_HINTS_RATE_LIMITED -> R.string.sg_recipe_audit_rate_limited
++            Advice.DRAFT_PREVIEW_IS_MANUAL -> R.string.sg_recipe_audit_draft_manual
++            Advice.OPPOSING_CASE_CHOICES -> R.string.sg_recipe_audit_opposing
++            Advice.ANALYSIS_ONLY_TOOLS -> R.string.sg_recipe_audit_analysis_only
++            Advice.CONTROL_REQUEST_IS_NOT_VALUE -> R.string.sg_recipe_audit_requests
++            Advice.NAV_LABEL_STYLE_DEPENDENCY -> R.string.sg_recipe_audit_nav_dependency
++        })
++        val keys = listOfNotNull(note.key, note.relatedKey).joinToString(" / ")
++        val annotated = if (keys.isEmpty()) message else sf(R.string.sg_recipe_audit_note_keys, message, keys)
++        val related = if (note.relatedLine > 0 && note.relatedLine != note.line) {
++            sf(R.string.sg_recipe_audit_related_line, annotated, note.relatedLine)
++        } else annotated
++        return if (note.line > 0) sf(R.string.sg_recipe_audit_line_note, note.line, related) else related
++    }
++
++    private fun diagnostic(diagnostic: SafeRecipeCodec.Diagnostic): String {
++        val reason = sr(when (diagnostic.code) {
++            SafeRecipeCodec.Code.EMPTY -> R.string.SafeGramRecipeEditorEmpty
++            SafeRecipeCodec.Code.TOO_LARGE -> R.string.SafeGramRecipeEditorTooLarge
++            SafeRecipeCodec.Code.INVALID_CHARACTER -> R.string.SafeGramRecipeEditorCharacter
++            SafeRecipeCodec.Code.UNSUPPORTED_FORMAT -> R.string.SafeGramRecipeEditorFormat
++            SafeRecipeCodec.Code.BAD_LINE -> R.string.SafeGramRecipeEditorSyntax
++            SafeRecipeCodec.Code.UNKNOWN_KEY -> R.string.SafeGramRecipeEditorKey
++            SafeRecipeCodec.Code.DUPLICATE_KEY -> R.string.SafeGramRecipeEditorDuplicate
++            SafeRecipeCodec.Code.INVALID_VALUE -> R.string.SafeGramRecipeEditorValue
++            SafeRecipeCodec.Code.MISSING_REQUIRED -> R.string.SafeGramRecipeEditorRequired
++            SafeRecipeCodec.Code.NO_ACTIVE_OPTION -> R.string.SafeGramRecipeEditorNoOption
++            SafeRecipeCodec.Code.UNSUPPORTED_RECIPE -> R.string.SafeGramRecipeEditorUnsupported
++        })
++        return if (diagnostic.line > 0) sf(R.string.sg_recipe_audit_line_note, diagnostic.line, reason) else reason
++    }
++
++    private fun value(raw: String?): String = raw ?: sr(R.string.sg_recipe_audit_no_value)
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_recipe_audit.xml
+@@ -0,0 +1,57 @@
++<resources>
++    <string name="sg_recipe_audit_title">Recipe audit and migration</string>
++    <string name="sg_recipe_audit_summary">Understand local recipe fields and preview a separate copy in another visual format.</string>
++    <string name="sg_recipe_audit_intro">Review what a local recipe declares. Errors block conversion; advice explains behavior and doesn’t certify safety. Nothing here installs or changes a recipe.</string>
++    <string name="sg_recipe_audit_selected">Recipe: %1$s</string>
++    <string name="sg_recipe_audit_choose">Pick a local recipe</string>
++    <string name="sg_recipe_audit_source">%1$s · library version %2$d</string>
++    <string name="sg_recipe_audit_loading">Reading local recipes…</string>
++    <string name="sg_recipe_audit_empty">No recipes in the local library.</string>
++    <string name="sg_recipe_audit_invalid">The recipe did not pass its format check.</string>
++    <string name="sg_recipe_audit_fields">Declared and omitted fields</string>
++    <string name="sg_recipe_audit_counts">Used values: %1$d · explicit off: %2$d · omitted: %3$d</string>
++    <string name="sg_recipe_audit_presence_note">An explicit visual off is a value: it counts in both groups. In hooks, tools and controls, off and omitted do not request anything.</string>
++    <string name="sg_recipe_audit_hide_omitted">Hide omitted fields</string>
++    <string name="sg_recipe_audit_show_omitted">Show omitted fields</string>
++    <string name="sg_recipe_audit_notes">Behavior notes · not errors</string>
++    <string name="sg_recipe_audit_migration">Change visual format</string>
++    <string name="sg_recipe_audit_no_targets">No other format is available here. Only visual v1, v2 and v3 can be converted.</string>
++    <string name="sg_recipe_audit_migration_note">Review a separate draft before opening it. Nothing replaces the source.</string>
++    <string name="sg_recipe_audit_target">Target format: %1$s</string>
++    <string name="sg_recipe_audit_pick_target">Choose target format</string>
++    <string name="sg_recipe_audit_versions">%1$s → %2$s</string>
++    <string name="sg_recipe_audit_same_version">The target is the source version.</string>
++    <string name="sg_recipe_audit_invalid_choice">A selected value is invalid for the new format.</string>
++    <string name="sg_recipe_audit_rejected">The candidate did not pass the new format check. No copy was created.</string>
++    <string name="sg_recipe_audit_migration_count">Kept: %1$d · added: %2$d · dropped: %3$d</string>
++    <string name="sg_recipe_audit_drops">Values not supported by the target</string>
++    <string name="sg_recipe_audit_drops_note">These values won’t be present in the copy. They stay in the source recipe.</string>
++    <string name="sg_recipe_audit_drop_row">%1$s: %2$s</string>
++    <string name="sg_recipe_audit_adds">New fields in the copy</string>
++    <string name="sg_recipe_audit_defaults">New fields use format defaults, not your device settings. Tap a field to choose another allowed value.</string>
++    <string name="sg_recipe_audit_add_row">%1$s: %2$s · default %3$s</string>
++    <string name="sg_recipe_audit_draft_note">The copy opens in a temporary editor. It does not overwrite a recipe, install anything or grant access.</string>
++    <string name="sg_recipe_audit_open_copy">Open migration draft</string>
++    <string name="sg_recipe_audit_pick_value">Choose value: %1$s</string>
++    <string name="sg_recipe_audit_declared">Declared</string>
++    <string name="sg_recipe_audit_off">Off, inactive</string>
++    <string name="sg_recipe_audit_off_value">Off, an explicit visual value</string>
++    <string name="sg_recipe_audit_omitted">Omitted</string>
++    <string name="sg_recipe_audit_field_row">%1$s: %2$s · %3$s</string>
++    <string name="sg_recipe_audit_line_note">Line %1$d · %2$s</string>
++    <string name="sg_recipe_audit_note_keys">%1$s (%2$s)</string>
++    <string name="sg_recipe_audit_no_value">No value</string>
++    <string name="sg_recipe_audit_visual_layout">This format does not set title alignment or section shape.</string>
++    <string name="sg_recipe_audit_visual_chat">This format does not set the detailed reply and message decorations from visual v3.</string>
++    <string name="sg_recipe_audit_reply_fallback">The reply background can use a fallback color when custom reply colors are off.</string>
++    <string name="sg_recipe_audit_quote_background">Disabling the decorative reply background does not always remove the quote background.</string>
++    <string name="sg_recipe_audit_inactive">Omitted and explicitly off entries do not request actions in this format.</string>
++    <string name="sg_recipe_audit_rate_limited">Hints have a display limit. They don’t run code or take actions in the chat.</string>
++    <string name="sg_recipe_audit_draft_manual">Draft trimming is a preview you open manually. It does not send or edit a message by itself.</string>
++    <string name="sg_recipe_audit_opposing">Uppercase and lowercase are separate actions. Both are present; they don’t run together.</string>
++    <string name="sg_recipe_audit_analysis_only">The declared tools examine the draft; none of these actions rewrites it.</string>
++    <string name="sg_recipe_audit_requests">A control request is not a setting value or a granted permission.</string>
++    <string name="sg_recipe_audit_nav_dependency">The visibility of navigation labels depends on the bottom bar style.</string>
++    <string name="sg_recipe_audit_sections_nearest">Closest recipe option: 20 dp. The app’s 24 dp default isn’t available in this format.</string>
++    <string name="sg_recipe_audit_related_line">%1$s · related line %2$d</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_recipe_audit.xml
+@@ -0,0 +1,57 @@
++<resources>
++    <string name="sg_recipe_audit_title">Проверка и смена формата</string>
++    <string name="sg_recipe_audit_summary">Разберите параметры локального набора и подготовьте отдельную копию в другом формате оформления.</string>
++    <string name="sg_recipe_audit_intro">Проверьте, что объявляет локальный набор. Ошибки блокируют перенос, а замечания объясняют поведение, но не гарантируют безопасность. Набор не устанавливается и не меняется.</string>
++    <string name="sg_recipe_audit_selected">Набор: %1$s</string>
++    <string name="sg_recipe_audit_choose">Выбрать локальный набор</string>
++    <string name="sg_recipe_audit_source">%1$s · версия в библиотеке %2$d</string>
++    <string name="sg_recipe_audit_loading">Читаю локальные наборы…</string>
++    <string name="sg_recipe_audit_empty">В локальной библиотеке нет наборов.</string>
++    <string name="sg_recipe_audit_invalid">Набор не прошёл проверку формата.</string>
++    <string name="sg_recipe_audit_fields">Заданные и пропущенные поля</string>
++    <string name="sg_recipe_audit_counts">Используемых значений: %1$d · явно off: %2$d · пропущено: %3$d</string>
++    <string name="sg_recipe_audit_presence_note">В наборе оформления off — значение, которое учитывается в обеих группах. В хуках, инструментах и параметрах off и пропуск ничего не запрашивают.</string>
++    <string name="sg_recipe_audit_hide_omitted">Скрыть пропущенные поля</string>
++    <string name="sg_recipe_audit_show_omitted">Показать пропущенные поля</string>
++    <string name="sg_recipe_audit_notes">Замечания о поведении · не ошибки</string>
++    <string name="sg_recipe_audit_migration">Сменить формат оформления</string>
++    <string name="sg_recipe_audit_no_targets">Другой формат здесь недоступен. Можно переносить только visual v1, v2 и v3.</string>
++    <string name="sg_recipe_audit_migration_note">Перед открытием проверьте отдельный черновик. Исходный набор не заменяется.</string>
++    <string name="sg_recipe_audit_target">Новый формат: %1$s</string>
++    <string name="sg_recipe_audit_pick_target">Выбрать новый формат</string>
++    <string name="sg_recipe_audit_versions">%1$s → %2$s</string>
++    <string name="sg_recipe_audit_same_version">Новый формат совпадает с исходным.</string>
++    <string name="sg_recipe_audit_invalid_choice">Выбранное значение недопустимо в новом формате.</string>
++    <string name="sg_recipe_audit_rejected">Копия не прошла проверку нового формата. Черновик не создан.</string>
++    <string name="sg_recipe_audit_migration_count">Сохраняется: %1$d · добавляется: %2$d · исключается: %3$d</string>
++    <string name="sg_recipe_audit_drops">Значения, которых нет в новом формате</string>
++    <string name="sg_recipe_audit_drops_note">В копии этих значений не будет. В исходном наборе они сохранятся.</string>
++    <string name="sg_recipe_audit_drop_row">%1$s: %2$s</string>
++    <string name="sg_recipe_audit_adds">Новые поля в копии</string>
++    <string name="sg_recipe_audit_defaults">В новых полях стоят значения по умолчанию, а не настройки вашего устройства. Нажмите на поле, чтобы выбрать другой допустимый вариант.</string>
++    <string name="sg_recipe_audit_add_row">%1$s: %2$s · по умолчанию %3$s</string>
++    <string name="sg_recipe_audit_draft_note">Копия откроется во временном редакторе. Она не заменит набор, ничего не установит и не выдаст доступ.</string>
++    <string name="sg_recipe_audit_open_copy">Открыть черновик переноса</string>
++    <string name="sg_recipe_audit_pick_value">Выбрать значение: %1$s</string>
++    <string name="sg_recipe_audit_declared">Задано</string>
++    <string name="sg_recipe_audit_off">Off, неактивно</string>
++    <string name="sg_recipe_audit_off_value">Off, явное значение оформления</string>
++    <string name="sg_recipe_audit_omitted">Пропущено</string>
++    <string name="sg_recipe_audit_field_row">%1$s: %2$s · %3$s</string>
++    <string name="sg_recipe_audit_line_note">Строка %1$d · %2$s</string>
++    <string name="sg_recipe_audit_note_keys">%1$s (%2$s)</string>
++    <string name="sg_recipe_audit_no_value">Нет значения</string>
++    <string name="sg_recipe_audit_visual_layout">Этот формат не задаёт положение заголовка и форму секций.</string>
++    <string name="sg_recipe_audit_visual_chat">Этот формат не задаёт оформление ответов и сообщений из visual v3.</string>
++    <string name="sg_recipe_audit_reply_fallback">Если цвета ответов отключены, фон ответа может использовать запасной цвет.</string>
++    <string name="sg_recipe_audit_quote_background">Выключение декоративного фона ответа не всегда убирает фон цитаты.</string>
++    <string name="sg_recipe_audit_inactive">В этом формате пропущенные поля и явные off не запрашивают действий.</string>
++    <string name="sg_recipe_audit_rate_limited">Подсказки показываются с ограничениями. Они не запускают код и не действуют в чате.</string>
++    <string name="sg_recipe_audit_draft_manual">Обрезка черновика — предпросмотр, который открывается вручную. Она сама не отправляет и не изменяет сообщение.</string>
++    <string name="sg_recipe_audit_opposing">Верхний и нижний регистр — разные действия. Оба указаны, но не выполняются вместе.</string>
++    <string name="sg_recipe_audit_analysis_only">Заявленные инструменты анализируют черновик; ни один из них не переписывает текст.</string>
++    <string name="sg_recipe_audit_requests">Запрос параметра — не значение настройки и не выданное разрешение.</string>
++    <string name="sg_recipe_audit_nav_dependency">Видимость подписей навигации зависит от стиля нижней панели.</string>
++    <string name="sg_recipe_audit_sections_nearest">Ближайший вариант набора: 20 dp. Значение приложения по умолчанию 24 dp в этом формате недоступно.</string>
++    <string name="sg_recipe_audit_related_line">%1$s · связанная строка %2$d</string>
++</resources>
+--- /dev/null
++++ b/Tools/safegram-tests/SafeGramRecipeAuditScopeTest.kt
+@@ -0,0 +1,30 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe
++
++import io.safegram.plugins.SafeRecipeCodec
++import io.safegram.plugins.SafeRecipeCodec.Format
++import io.safegram.plugins.recipe.RecipeConfigurationAudit.FieldChange
++import io.safegram.plugins.recipe.RecipeConfigurationAudit.MigrationStatus
++import io.safegram.plugins.recipe.RecipeConfigurationAudit.Presence
++
++fun main() {
++    val controls = RecipeConfigurationAudit.inspect("safegram-controls-v1\nloading_style=request\nslider_style=off\n")
++    check(controls.valid())
++    check(controls.fields.single { it.key == "slider_style" }.let { it.presence == Presence.OFF && !it.participates })
++    check(controls.fields.any { it.presence == Presence.OMITTED && it.line == 0 && !it.participates })
++    val visual = SafeRecipeCodec.template(Format.VISUAL_V3).replace("reply_colors=on", "reply_colors=off")
++    val original = RecipeConfigurationAudit.inspect(visual)
++    check(original.valid() && original.fields.single { it.key == "reply_colors" }.let { it.presence == Presence.OFF && it.participates })
++    val down = RecipeConfigurationAudit.migrate(visual, Format.VISUAL_V1)
++    check(down.status == MigrationStatus.AVAILABLE)
++    check(down.fields.filter { it.kind == FieldChange.DROP }.size == 7)
++    check(down.fields.all { it.choices.isEmpty() })
++    val up = RecipeConfigurationAudit.migrate(checkNotNull(down.candidate), Format.VISUAL_V3, mapOf("edited" to "text"))
++    check(up.fields.single { it.key == "edited" }.let { it.kind == FieldChange.ADD && it.choices.contains("text") && it.after == "text" })
++    check(RecipeConfigurationAudit.migrate(checkNotNull(down.candidate), Format.VISUAL_V3,
++        mapOf("menu" to "flat")).status == MigrationStatus.INVALID_CHOICE)
++    check(up.fields.single { it.key == "title" }.let { it.defaultValue == "center" && it.defaultMatchesFactory })
++    check(up.fields.single { it.key == "sections" }.let { it.defaultValue == "round" && !it.defaultMatchesFactory })
++    check(original.canonicalText == RecipeConfigurationAudit.inspect(visual).canonicalText)
++    println("PASS: 12 consent/display checks for off, omitted, exact drops, allowed additions and no source mutation")
++}
+
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -71,7 +71,7 @@
+     enum class PreferenceItem {
+         STYLE, INVENTORY, IMPORT, REMOVE_HOOKS, GRANT_HOOKS, REVOKE_HOOKS, SCREENS, DRAFTS, VISUAL,
+         REMOVE_DRAFTS, REMOVE_VISUAL, CHECK_LOCAL, CHECK_PYTHON, CHECK_DEX, REMOVE_RUNTIME,
+-        DEVELOPER, DIAGNOSTICS, WALLPAPER_PICK, WALLPAPER_REMOVE, REVOKE_DRAFTS, REVOKE_VISUAL, CATALOG, EXPLORER, RECIPE_EDITOR, PERMISSION_HISTORY, RECIPE_SHELF, RECIPE_BACKUP, TEXT_WORKSHOP, RECIPE_COMPARE, RECIPE_BUILDER, PERMISSION_MATRIX, DRAFT_OUTLINE, ANDROID_PERMISSIONS, RECIPE_SNAPSHOTS, PLUGIN_PROVENANCE, HOOK_INSPECTOR, VISUAL_LAYERS, BATCH_PREFLIGHT, PACK_PRIVACY, RECIPE_A11Y;
++        DEVELOPER, DIAGNOSTICS, WALLPAPER_PICK, WALLPAPER_REMOVE, REVOKE_DRAFTS, REVOKE_VISUAL, CATALOG, EXPLORER, RECIPE_EDITOR, PERMISSION_HISTORY, RECIPE_SHELF, RECIPE_BACKUP, TEXT_WORKSHOP, RECIPE_COMPARE, RECIPE_BUILDER, PERMISSION_MATRIX, DRAFT_OUTLINE, ANDROID_PERMISSIONS, RECIPE_SNAPSHOTS, PLUGIN_PROVENANCE, HOOK_INSPECTOR, VISUAL_LAYERS, BATCH_PREFLIGHT, PACK_PRIVACY, RECIPE_A11Y, RECIPE_AUDIT;
+         val id: Int get() = ordinal + 1
+     }
+ 
+@@ -170,6 +170,7 @@
+         if (Build.VERSION.SDK_INT >= 26) {
+             items.add(uButton(PreferenceItem.RECIPE_SHELF, safeString(R.string.SafeGramRecipeShelfTitle), R.drawable.msg_fave))
+             items.add(uButton(PreferenceItem.RECIPE_BACKUP, safeString(R.string.SafeGramRecipeBackupTitle), R.drawable.msg_openin))
++            items.add(uButton(PreferenceItem.RECIPE_AUDIT, safeString(R.string.sg_recipe_audit_title), R.drawable.outline_shield_check))
+             items.add(uButton(PreferenceItem.RECIPE_A11Y, safeString(R.string.sg_recipe_a11y_title), R.drawable.outline_shield_check))
+             items.add(uButton(PreferenceItem.RECIPE_SNAPSHOTS, safeString(R.string.sg_recipe_snapshots_title), R.drawable.msg_fave))
+             items.add(uButton(PreferenceItem.RECIPE_COMPARE, safeString(R.string.SafeGramRecipeCompareTitle), R.drawable.outline_shield_check))
+@@ -346,6 +347,12 @@
+                 presentFragment(io.safegram.plugins.privacy.SafeGramPackPrivacyActivity())
+                 return
+             }
++            PreferenceItem.RECIPE_AUDIT.id -> {
++                if (Build.VERSION.SDK_INT >= 26) {
++                    presentFragment(io.safegram.plugins.recipe.SafeGramRecipeAuditActivity())
++                }
++                return
++            }
+             PreferenceItem.RECIPE_A11Y.id -> {
+                 if (Build.VERSION.SDK_INT >= 26) {
+                     presentFragment(io.safegram.plugins.recipe.SafeGramRecipeAccessibilityActivity())
