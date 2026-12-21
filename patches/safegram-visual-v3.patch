@@ -1,0 +1,190 @@
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPolicy.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPolicy.java
+@@ -9,6 +9,12 @@
+     public static final int INVALID = -1;
+     private static final int V2 = 32;
+     private static final int CATALOG = 64;
++    private static final int V3 = 1024;
++    public static final int BUBBLE_TAIL = 32;
++    public static final int EDITED_ICON = 64;
++    public static final int REPLY_COLORS = 128;
++    public static final int REPLY_EMOJI = 256;
++    public static final int REPLY_BACKGROUND = 512;
+     private static final int SOFT_GLASS_V2 = V2 | 31;
+     // Match the reviewed preset by its exact bytes, not a filename, sender, or self-declared author.
+     private static final byte[] REVIEWED_PRESET = ("safegram-visual-v2\noutline=glare\nheader=fade\n"
+@@ -38,9 +44,10 @@
+         String[] lines = input.split("\n", -1);
+         boolean v1 = lines.length == 4 && "safegram-visual-v1".equals(lines[0]);
+         boolean v2 = lines.length == 6 && "safegram-visual-v2".equals(lines[0]);
+-        if (!v1 && !v2) return INVALID;
++        boolean v3 = lines.length == 11 && "safegram-visual-v3".equals(lines[0]);
++        if (!v1 && !v2 && !v3) return INVALID;
+         int mask = 0;
+-        int style = v2 ? V2 : 0;
++        int style = v3 ? V3 : v2 ? V2 : 0;
+         for (int i = 1; i < lines.length; i++) {
+             int flag;
+             switch (lines[i]) {
+@@ -54,16 +61,26 @@
+                 case "title=start": flag = 8; break;
+                 case "sections=round": flag = 16; style |= 16; break;
+                 case "sections=compact": flag = 16; break;
++                case "bubble_tail=show": flag = BUBBLE_TAIL; style |= flag; break;
++                case "bubble_tail=hide": flag = BUBBLE_TAIL; break;
++                case "edited=icon": flag = EDITED_ICON; style |= flag; break;
++                case "edited=text": flag = EDITED_ICON; break;
++                case "reply_colors=on": flag = REPLY_COLORS; style |= flag; break;
++                case "reply_colors=off": flag = REPLY_COLORS; break;
++                case "reply_emoji=on": flag = REPLY_EMOJI; style |= flag; break;
++                case "reply_emoji=off": flag = REPLY_EMOJI; break;
++                case "reply_background=on": flag = REPLY_BACKGROUND; style |= flag; break;
++                case "reply_background=off": flag = REPLY_BACKGROUND; break;
+                 default: return INVALID;
+             }
+             if ((mask & flag) != 0) return INVALID;
+             mask |= flag;
+         }
+-        return mask == (v2 ? 31 : 7) ? style : INVALID;
++        return mask == (v3 ? 1023 : v2 ? 31 : 7) ? style : INVALID;
+     }
+ 
+     public static boolean isApprovedStyle(int value) {
+-        return (value >= 0 && value <= 7) || (value >= V2 && value <= V2 + 31);
++        return (value >= 0 && value <= 7) || (value >= V2 && value <= V2 + 31) || hasChatAppearance(value);
+     }
+ 
+     static int review(byte[] bytes) {
+@@ -81,10 +98,15 @@
+     }
+ 
+     public static int styleFromReview(int result) {
+-        return isApprovedReview(result) ? result & ~CATALOG : INVALID;
++        if (isReviewedCatalogPreset(result)) return SOFT_GLASS_V2;
++        return isApprovedStyle(result) ? result : INVALID;
+     }
+ 
+     public static boolean hasLayout(int style) {
+-        return style >= V2 && style <= V2 + 31;
++        return (style >= V2 && style <= V2 + 31) || hasChatAppearance(style);
++    }
++
++    public static boolean hasChatAppearance(int style) {
++        return style >= V3 && style <= V3 + 1023;
+     }
+ }
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -30,6 +30,11 @@
+ import com.exteragram.messenger.headerBlurStyle
+ import com.exteragram.messenger.preferences.BasePreferencesActivity
+ import com.exteragram.messenger.sectionRadius
++import com.exteragram.messenger.removeMessageTail
++import com.exteragram.messenger.replaceEditedWithIcon
++import com.exteragram.messenger.replyColors
++import com.exteragram.messenger.replyEmoji
++import com.exteragram.messenger.replyBackground
+ import io.safegram.plugins.SafePluginInventory
+ import io.safegram.plugins.SafePluginReview
+ import io.safegram.plugins.SafeVisualPluginClient
+@@ -278,6 +283,18 @@
+                 lines.add(safeString(if ((style and 8) != 0) R.string.SafeGramTitleCenter else R.string.SafeGramTitleStart))
+                 lines.add(safeString(if ((style and 16) != 0) R.string.SafeGramSectionsRound else R.string.SafeGramSectionsCompact))
+             }
++            if (SafeVisualPolicy.hasChatAppearance(style)) {
++                lines.add(safeString(if ((style and SafeVisualPolicy.BUBBLE_TAIL) != 0) R.string.SafeGramV3BubbleTailOn
++                    else R.string.SafeGramV3BubbleTailOff))
++                lines.add(safeString(if ((style and SafeVisualPolicy.EDITED_ICON) != 0) R.string.SafeGramV3EditedIconOn
++                    else R.string.SafeGramV3EditedIconOff))
++                lines.add(safeString(if ((style and SafeVisualPolicy.REPLY_COLORS) != 0) R.string.SafeGramV3ReplyColorsOn
++                    else R.string.SafeGramV3ReplyColorsOff))
++                lines.add(safeString(if ((style and SafeVisualPolicy.REPLY_EMOJI) != 0) R.string.SafeGramV3ReplyEmojiOn
++                    else R.string.SafeGramV3ReplyEmojiOff))
++                lines.add(safeString(if ((style and SafeVisualPolicy.REPLY_BACKGROUND) != 0) R.string.SafeGramV3ReplyBackgroundOn
++                    else R.string.SafeGramV3ReplyBackgroundOff))
++            }
+             fragment.showDialog(AlertDialog.Builder(activity)
+                 .setTitle(safeString(R.string.SafeGramReview))
+                 .setMessage(lines.joinToString("\n"))
+@@ -289,6 +306,13 @@
+                             centerTitle = (style and 8) != 0
+                             sectionRadius = if ((style and 16) != 0) 20f else 12f
+                         }
++                        if (SafeVisualPolicy.hasChatAppearance(style)) {
++                            removeMessageTail = (style and SafeVisualPolicy.BUBBLE_TAIL) == 0
++                            replaceEditedWithIcon = (style and SafeVisualPolicy.EDITED_ICON) != 0
++                            replyColors = (style and SafeVisualPolicy.REPLY_COLORS) != 0
++                            replyEmoji = (style and SafeVisualPolicy.REPLY_EMOJI) != 0
++                            replyBackground = (style and SafeVisualPolicy.REPLY_BACKGROUND) != 0
++                        }
+                         // Store approved bits only: never store executable or raw plugin bytes.
+                         activity.applicationContext.getSharedPreferences("safegram_visual", 0)
+                             .edit().putInt("style", style).apply()
+--- a/TMessagesProj/src/main/res/values/safegram.xml
++++ b/TMessagesProj/src/main/res/values/safegram.xml
+@@ -65,4 +65,14 @@
+     <string name="SafeGramReviewCapNetwork">Network</string>
+     <string name="SafeGramReviewCapCode">Command or code execution</string>
+     <string name="SafeGramReviewCapGeneral">Generic access or permissions</string>
++    <string name="SafeGramV3BubbleTailOn">Show message bubble tails</string>
++    <string name="SafeGramV3BubbleTailOff">Hide message bubble tails</string>
++    <string name="SafeGramV3EditedIconOn">Show the edit icon</string>
++    <string name="SafeGramV3EditedIconOff">Show the Edited label</string>
++    <string name="SafeGramV3ReplyColorsOn">Show colored replies</string>
++    <string name="SafeGramV3ReplyColorsOff">Use neutral reply colors</string>
++    <string name="SafeGramV3ReplyEmojiOn">Show decorative emoji in replies</string>
++    <string name="SafeGramV3ReplyEmojiOff">Hide decorative emoji in replies</string>
++    <string name="SafeGramV3ReplyBackgroundOn">Show reply background</string>
++    <string name="SafeGramV3ReplyBackgroundOff">Use a plain reply background</string>
+ </resources>
+--- a/TMessagesProj/src/main/res/values-ru/safegram.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram.xml
+@@ -65,4 +65,14 @@
+     <string name="SafeGramReviewCapNetwork">Сеть</string>
+     <string name="SafeGramReviewCapCode">Запуск команд или кода</string>
+     <string name="SafeGramReviewCapGeneral">Общий доступ или разрешения</string>
++    <string name="SafeGramV3BubbleTailOn">Показывать хвостики сообщений</string>
++    <string name="SafeGramV3BubbleTailOff">Скрывать хвостики сообщений</string>
++    <string name="SafeGramV3EditedIconOn">Показывать значок редактирования</string>
++    <string name="SafeGramV3EditedIconOff">Показывать подпись «изменено»</string>
++    <string name="SafeGramV3ReplyColorsOn">Показывать цветные ответы</string>
++    <string name="SafeGramV3ReplyColorsOff">Использовать нейтральные цвета ответов</string>
++    <string name="SafeGramV3ReplyEmojiOn">Показывать декоративные эмодзи в ответах</string>
++    <string name="SafeGramV3ReplyEmojiOff">Скрывать декоративные эмодзи в ответах</string>
++    <string name="SafeGramV3ReplyBackgroundOn">Показывать фон ответов</string>
++    <string name="SafeGramV3ReplyBackgroundOff">Использовать простой фон ответов</string>
+ </resources>
+--- a/Tools/safegram/VisualPolicyTest.java
++++ b/Tools/safegram/VisualPolicyTest.java
+@@ -38,6 +38,18 @@
+         check(SafeVisualPolicy.styleFromReview(badge) == 63, "approved v2 options");
+         int edited = SafeVisualPolicy.review(official.replace("round", "compact").getBytes(StandardCharsets.US_ASCII));
+         check(SafeVisualPolicy.hasLayout(edited) && !SafeVisualPolicy.isReviewedCatalogPreset(edited), "modified preset is not verified");
++        String chatAppearance = official.replace("-v2", "-v3") +
++                "bubble_tail=hide\nedited=icon\nreply_colors=on\nreply_emoji=off\nreply_background=on\n";
++        int v3style = review(chatAppearance);
++        check(SafeVisualPolicy.hasChatAppearance(v3style) && SafeVisualPolicy.hasLayout(v3style), "v3 data-only preset");
++        check(SafeVisualPolicy.styleFromReview(v3style) == v3style, "preserve v3 option sharing legacy badge bit");
++        check((v3style & SafeVisualPolicy.EDITED_ICON) != 0 &&
++                (v3style & SafeVisualPolicy.REPLY_EMOJI) == 0, "v3 setting bits");
++        check(!SafeVisualPolicy.isReviewedCatalogPreset(v3style), "v3 never inherits v2 preset badge");
++        check(parse(chatAppearance.replace("edited=icon", "bubble_tail=show")) < 0, "duplicate v3 key");
++        check(parse(chatAppearance.replace("reply_emoji=off", "session=read")) < 0, "v3 rejects session request");
++        check(parse(chatAppearance.replace("-v3", "-v2")) < 0, "legacy header rejects v3 fields");
++        check(!SafeVisualPolicy.isApprovedStyle(2048), "reject unassigned style range");
+         check(parse(official + "author=@SafeGramPlugin") < 0, "forged author field");
+         check(parse(official.replace("title=center", "title=start")) == 55, "beginning-aligned title");
+         check(parse(official.replace("sections=round", "session=read")) < 0, "forbidden key");
+--- a/gradle.properties
++++ b/gradle.properties
+@@ -11,8 +11,8 @@
+ # When configured, Gradle will run in incubating parallel mode.
+ # This option should only be used with decoupled projects. More details, visit
+ # http://www.gradle.org/docs/current/userguide/multi_project_builds.html#sec:decoupled_projects
+-APP_VERSION_CODE=7304
+-APP_VERSION_NAME=0.1.1-safegram
++APP_VERSION_CODE=7305
++APP_VERSION_NAME=0.1.2-safegram
+ APP_PACKAGE=io.github.safegram.messenger
+ 
+ org.gradle.jvmargs=-Xmx8192M -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8 -XX:+UseParallelGC

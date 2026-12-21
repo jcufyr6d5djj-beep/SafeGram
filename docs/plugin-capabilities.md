@@ -11,6 +11,11 @@ The stable channel is pinned to the publisher-provided Telegram channel ID 56941
 | Change message menu appearance | Glass / flat |
 | Align title | Center / start |
 | Change section corners | Rounded / compact |
+| Message bubble tails (v3) | Show / hide |
+| Edited marker (v3) | Icon / text |
+| Reply colors (v3) | On / off |
+| Decorative reply emoji (v3) | On / off |
+| Reply background (v3) | On / off |
 
 The app presents exactly these changes before applying. It stores only a small validated settings value, not an installed script. Two app-owned hooks display a hint when the plugin settings or appearance screen is built. They receive only the active preset value and a fixed view enum; they do not invoke scripts or hand plugins raw UI objects. Future actions need independent permission and review; there is no promise of 2,000 actions or exteraGram compatibility.
 
