@@ -1,0 +1,63 @@
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/chats/components/SwipeActionsCell.java b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/chats/components/SwipeActionsCell.java
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/chats/components/SwipeActionsCell.java
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/chats/components/SwipeActionsCell.java
+@@ -131,6 +131,8 @@
+     public void updateActions() {
+         final List<SwipeAction> next = SwipeAction.enabled();
+         if (next.equals(actions) && looped == ExteraConfig.getSwipeActionsLoop()) {
++            // The user can undo a change before its preview reaches the next cycle.
++            pending = null;
+             return;
+         }
+         if (cycle == null || actions.isEmpty() || next.isEmpty()) {
+@@ -141,6 +143,7 @@
+     }
+ 
+     private void applyActions(List<SwipeAction> next) {
++        pending = null;
+         actions.clear();
+         actions.addAll(next);
+         looped = ExteraConfig.getSwipeActionsLoop();
+@@ -196,14 +199,19 @@
+         cycle.addListener(new AnimatorListenerAdapter() {
+             @Override
+             public void onAnimationRepeat(Animator animation) {
++                if (animation != cycle) {
++                    return;
++                }
++                selected = 0;
++                helper.start(actions);
++                helper.select(0);
+                 if (pending != null) {
+-                    final List<SwipeAction> next = pending;
+-                    pending = null;
+-                    AndroidUtilities.runOnUIThread(() -> applyActions(next));
+-                } else {
+-                    selected = 0;
+-                    helper.start(actions);
+-                    helper.select(0);
++                    // Restart outside Animator dispatch; read the latest state for this cycle.
++                    AndroidUtilities.runOnUIThread(() -> {
++                        if (animation == cycle && pending != null) {
++                            applyActions(pending);
++                        }
++                    });
+                 }
+             }
+         });
+@@ -276,6 +284,7 @@
+     @Override
+     protected void onAttachedToWindow() {
+         super.onAttachedToWindow();
++        updateActions();
+         if (cycle == null) {
+             restartCycle();
+         }
+@@ -284,6 +293,7 @@
+     @Override
+     protected void onDetachedFromWindow() {
+         super.onDetachedFromWindow();
++        pending = null;
+         if (cycle != null) {
+             cycle.cancel();
+             cycle = null;

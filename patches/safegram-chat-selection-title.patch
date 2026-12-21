@@ -1,0 +1,171 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+@@ -361,6 +361,7 @@
+ import org.telegram.ui.Components.blur3.drawable.BlurredBackgroundDrawable;
+ import org.telegram.ui.Components.chat.layouts.ChatActivityFadeView;
+ import org.telegram.ui.Components.chat.layouts.ChatActivitySideControlsButtonsLayout;
++import org.telegram.ui.Components.chat.layouts.ChatSelectionCountView;
+ import org.telegram.ui.Components.inset.WindowInsetsStateHolder;
+ import org.telegram.ui.Components.poll.FileState;
+ import org.telegram.ui.Components.poll.PollAddOptionFieldLayout;
+@@ -591,7 +592,7 @@
+     private ChatBigEmptyView bigEmptyView;
+     private final ArrayList<View> actionModeViews = new ArrayList<>();
+     public ChatAvatarContainer avatarContainer;
+-    private AnimatedTextView selectedMessagesCountTextView;
++    private ChatSelectionCountView selectedMessagesCountTextView;
+     private RecyclerListView.OnItemClickListener mentionsOnItemClickListener;
+     private SuggestEmojiView suggestEmojiPanel;
+     private ActionBarMenuItem.Item muteItem;
+@@ -11308,14 +11309,9 @@
+         });
+         actionMode.setLayoutTransition(transition);
+ 
+-        selectedMessagesCountTextView = new AnimatedTextView(actionMode.getContext(), true, true, true);
+-        selectedMessagesCountTextView.setTextSize(dp(18));
+-        selectedMessagesCountTextView.setTypeface(AndroidUtilities.bold());
++        selectedMessagesCountTextView = new ChatSelectionCountView(actionMode.getContext());
+         ThemeBind.textColor(selectedMessagesCountTextView, Theme.key_actionBarActionModeDefaultIcon, getResourceProvider());
+         selectedMessagesCountTextView.setOnTouchListener((v, event) -> true);
+-        selectedMessagesCountTextView.setEllipsizeByGradient(true);
+-        selectedMessagesCountTextView.setRightPadding(dp(8));
+-        selectedMessagesCountTextView.getDrawable().setOverrideFullWidth(dp(300));
+         actionMode.addView(selectedMessagesCountTextView, LayoutHelper.createLinear(0, LayoutHelper.MATCH_PARENT, 1.0f, 85, 0, 5, 0));
+         actionMode.setOnLayoutListener(actionBar::invalidate);
+ 
+@@ -21222,8 +21218,8 @@
+             if (!actionBar.isActionModeShowed()) {
+                 return;
+             }
+-            if (selectedMessagesCountTextView != null && (selectedMessagesIds[0].size() != 0 || selectedMessagesIds[1].size() != 0)) {
+-                selectedMessagesCountTextView.setText(LocaleController.formatPluralString("MessagesSelected", selectedMessagesIds[0].size() + selectedMessagesIds[1].size()), true);
++            if (selectedMessagesCountTextView != null) {
++                selectedMessagesCountTextView.showCount(selectedMessagesIds[0].size() + selectedMessagesIds[1].size(), true);
+             }
+         } else {
+             int size = selectedMessagesIds[0].size() + selectedMessagesIds[1].size();
+@@ -33420,6 +33416,9 @@
+             if (!actionBar.isActionModeShowed()) {
+                 return;
+             }
++            if (selectedMessagesCountTextView != null) {
++                selectedMessagesCountTextView.clearSelectionAccessibility();
++            }
+             bottomViewsVisibilityController.setViewVisible(MESSAGE_ACTION_CONTAINER, false, true);
+             actionBar.hideActionMode();
+             updateFeedTabBackButton();
+@@ -35762,7 +35761,7 @@
+         }
+ 
+         if (selectedMessagesCountTextView != null) {
+-            selectedMessagesCountTextView.setText(LocaleController.formatPluralString("MessagesSelected", selectedMessagesIds[0].size() + selectedMessagesIds[1].size()), false);
++            selectedMessagesCountTextView.showCount(selectedMessagesIds[0].size() + selectedMessagesIds[1].size(), false);
+         }
+         updateVisibleRows();
+         if (chatActivityEnterView != null) {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/chat/layouts/ChatSelectionCountView.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/chat/layouts/ChatSelectionCountView.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/chat/layouts/ChatSelectionCountView.java
+@@ -0,0 +1,100 @@
++package org.telegram.ui.Components.chat.layouts;
++
++import android.animation.ValueAnimator;
++import android.content.Context;
++import android.graphics.Paint;
++import android.os.Build;
++import android.text.TextUtils;
++import android.util.TypedValue;
++import android.view.accessibility.AccessibilityNodeInfo;
++
++import org.telegram.messenger.AndroidUtilities;
++import org.telegram.messenger.LocaleController;
++import org.telegram.ui.Components.AnimatedTextView;
++
++/** The selection title must fit the space left by the unchanged action buttons. */
++public final class ChatSelectionCountView extends AnimatedTextView {
++
++    private final Paint measurement = new Paint();
++    private final Paint.FontMetricsInt metrics = new Paint.FontMetricsInt();
++    private String fullLabel = "";
++    private String digits = "";
++    private boolean wasCompact;
++
++    public ChatSelectionCountView(Context context) {
++        super(context, true, true, true);
++        setTypeface(AndroidUtilities.bold());
++        setIncludeFontPadding(false);
++        setAllowCancel(true);
++        clearSelectionAccessibility();
++    }
++
++    public void showCount(int count, boolean animated) {
++        fullLabel = count > 0 ? LocaleController.formatPluralString("MessagesSelected", count) : "";
++        digits = count > 0 ? String.format(LocaleController.getInstance().getCurrentLocale(), "%d", count) : "";
++        updateTitle(getMeasuredWidth(), getMeasuredHeight(), animated);
++        if (count > 0) {
++            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
++            setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
++            if (!TextUtils.equals(getContentDescription(), fullLabel)) {
++                setContentDescription(fullLabel);
++            }
++        } else {
++            clearSelectionAccessibility();
++        }
++    }
++
++    public void clearSelectionAccessibility() {
++        setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_NONE);
++        setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
++        setContentDescription(null);
++    }
++
++    @Override
++    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
++        super.onMeasure(widthMeasureSpec, heightMeasureSpec);
++        updateTitle(getMeasuredWidth(), getMeasuredHeight(), false);
++    }
++
++    private void updateTitle(int width, int height, boolean animated) {
++        // A weighted child can be measured at zero before the final allocation.
++        if (width <= 0 || height <= 0) {
++            return;
++        }
++
++        final int contentWidth = Math.max(1, width - AndroidUtilities.dp(2));
++        final int contentHeight = Math.max(1, height - AndroidUtilities.dp(2));
++        final float preferred = TypedValue.applyDimension(
++                TypedValue.COMPLEX_UNIT_SP, 18, getResources().getDisplayMetrics());
++        measurement.set(getPaint());
++        measurement.setTextSize(preferred);
++        measurement.getFontMetricsInt(metrics);
++        final float lineHeight = Math.max(1, metrics.descent - metrics.ascent);
++        final float heightFittedSize = Math.max(1f, preferred * Math.min(1f, contentHeight / lineHeight));
++        measurement.setTextSize(heightFittedSize);
++        final boolean compact = measurement.measureText(fullLabel) > contentWidth;
++        final String visibleLabel = compact ? digits : fullLabel;
++        final float textWidth = Math.max(1f, measurement.measureText(visibleLabel));
++        final float size = Math.max(1f, heightFittedSize * Math.min(1f, contentWidth / textWidth));
++
++        getDrawable().setOverrideFullWidth(contentWidth);
++        final boolean sizeChanged = Float.compare(size, getPaint().getTextSize()) != 0;
++        final boolean canAnimate = animated && !sizeChanged && compact == wasCompact
++                && (Build.VERSION.SDK_INT < 26 || ValueAnimator.areAnimatorsEnabled());
++        if (sizeChanged) {
++            setTextSize(size);
++        }
++        if (!TextUtils.equals(getText(), visibleLabel)) {
++            setText(visibleLabel, canAnimate);
++        }
++        wasCompact = compact;
++    }
++
++    @Override
++    public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
++        super.onInitializeAccessibilityNodeInfo(info);
++        // The full localized count is the live label even in a numeric-only slot.
++        // Do not expose the animated drawable text as a second or stale label.
++        info.setText(null);
++    }
++}

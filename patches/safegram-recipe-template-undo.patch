@@ -1,0 +1,166 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorActivity.kt
+index 6cae6d3..1ab4088 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorActivity.kt
+@@ -42,9 +42,19 @@ import org.telegram.ui.Components.BulletinFactory
+  * Edits are held in memory for the lifetime of this screen only.
+  */
+ class SafeGramRecipeEditorActivity(private var savedRecipe: SafeRecipeShelf.Entry? = null) : BaseFragment() {
++    private data class TemplateUndo(
++        val baseline: String,
++        val source: String,
++        val selectionStart: Int,
++        val selectionEnd: Int,
++        val replacementRevision: Long,
++    )
++
+     private var template = savedRecipe?.source ?: SafeRecipeCodec.template(Format.VISUAL_V3)
+     private var draft = template
+     private var editRevision = 0L
++    private var templateUndo: TemplateUndo? = null
++    private var undoArea: LinearLayout? = null
+     private var cursorStart = 0
+     private var cursorEnd = 0
+     private var scroll: ScrollView? = null
+@@ -84,6 +94,7 @@ class SafeGramRecipeEditorActivity(private var savedRecipe: SafeRecipeShelf.Entr
+         val input = column(context)
+         input.addView(heading(context, R.string.SafeGramRecipeEditorInputTitle))
+         input.addView(label(context, text(R.string.SafeGramRecipeEditorInputHint)))
++        undoArea = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }.also(input::addView)
+         val entry = EditText(context).apply {
+             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                 InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+@@ -117,6 +128,10 @@ class SafeGramRecipeEditorActivity(private var savedRecipe: SafeRecipeShelf.Entr
+                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                     if (editor !== field) return
+                     editRevision++
++                    if (templateUndo != null) {
++                        templateUndo = null
++                        renderTemplateUndo()
++                    }
+                     field.removeCallbacks(check)
+                     // Until validation completes, prevent copying a preview of older input.
+                     copy?.isEnabled = false
+@@ -178,6 +193,7 @@ class SafeGramRecipeEditorActivity(private var savedRecipe: SafeRecipeShelf.Entr
+         }
+         scroll = screen
+         fragmentView = screen
++        renderTemplateUndo()
+         renderCheck()
+         return screen
+     }
+@@ -243,12 +259,46 @@ class SafeGramRecipeEditorActivity(private var savedRecipe: SafeRecipeShelf.Entr
+ 
+     private fun applyTemplate(entry: EditText, value: String) {
+         if (!activeEditor(entry)) return
++        val before = entry.text.toString()
++        if (before == value) return
++        val baseline = template
++        val start = entry.selectionStart.coerceIn(0, before.length)
++        val end = entry.selectionEnd.coerceIn(0, before.length)
+         template = value
+         entry.setText(value)
+         entry.setSelection(0)
+-        entry.removeCallbacks(check)
++        templateUndo = TemplateUndo(baseline, before, start, end, editRevision)
++        refreshTemplateView(entry)
++    }
++
++    private fun renderTemplateUndo() {
++        val area = undoArea ?: return
++        val previous = templateUndo
++        val field = editor
++        area.removeAllViews()
++        area.visibility = if (previous != null && field != null) View.VISIBLE else View.GONE
++        if (previous != null && field != null) {
++            area.addView(button(area.context, R.string.SafeGramRecipeEditorUndoTemplate) {
++                undoTemplate(field, previous)
++            })
++        }
++    }
++
++    private fun undoTemplate(field: EditText, previous: TemplateUndo) {
++        if (!activeEditor(field) || visibleDialog?.isShowing == true || templateUndo !== previous ||
++            editRevision != previous.replacementRevision || !template.contentEquals(field.text)) return
++        templateUndo = null
++        template = previous.baseline
++        field.setText(previous.source)
++        field.setSelection(previous.selectionStart, previous.selectionEnd)
++        refreshTemplateView(field)
++    }
++
++    private fun refreshTemplateView(field: EditText) {
++        field.removeCallbacks(check)
++        renderTemplateUndo()
+         renderCheck()
+-        scroll?.smoothScrollTo(0, entryTop(entry))
++        scroll?.smoothScrollTo(0, entryTop(field))
+     }
+ 
+     private fun currentCheck() = editor?.text?.let(SafeGramRecipeEditorState::evaluate)
+@@ -349,6 +399,8 @@ class SafeGramRecipeEditorActivity(private var savedRecipe: SafeRecipeShelf.Entr
+         presentFragment(SafeGramRecipeSaveActivity(canonical, original, saved = { entry ->
+             savedRecipe = entry
+             template = draftAtTap
++            templateUndo = null
++            renderTemplateUndo()
+             save?.text = text(primarySaveLabel())
+             renderCheck()
+         }))
+@@ -389,12 +441,14 @@ class SafeGramRecipeEditorActivity(private var savedRecipe: SafeRecipeShelf.Entr
+ 
+     override fun onFragmentDestroy() {
+         editor?.removeCallbacks(check)
++        templateUndo = null
+         releaseViewReferences()
+         super.onFragmentDestroy()
+     }
+ 
+     private fun releaseViewReferences() {
+         editor = null
++        undoArea = null
+         scroll = null
+         status = null
+         diagnostics = null
+diff --git a/TMessagesProj/src/main/res/values/safegram_recipe_editor.xml b/TMessagesProj/src/main/res/values/safegram_recipe_editor.xml
+index a994060..ab9e012 100644
+--- a/TMessagesProj/src/main/res/values/safegram_recipe_editor.xml
++++ b/TMessagesProj/src/main/res/values/safegram_recipe_editor.xml
+@@ -4,6 +4,7 @@
+   <string name="SafeGramRecipeEditorIntroTitle">Build a recipe</string>
+   <string name="SafeGramRecipeEditorIntroBody">Choose a template, edit the lines and check the result. This screen does not install packs or grant permissions.</string>
+   <string name="SafeGramRecipeEditorChoose">Choose a template</string>
++  <string name="SafeGramRecipeEditorUndoTemplate">Undo template replacement</string>
+   <string name="SafeGramRecipeEditorInputTitle">Source text</string>
+   <string name="SafeGramRecipeEditorInputHint">Put the format on the first line and one key=value rule per line below it.</string>
+   <string name="SafeGramRecipeEditorInputPlaceholder">Paste or type a recipe</string>
+@@ -16,7 +17,7 @@
+   <string name="SafeGramRecipeEditorCopy">Copy recipe text</string>
+   <string name="SafeGramRecipeEditorCancel">Cancel</string>
+   <string name="SafeGramRecipeEditorReplaceTitle">Replace the text with a template?</string>
+-  <string name="SafeGramRecipeEditorReplaceBody">The current edits will be lost.</string>
++  <string name="SafeGramRecipeEditorReplaceBody">This will replace the current text. You can undo the last replacement here until your next edit.</string>
+   <string name="SafeGramRecipeEditorReplace">Replace</string>
+   <string name="SafeGramRecipeEditorValid">Format accepted · %1$d of %2$d characters</string>
+   <string name="SafeGramRecipeEditorInvalid">Needs changes · %1$d of %2$d characters</string>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_recipe_editor.xml b/TMessagesProj/src/main/res/values-ru/safegram_recipe_editor.xml
+index e9ffde6..acf098c 100644
+--- a/TMessagesProj/src/main/res/values-ru/safegram_recipe_editor.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_recipe_editor.xml
+@@ -4,6 +4,7 @@
+   <string name="SafeGramRecipeEditorIntroTitle">Собери свой набор</string>
+   <string name="SafeGramRecipeEditorIntroBody">Выбери шаблон, измени строки и проверь результат. Этот экран не устанавливает наборы и не выдаёт разрешения.</string>
+   <string name="SafeGramRecipeEditorChoose">Выбрать шаблон</string>
++  <string name="SafeGramRecipeEditorUndoTemplate">Отменить замену шаблоном</string>
+   <string name="SafeGramRecipeEditorInputTitle">Исходный текст</string>
+   <string name="SafeGramRecipeEditorInputHint">На первой строке формат, ниже по одному правилу ключ=значение на строку.</string>
+   <string name="SafeGramRecipeEditorInputPlaceholder">Вставь или введи текст набора</string>
+@@ -16,7 +17,7 @@
+   <string name="SafeGramRecipeEditorCopy">Скопировать текст набора</string>
+   <string name="SafeGramRecipeEditorCancel">Отмена</string>
+   <string name="SafeGramRecipeEditorReplaceTitle">Заменить текст шаблоном?</string>
+-  <string name="SafeGramRecipeEditorReplaceBody">Текущие правки будут потеряны.</string>
++  <string name="SafeGramRecipeEditorReplaceBody">Текущий текст будет заменён. В этом редакторе последнюю замену можно отменить до следующей правки.</string>
+   <string name="SafeGramRecipeEditorReplace">Заменить</string>
+   <string name="SafeGramRecipeEditorValid">Формат принят · %1$d из %2$d знаков</string>
+   <string name="SafeGramRecipeEditorInvalid">Нужно исправить · %1$d из %2$d знаков</string>

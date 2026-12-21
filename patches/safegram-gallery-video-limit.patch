@@ -1,0 +1,227 @@
+--- a/TMessagesProj/src/main/java/org/telegram/ui/SaveToGallerySettingsActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/SaveToGallerySettingsActivity.java
+@@ -65,6 +65,10 @@
+ 
+ public class SaveToGallerySettingsActivity extends BaseFragment {
+ 
++    private static final long MIN_VIDEO_LIMIT = 512L * 1024;
++    private static final long VIDEO_LIMIT_PIVOT = 100L * 1024 * 1024;
++    private static final float VIDEO_LIMIT_PIVOT_PROGRESS = 0.7f;
++
+     private void bindColorfullIconBackground(TextCheckCell cell, int key) {
+         for (int i = 0; i < cell.getChildCount(); ++i) {
+             final View child = cell.getChildAt(i);
+@@ -428,100 +432,7 @@
+                     view = textInfoPrivacyCell;
+                     break;
+                 case VIEW_TYPE_CHOOSER:
+-                    LinearLayout linearLayout = new LinearLayout(getContext());
+-                    linearLayout.setOrientation(LinearLayout.VERTICAL);
+-                    SeekBarView slideChooseView = new SeekBarView(getContext());
+-                    FrameLayout textContainer = new FrameLayout(getContext());
+-
+-                    SelectableAnimatedTextView lowerTextView = new SelectableAnimatedTextView(getContext());
+-                    lowerTextView.setTextSize(AndroidUtilities.dp(13));
+-                    lowerTextView.setText(AndroidUtilities.formatFileSize(1024 * 512, true, false));
+-                    textContainer.addView(lowerTextView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.LEFT | Gravity.BOTTOM));
+-
+-                    SelectableAnimatedTextView midTextView = new SelectableAnimatedTextView(getContext());
+-                    midTextView.setTextSize(AndroidUtilities.dp(13));
+-                    // midTextView.setText(AndroidUtilities.formatFileSize(1024 * 512, true));
+-                    textContainer.addView(midTextView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM));
+-
+-                    SelectableAnimatedTextView topTextView = new SelectableAnimatedTextView(getContext());
+-                    topTextView.setTextSize(AndroidUtilities.dp(13));
+-                    topTextView.setText(AndroidUtilities.formatFileSize(SaveToGallerySettingsHelper.MAX_VIDEO_LIMIT, true, false));
+-                    textContainer.addView(topTextView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.RIGHT | Gravity.BOTTOM));
+-
+-
+-                    linearLayout.addView(textContainer, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 20, 0, 21, 10, 21, 0));
+-                    linearLayout.addView(slideChooseView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 38, 0, 5, 0, 5, 4));
+-                    SaveToGallerySettingsHelper.Settings settings = getSettings();
+-                    long currentValue = settings.limitVideo;
+-                    long maxValue = 4L * 1000 * 1024 * 1024;
+-                    if (currentValue < 0 || currentValue > SaveToGallerySettingsHelper.MAX_VIDEO_LIMIT) {
+-                        currentValue = SaveToGallerySettingsHelper.MAX_VIDEO_LIMIT;
+-                    }
+-                    slideChooseView.setReportChanges(true);
+-                    slideChooseView.setDelegate(new SeekBarView.SeekBarViewDelegate() {
+-                        @Override
+-                        public void onSeekBarDrag(boolean stop, float progress) {
+-                            boolean animated = slideChooseView.isAttachedToWindow();
+-                            long limitExtremum = 100 * 1024 * 1024;
+-                            float limitExtremumF = 0.7f;
+-                            float limitExtremumK = 1f - limitExtremumF;
+-                            long value;
+-                            if (progress > limitExtremumF) {
+-                                float p = (progress - limitExtremumF) / limitExtremumK;
+-                                value = (long) (limitExtremum + (SaveToGallerySettingsHelper.MAX_VIDEO_LIMIT - limitExtremum) * p);
+-                            } else {
+-                                float p = progress / limitExtremumF;
+-                                value = (long) (1024 * 512 + (limitExtremum - 1024 * 512) * p);
+-                            }
+-                            if (progress >= 1f) {
+-                                lowerTextView.setSelectedInternal(false, animated);
+-                                midTextView.setSelectedInternal(false, animated);
+-                                topTextView.setSelectedInternal(true, animated);
+-                                AndroidUtilities.updateViewVisibilityAnimated(midTextView, false, 0.8f, animated);
+-                            } else if (progress == 0f) {
+-                                lowerTextView.setSelectedInternal(true, animated);
+-                                midTextView.setSelectedInternal(false, animated);
+-                                topTextView.setSelectedInternal(false, animated);
+-                                AndroidUtilities.updateViewVisibilityAnimated(midTextView, false, 0.8f, animated);
+-                            } else {
+-                                midTextView.setText(
+-                                        LocaleController.formatString("UpToFileSize", R.string.UpToFileSize,
+-                                                AndroidUtilities.formatFileSize(value, true, false)
+-                                        ), false);
+-                                lowerTextView.setSelectedInternal(false, animated);
+-                                midTextView.setSelectedInternal(true, animated);
+-                                topTextView.setSelectedInternal(false, animated);
+-                                AndroidUtilities.updateViewVisibilityAnimated(midTextView, true, 0.8f, animated);
+-                            }
+-                            if (stop) {
+-                                getSettings().limitVideo = value;
+-                                onSettingsUpdated();
+-                            }
+-
+-                        }
+-
+-                        @Override
+-                        public void onSeekBarPressed(boolean pressed) {
+-
+-                        }
+-                    });
+-
+-                    long limitExtremum = 100 * 1024 * 1024;
+-                    float limitExtremumF = 0.7f;
+-                    float limitExtremumK = 1f - limitExtremumF;
+-                    long mimValue = 1024 * 512;
+-                    float currentProgress;
+-                    if (currentValue > limitExtremum * limitExtremumF) {
+-                        float p = (currentValue - limitExtremum) / (float) (maxValue - limitExtremum);
+-                        currentProgress = limitExtremumF + limitExtremumK * p;
+-                    } else {
+-                        float p = (currentValue - mimValue) / (float) (limitExtremum - mimValue);
+-                        currentProgress = limitExtremumF * p;
+-                    }
+-                    slideChooseView.setProgress(currentProgress);
+-                    slideChooseView.delegate.onSeekBarDrag(false, slideChooseView.getProgress());
+-
+-                    view = linearLayout;
++                    view = new VideoLimitChooser(parent.getContext());
+                     ThemeBind.backgroundColor(view, Theme.key_windowBackgroundWhite);
+                     break;
+             }
+@@ -547,6 +458,8 @@
+                     bindColorfullIconBackground(cell, Theme.key_statisticChartLine_green);
+                 }
+ 
++            } else if (items.get(position).viewType == VIEW_TYPE_CHOOSER) {
++                ((VideoLimitChooser) holder.itemView).bindStoredLimit(getSettings().limitVideo);
+             } else if (items.get(position).viewType == VIEW_TYPE_DIVIDER_INFO) {
+                 TextInfoPrivacyCell cell = (TextInfoPrivacyCell) holder.itemView;
+                 if (position == videoDividerRow) {
+@@ -684,6 +597,102 @@
+         }
+     }
+ 
++    private static float videoLimitProgress(long storedLimit) {
++        if (storedLimit == -1 || storedLimit >= SaveToGallerySettingsHelper.MAX_VIDEO_LIMIT) return 1f;
++        if (storedLimit <= MIN_VIDEO_LIMIT) return 0f;
++        if (storedLimit > VIDEO_LIMIT_PIVOT) {
++            float position = (storedLimit - VIDEO_LIMIT_PIVOT)
++                    / (float) (SaveToGallerySettingsHelper.MAX_VIDEO_LIMIT - VIDEO_LIMIT_PIVOT);
++            return VIDEO_LIMIT_PIVOT_PROGRESS + (1f - VIDEO_LIMIT_PIVOT_PROGRESS) * position;
++        }
++        float position = (storedLimit - MIN_VIDEO_LIMIT) / (float) (VIDEO_LIMIT_PIVOT - MIN_VIDEO_LIMIT);
++        return VIDEO_LIMIT_PIVOT_PROGRESS * position;
++    }
++
++    private static long videoLimitForProgress(float progress) {
++        if (progress > VIDEO_LIMIT_PIVOT_PROGRESS) {
++            float p = (progress - VIDEO_LIMIT_PIVOT_PROGRESS) / (1f - VIDEO_LIMIT_PIVOT_PROGRESS);
++            return (long) (VIDEO_LIMIT_PIVOT + (SaveToGallerySettingsHelper.MAX_VIDEO_LIMIT - VIDEO_LIMIT_PIVOT) * p);
++        }
++        float p = progress / VIDEO_LIMIT_PIVOT_PROGRESS;
++        return (long) (MIN_VIDEO_LIMIT + (VIDEO_LIMIT_PIVOT - MIN_VIDEO_LIMIT) * p);
++    }
++
++    private class VideoLimitChooser extends LinearLayout {
++        private final SeekBarView seekBar;
++        private final SelectableAnimatedTextView minimum, valueText, maximum;
++        private String announcedLimit;
++
++        VideoLimitChooser(Context context) {
++            super(context);
++            setOrientation(VERTICAL);
++            FrameLayout labels = new FrameLayout(context);
++            minimum = addLimitLabel(labels, Gravity.LEFT);
++            minimum.setText(AndroidUtilities.formatFileSize(MIN_VIDEO_LIMIT, true, false));
++            valueText = addLimitLabel(labels, Gravity.CENTER_HORIZONTAL);
++            maximum = addLimitLabel(labels, Gravity.RIGHT);
++            maximum.setText(AndroidUtilities.formatFileSize(SaveToGallerySettingsHelper.MAX_VIDEO_LIMIT, true, false));
++
++            addView(labels, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 20, 0, 21, 10, 21, 0));
++            seekBar = new SeekBarView(context);
++            addView(seekBar, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 38, 0, 5, 0, 5, 4));
++            seekBar.setReportChanges(true);
++            seekBar.setDelegate(new SeekBarView.SeekBarViewDelegate() {
++                @Override
++                public void onSeekBarDrag(boolean stop, float progress) {
++                    if (!(progress >= 0f && progress <= 1f)) return;
++                    long value = videoLimitForProgress(progress);
++                    showLimit(value, seekBar.isAttachedToWindow());
++                    if (stop) {
++                        getSettings().limitVideo = value;
++                        onSettingsUpdated();
++                    }
++                }
++
++                @Override
++                public CharSequence getContentDescription() {
++                    return announcedLimit;
++                }
++            });
++        }
++
++        private SelectableAnimatedTextView addLimitLabel(FrameLayout labels, int gravity) {
++            SelectableAnimatedTextView view = new SelectableAnimatedTextView(getContext());
++            view.setTextSize(AndroidUtilities.dp(13));
++            labels.addView(view, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, gravity | Gravity.BOTTOM));
++            return view;
++        }
++
++        void bindStoredLimit(long value) {
++            if (seekBar.isDragging()) return;
++            // Rendering does not go through the drag callback or round-trip an already saved value.
++            seekBar.setProgress(videoLimitProgress(value));
++            showLimit(value, false);
++        }
++
++        private void showLimit(long value, boolean animated) {
++            boolean isMinimum = value == MIN_VIDEO_LIMIT;
++            boolean isMaximum = value == SaveToGallerySettingsHelper.MAX_VIDEO_LIMIT;
++            boolean showValue = !isMinimum && !isMaximum;
++            final String summary;
++            if (value == -1) {
++                // Legacy unlimited values are respected until the user explicitly chooses a limit.
++                summary = LocaleController.getString(R.string.NoLimit);
++            } else if (value < 0 || value / (1024L * 1024) > Integer.MAX_VALUE) {
++                summary = LocaleController.getString(R.string.UnknownError);
++            } else {
++                summary = LocaleController.formatString("UpToFileSize", R.string.UpToFileSize,
++                        AndroidUtilities.formatFileSize(value, true, false));
++            }
++            announcedLimit = LocaleController.getString(R.string.MaxVideoSize) + ", " + summary;
++            if (showValue) valueText.setText(summary, false);
++            minimum.setSelectedInternal(isMinimum, animated);
++            valueText.setSelectedInternal(showValue, animated);
++            maximum.setSelectedInternal(isMaximum, animated);
++            AndroidUtilities.updateViewVisibilityAnimated(valueText, showValue, 0.8f, animated);
++        }
++    }
++
+     private class SelectableAnimatedTextView extends AnimatedTextView {
+ 
+         boolean selected;

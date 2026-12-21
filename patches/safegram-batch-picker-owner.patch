@@ -1,0 +1,78 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBatchPreflightActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBatchPreflightActivity.kt
+index 89faef6f9a063974ac8a2a0c5de61d0d294e06e8..936584ac166ccce7c48685deac01f73ec3e094c6 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBatchPreflightActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBatchPreflightActivity.kt
+@@ -64,7 +64,8 @@ class SafeGramRecipeBatchPreflightActivity : BasePreferencesActivity() {
+     }
+ 
+     private var job: Job? = null
+-    private var awaitingPicker = false
++    private var pendingPickerCode: Int? = null
++    private val awaitingPicker get() = pendingPickerCode != null
+     private var batch: Batch? = null
+     private var notice = 0
+ 
+@@ -132,10 +133,15 @@ class SafeGramRecipeBatchPreflightActivity : BasePreferencesActivity() {
+                     putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                     putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+                 }
+-                awaitingPicker = true
++                val code = allocatePickerCode()
++                if (code == null) {
++                    pickerUnavailable()
++                    return
++                }
++                pendingPickerCode = code
+                 adapter.update(false)
+                 try {
+-                    startActivityForResult(picker, PICK_REQUEST)
++                    startActivityForResult(picker, code)
+                 } catch (_: ActivityNotFoundException) {
+                     pickerUnavailable()
+                 } catch (_: SecurityException) {
+@@ -168,15 +174,15 @@ class SafeGramRecipeBatchPreflightActivity : BasePreferencesActivity() {
+     }
+ 
+     private fun pickerUnavailable() {
+-        awaitingPicker = false
++        pendingPickerCode = null
+         notice = R.string.SafeGramBatchNoPicker
+         listView.adapter?.update(false)
+     }
+ 
+     override fun onActivityResultFragment(requestCode: Int, resultCode: Int, data: Intent?) {
+         super.onActivityResultFragment(requestCode, resultCode, data)
+-        if (requestCode != PICK_REQUEST || !awaitingPicker) return
+-        awaitingPicker = false
++        if (requestCode != pendingPickerCode) return
++        pendingPickerCode = null
+         val activity = parentActivity ?: return
+         // The system may deliver a valid answer before onResume. Neither decline nor missing data starts a read.
+         if (!liveHost(activity)) return
+@@ -357,7 +363,7 @@ class SafeGramRecipeBatchPreflightActivity : BasePreferencesActivity() {
+     }
+ 
+     override fun onFragmentDestroy() {
+-        awaitingPicker = false
++        pendingPickerCode = null
+         val running = job
+         job = null
+         batch = null
+@@ -366,7 +372,16 @@ class SafeGramRecipeBatchPreflightActivity : BasePreferencesActivity() {
+     }
+ 
+     private companion object {
+-        const val PICK_REQUEST = 5479
++        // Same bounded non-recycling pattern as the recipe backup export, in a separate range.
++        // LaunchActivity can deliver one result to several top panes.
++        private const val FIRST_PICKER = 0x6800
++        private const val LAST_PICKER = 0x6fff
++        private var nextPickerCode = FIRST_PICKER
++
++        @Synchronized
++        private fun allocatePickerCode(): Int? =
++            if (nextPickerCode <= LAST_PICKER) nextPickerCode++ else null
++
+         const val PICK = 1
+         const val STOP = 2
+         const val CLEAR = 3
