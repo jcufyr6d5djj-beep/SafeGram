@@ -1,0 +1,187 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorActivity.kt
+index c3a590e..0bd9488 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorActivity.kt
+@@ -54,6 +54,7 @@ class SafeGramRecipeEditorActivity(private var savedRecipe: SafeRecipeShelf.Entr
+     private var jump: Button? = null
+     private var preview: TextView? = null
+     private var copy: Button? = null
++    private var compare: Button? = null
+     private var save: Button? = null
+     private var saveNew: Button? = null
+     private val check = Runnable { renderCheck() }
+@@ -119,6 +120,7 @@ class SafeGramRecipeEditorActivity(private var savedRecipe: SafeRecipeShelf.Entr
+                     field.removeCallbacks(check)
+                     // Until validation completes, prevent copying a preview of older input.
+                     copy?.isEnabled = false
++                    compare?.isEnabled = false
+                     save?.isEnabled = false
+                     saveNew?.isEnabled = false
+                     preview?.text = text(R.string.SafeGramRecipeEditorPending)
+@@ -161,6 +163,8 @@ class SafeGramRecipeEditorActivity(private var savedRecipe: SafeRecipeShelf.Entr
+             setPadding(dp(12), dp(12), dp(12), dp(12))
+             background = surface(12, getThemedColor(Theme.key_windowBackgroundGray))
+         }.also { review.addView(it, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) }) }
++        compare = button(context, R.string.SafeGramRecipeEditorCompareDraft) { compareDraft(entry) }
++            .also { review.addView(it) }
+         copy = button(context, R.string.SafeGramRecipeEditorCopy) { copyPreview() }.also { review.addView(it) }
+         save = button(context, primarySaveLabel()) { saveRecipe(false) }.also { review.addView(it) }
+         saveNew = button(context, R.string.SafeGramRecipeShelfSaveAsNew) { saveRecipe(true) }.also { review.addView(it) }
+@@ -274,6 +278,7 @@ class SafeGramRecipeEditorActivity(private var savedRecipe: SafeRecipeShelf.Entr
+         }
+         jump?.visibility = if (result.firstErrorOffset != null) View.VISIBLE else View.GONE
+         preview?.text = result.canonical?.trimEnd() ?: text(R.string.SafeGramRecipeEditorNoPreview)
++        compare?.isEnabled = result.valid && editor?.let { !template.contentEquals(it.text) } == true
+         copy?.isEnabled = result.valid
+         save?.isEnabled = result.valid
+         saveNew?.apply {
+@@ -309,6 +314,15 @@ class SafeGramRecipeEditorActivity(private var savedRecipe: SafeRecipeShelf.Entr
+         return (card?.top ?: 0).coerceAtLeast(0)
+     }
+ 
++    private fun compareDraft(field: EditText) {
++        if (!activeEditor(field) || visibleDialog?.isShowing == true || template.contentEquals(field.text)) return
++        // Work only with the current field after an explicit tap. The child retains the typed result,
++        // not either source document or a reference to the editor.
++        val report = SafeRecipeReviewDiff.compare(template, field.text.toString())
++        if (!report.valid()) return
++        presentFragment(SafeGramRecipeCompareActivity.forEditor(report))
++    }
++
+     private fun copyPreview() {
+         // Re-check synchronously so a queued update can never copy a stale, previously valid recipe.
+         val canonical = currentCheck()?.canonical ?: return
+@@ -382,6 +396,7 @@ class SafeGramRecipeEditorActivity(private var savedRecipe: SafeRecipeShelf.Entr
+         jump = null
+         preview = null
+         copy = null
++        compare = null
+         save = null
+         saveNew = null
+     }
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeCompareActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeCompareActivity.kt
+index f12f597..6a08bfe 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeCompareActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeCompareActivity.kt
+@@ -17,13 +17,15 @@ class SafeGramRecipeCompareActivity : SafeGramRecipeShelfScreen() {
+     private var before: SafeRecipeShelf.Entry? = null
+     private var after: SafeRecipeShelf.Entry? = null
+     private var report: SafeRecipeReviewDiff.Result? = null
++    private var editorMode = false
+     private var filter = SafeGramRecipeCompareFilter.ALL
+     private var pendingCompare: Any? = null
+     private val busy get() = pendingCompare != null
+     private var renderOnResume = false
+     private var status: String? = null
+ 
+-    override fun createView(context: Context): View = page(context, R.string.SafeGramRecipeCompareTitle) {
++    override fun createView(context: Context): View = page(context, if (editorMode)
++        R.string.SafeGramRecipeCompareDraftTitle else R.string.SafeGramRecipeCompareTitle) {
+         body = it
+         render()
+     }
+@@ -75,9 +77,18 @@ class SafeGramRecipeCompareActivity : SafeGramRecipeShelfScreen() {
+         val context = root.context
+         root.removeAllViews()
+         val intro = card(context)
+-        intro.addView(label(context, text(R.string.SafeGramRecipeComparePurpose)))
++        intro.addView(label(context, text(if (editorMode)
++            R.string.SafeGramRecipeCompareDraftPurpose else R.string.SafeGramRecipeComparePurpose)))
+         intro.addView(label(context, text(R.string.SafeGramRecipeCompareAuthority)))
+         root.addView(intro)
++        if (editorMode) {
++            report?.let { result ->
++                intro.addView(label(context, format(R.string.SafeGramRecipeCompareDraftFormats,
++                    result.beforeFormat.header, result.afterFormat.header)))
++                renderReport(root, context, result)
++            }
++            return
++        }
+         root.addView(selection(context, true))
+         root.addView(selection(context, false))
+         val actions = card(context)
+@@ -111,6 +122,7 @@ class SafeGramRecipeCompareActivity : SafeGramRecipeShelfScreen() {
+     }
+ 
+     private fun choose(baseline: Boolean) {
++        if (editorMode) return
+         val activity = parentActivity ?: return
+         if (busy || !active()) return
+         val oppositeId = (if (baseline) after else before)?.id
+@@ -127,6 +139,7 @@ class SafeGramRecipeCompareActivity : SafeGramRecipeShelfScreen() {
+     }
+ 
+     private fun compare() {
++        if (editorMode) return
+         val context = parentActivity ?: return
+         val lhs = before ?: return
+         val rhs = after ?: return
+@@ -243,6 +256,16 @@ class SafeGramRecipeCompareActivity : SafeGramRecipeShelfScreen() {
+         SafeRecipeReviewDiff.Impact.REQUEST_REMOVED -> R.string.SafeGramRecipeCompareRequestLeaves
+         SafeRecipeReviewDiff.Impact.NO_REQUEST_CHANGE -> R.string.SafeGramRecipeCompareRequestSame
+     }
++
++    internal companion object {
++        fun forEditor(review: SafeRecipeReviewDiff.Result): SafeGramRecipeCompareActivity {
++            require(review.valid())
++            return SafeGramRecipeCompareActivity().apply {
++                editorMode = true
++                report = review
++            }
++        }
++    }
+ }
+ 
+ /** A large-text friendly picker listing only local shelf entries. */
+diff --git a/TMessagesProj/src/main/res/values/safegram_recipe_editor.xml b/TMessagesProj/src/main/res/values/safegram_recipe_editor.xml
+index 9c85d3d..775e205 100644
+--- a/TMessagesProj/src/main/res/values/safegram_recipe_editor.xml
++++ b/TMessagesProj/src/main/res/values/safegram_recipe_editor.xml
+@@ -12,6 +12,7 @@
+   <string name="SafeGramRecipeEditorPreviewHint">The preview shows the text that will be copied. It changes nothing in the app.</string>
+   <string name="SafeGramRecipeEditorPending">Checking format…</string>
+   <string name="SafeGramRecipeEditorJump">Go to the first error</string>
++  <string name="SafeGramRecipeEditorCompareDraft">Compare with original</string>
+   <string name="SafeGramRecipeEditorCopy">Copy recipe text</string>
+   <string name="SafeGramRecipeEditorCancel">Cancel</string>
+   <string name="SafeGramRecipeEditorReplaceTitle">Replace the text with a template?</string>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_recipe_editor.xml b/TMessagesProj/src/main/res/values-ru/safegram_recipe_editor.xml
+index e8bcf57..ad0fd2c 100644
+--- a/TMessagesProj/src/main/res/values-ru/safegram_recipe_editor.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_recipe_editor.xml
+@@ -12,6 +12,7 @@
+   <string name="SafeGramRecipeEditorPreviewHint">Предпросмотр показывает текст, который будет скопирован. Он ничего не меняет в приложении.</string>
+   <string name="SafeGramRecipeEditorPending">Проверяем формат…</string>
+   <string name="SafeGramRecipeEditorJump">К первой строке с ошибкой</string>
++  <string name="SafeGramRecipeEditorCompareDraft">Сравнить с исходным</string>
+   <string name="SafeGramRecipeEditorCopy">Скопировать текст набора</string>
+   <string name="SafeGramRecipeEditorCancel">Отмена</string>
+   <string name="SafeGramRecipeEditorReplaceTitle">Заменить текст шаблоном?</string>
+diff --git a/TMessagesProj/src/main/res/values/safegram_recipe_compare.xml b/TMessagesProj/src/main/res/values/safegram_recipe_compare.xml
+index 04e4d00..7a8e70f 100644
+--- a/TMessagesProj/src/main/res/values/safegram_recipe_compare.xml
++++ b/TMessagesProj/src/main/res/values/safegram_recipe_compare.xml
+@@ -5,6 +5,9 @@
+     <string name="SafeGramRecipeCompareAuthority">Comparison does not grant or revoke permissions and does not install or run recipes.</string>
+     <string name="SafeGramRecipeCompareRun">Compare rules</string>
+     <string name="SafeGramRecipeCompareSwap">Swap recipes</string>
++    <string name="SafeGramRecipeCompareDraftTitle">Unsaved changes</string>
++    <string name="SafeGramRecipeCompareDraftPurpose">Compare the starting recipe with the current draft. Rule order and line ending style are ignored.</string>
++    <string name="SafeGramRecipeCompareDraftFormats">Original format: %1$s. Draft format: %2$s.</string>
+     <string name="SafeGramRecipeCompareBefore">Baseline recipe</string>
+     <string name="SafeGramRecipeCompareAfter">Comparison recipe</string>
+     <string name="SafeGramRecipeCompareNotSelected">No recipe selected.</string>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_recipe_compare.xml b/TMessagesProj/src/main/res/values-ru/safegram_recipe_compare.xml
+index cca5304..4d5835d 100644
+--- a/TMessagesProj/src/main/res/values-ru/safegram_recipe_compare.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_recipe_compare.xml
+@@ -5,6 +5,9 @@
+     <string name="SafeGramRecipeCompareAuthority">Сравнение не выдаёт и не отзывает разрешения, не устанавливает и не запускает наборы.</string>
+     <string name="SafeGramRecipeCompareRun">Сравнить правила</string>
+     <string name="SafeGramRecipeCompareSwap">Поменять наборы местами</string>
++    <string name="SafeGramRecipeCompareDraftTitle">Несохранённые изменения</string>
++    <string name="SafeGramRecipeCompareDraftPurpose">Сравниваем исходный текст с текущим черновиком. Порядок правил и тип переноса строки не считаются изменениями.</string>
++    <string name="SafeGramRecipeCompareDraftFormats">Исходный формат: %1$s. Формат черновика: %2$s.</string>
+     <string name="SafeGramRecipeCompareBefore">Исходный набор</string>
+     <string name="SafeGramRecipeCompareAfter">Сравниваемый набор</string>
+     <string name="SafeGramRecipeCompareNotSelected">Набор не выбран.</string>

@@ -1,0 +1,577 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReceiptCompare.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReceiptCompare.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..f72d185320bfe682d4d983bbca78e36cfdf3e825
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReceiptCompare.java
+@@ -0,0 +1,108 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import android.content.Context;
++import android.content.res.AssetFileDescriptor;
++import android.net.Uri;
++import android.os.CancellationSignal;
++import android.os.Handler;
++import android.os.Looper;
++import android.os.SystemClock;
++import io.safegram.plugins.SafePluginReceipt.Entry;
++import io.safegram.plugins.SafePluginReceipt.Match;
++import java.io.IOException;
++import java.io.InputStream;
++import java.util.concurrent.Executor;
++import java.util.function.Consumer;
++
++/** Foreground comparison only; no document I/O ever runs on the receipt store executor. */
++public final class SafePluginReceiptCompare {
++    private static final int BUDGET_MS = 4000;
++    private static final Handler UI = new Handler(Looper.getMainLooper());
++    private static final Executor READ = SafePluginReviewLifecycle.worker("safegram-receipt-read", false);
++    private static final Executor CANCEL = SafePluginReviewLifecycle.worker("safegram-receipt-cancel", false);
++    private final CancellationSignal signal = new CancellationSignal();
++    private final Object revision = SafePluginReceipts.comparisonRevision();
++    private final SafePluginReviewLifecycle window = new SafePluginReviewLifecycle(SystemClock.elapsedRealtime(), BUDGET_MS);
++    private final Runnable deadline = this::onDeadline;
++    private Consumer<Match> done;
++
++    private SafePluginReceiptCompare(Consumer<Match> done) { this.done = done; }
++
++    /** Main thread. Results are asynchronous; null invalidates a revoked or removed receipt's comparison. */
++    public static SafePluginReceiptCompare begin(Context context, Entry receipt, Uri document, Consumer<Match> done) {
++        SafePluginReceiptCompare operation = new SafePluginReceiptCompare(done);
++        Context app = context.getApplicationContext();
++        if (receipt == null || document == null || !"content".equals(document.getScheme())
++                || document.getAuthority() == null || document.getAuthority().isEmpty()) {
++            UI.post(() -> operation.finish(Match.UNAVAILABLE, false));
++        } else if (SafePluginReviewLifecycle.submit(READ, () -> operation.read(app, receipt, document))) {
++            UI.postDelayed(operation.deadline, operation.remaining());
++        } else {
++            UI.post(() -> operation.finish(Match.UNAVAILABLE, false));
++        }
++        return operation;
++    }
++
++    private long remaining() { return window.remaining(SystemClock.elapsedRealtime()); }
++
++    private void read(Context app, Entry receipt, Uri document) {
++        Match result = Match.UNAVAILABLE;
++        try {
++            if (!SafePluginReceipts.containsForComparison(app, receipt, revision)) {
++                UI.post(() -> finishRevoked());
++                return;
++            }
++        } catch (RuntimeException unavailable) {
++            UI.post(() -> finish(Match.UNAVAILABLE, false));
++            return;
++        }
++        if (remaining() > 0 && !signal.isCanceled()) {
++            try (AssetFileDescriptor file = app.getContentResolver().openAssetFileDescriptor(document, "r", signal)) {
++                if (file != null && remaining() > 0 && !signal.isCanceled()) {
++                    try (InputStream input = file.createInputStream()) {
++                        result = SafePluginReceipt.compareStream(receipt, input);
++                    }
++                }
++            } catch (IOException | RuntimeException unavailable) {
++                result = Match.UNAVAILABLE;
++            }
++        }
++        final Match checked = result;
++        UI.post(() -> finish(remaining() == 0 ? Match.UNAVAILABLE : checked, false));
++    }
++
++    private void onDeadline() {
++        if (done == null) return;
++        long wait = remaining();
++        if (wait > 0) UI.postDelayed(deadline, wait);
++        else finish(Match.UNAVAILABLE, true);
++    }
++
++    /** Main thread: release the UI/observer immediately, even if the provider ignores cancellation. */
++    public void cancel() { finish(null, true); }
++
++    private void finishRevoked() {
++        Consumer<Match> callback = takeCallback();
++        if (callback != null) callback.accept(null);
++    }
++
++    private Consumer<Match> takeCallback() {
++        Consumer<Match> callback = done;
++        done = null;
++        UI.removeCallbacks(deadline);
++        return callback;
++    }
++
++    private void finish(Match result, boolean cancel) {
++        Consumer<Match> callback = takeCallback();
++        if (callback == null) return;
++        if (cancel) {
++            SafePluginReviewLifecycle.submit(CANCEL, () -> {
++                try { signal.cancel(); } catch (RuntimeException ignored) {}
++            });
++        }
++        // Clear/removal on another screen also invalidates an earlier comparison.
++        if (result != null) callback.accept(revision == SafePluginReceipts.comparisonRevision() ? result : null);
++    }
++}
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReceipts.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReceipts.java
+index 7e715a930bd05fc607dd79670a7a696c6af66f4c..06895a2620eec1e42e4f35f5e1ee9d9fa8398bf7 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReceipts.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReceipts.java
+@@ -12,6 +12,9 @@ import java.util.List;
+ public final class SafePluginReceipts {
+     private static final String ENABLED = "enabled";
+     private static final String ENTRIES = "entries";
++    private static volatile Object comparisonRevision = new Object();
++
++    static Object comparisonRevision() { return comparisonRevision; }
+ 
+     private SafePluginReceipts() {}
+ 
+@@ -35,6 +38,7 @@ public final class SafePluginReceipts {
+         SharedPreferences preferences = prefs(context);
+         if (recording && enabled(preferences)) return;
+         preferences.edit().putBoolean(ENABLED, recording).remove(ENTRIES).apply();
++        comparisonRevision = new Object();
+     }
+ 
+     public static synchronized List<Entry> list(Context context) {
+@@ -42,14 +46,22 @@ public final class SafePluginReceipts {
+         return enabled(preferences) ? entries(preferences) : Collections.emptyList();
+     }
+ 
++    static synchronized boolean containsForComparison(Context context, Entry entry, Object revision) {
++        return revision == comparisonRevision && list(context).contains(entry);
++    }
++
+     public static synchronized boolean remove(Context context, Entry entry) {
+         List<Entry> remaining = new ArrayList<>(list(context));
+         if (!remaining.remove(entry)) return false;
+         prefs(context).edit().putString(ENTRIES, SafePluginReceiptCodec.write(remaining)).apply();
++        comparisonRevision = new Object();
+         return true;
+     }
+ 
+-    public static synchronized void clear(Context context) { prefs(context).edit().remove(ENTRIES).apply(); }
++    public static synchronized void clear(Context context) {
++        prefs(context).edit().remove(ENTRIES).apply();
++        comparisonRevision = new Object();
++    }
+ 
+     /** Host calls only after a successful, confirmed import; merely opening a file records nothing. */
+     public static synchronized boolean remember(Context context, Entry entry) {
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/provenance/SafeGramPluginProvenanceActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/provenance/SafeGramPluginProvenanceActivity.kt
+index 8db16401c72194261effdc15968e5dc6a932c1d6..2295023711bc867eb3103adfd744ef4033079774 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/provenance/SafeGramPluginProvenanceActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/provenance/SafeGramPluginProvenanceActivity.kt
+@@ -10,7 +10,7 @@ import android.view.View
+ import android.widget.LinearLayout
+ import io.safegram.SafeGramStrings.format
+ import io.safegram.SafeGramStrings.text
+-import io.safegram.plugins.SafePluginReceipt
++import io.safegram.plugins.SafePluginReceiptCompare
+ import io.safegram.plugins.SafePluginReceipt.Entry
+ import io.safegram.plugins.SafePluginReceipt.Match
+ import io.safegram.plugins.SafePluginReceipt.Origin
+@@ -20,7 +20,6 @@ import io.safegram.plugins.review.SafeGramReviewChrome
+ import org.telegram.messenger.AndroidUtilities
+ import org.telegram.messenger.R
+ import org.telegram.ui.ActionBar.AlertDialog
+-import java.io.IOException
+ import java.util.concurrent.Executors
+ 
+ /** Local provenance only. This screen cannot install a file, evaluate it or grant capabilities. */
+@@ -34,6 +33,7 @@ class SafeGramPluginProvenanceActivity : SafeGramRecipeShelfScreen() {
+     private var rows: LinearLayout? = null
+     private var snapshot: Snapshot? = null
+     private var comparison: Comparison? = null
++    private var documentRead: SafePluginReceiptCompare? = null
+     private var status: String? = null
+     private var busy = false
+ 
+@@ -47,13 +47,20 @@ class SafeGramPluginProvenanceActivity : SafeGramRecipeShelfScreen() {
+         refresh()
+     }
+ 
++    override fun onPause() {
++        cancelComparison()
++        super.onPause()
++    }
++
+     override fun clearViews() {
++        cancelComparison()
+         rows = null
+         super.clearViews()
+     }
+ 
+     override fun onFragmentDestroy() {
+         picker.clear()
++        cancelComparison()
+         rows = null
+         comparison = null
+         super.onFragmentDestroy()
+@@ -90,7 +97,8 @@ class SafeGramPluginProvenanceActivity : SafeGramRecipeShelfScreen() {
+             chrome.anchor(this, "refresh")
+             isEnabled = !locked()
+         })
+-        status?.let { intro.addView(notice(context, it)) }
++        (status ?: if (documentRead != null) text(R.string.SafeGramPluginReceiptChecking) else null)
++            ?.let { intro.addView(notice(context, it)) }
+         if (data != null) intro.addView(label(context, format(R.string.SafeGramPluginReceiptCount, data.entries.size)))
+         body.addView(intro)
+         if (data?.entries?.isEmpty() == true && !busy) {
+@@ -130,7 +138,7 @@ class SafeGramPluginProvenanceActivity : SafeGramRecipeShelfScreen() {
+                 chrome.action(this, true)
+                 chrome.anchor(this, "check:$anchor")
+                 contentDescription = format(R.string.SafeGramReviewReceiptControl, text(R.string.SafeGramPluginReceiptCheck), text(title), prefix)
+-                isEnabled = !locked()
++                isEnabled = !locked() && documentRead == null
+             })
+             item.addView(button(context, text(R.string.SafeGramPluginReceiptRemove), true) {
+                 confirmRemoval(entry)
+@@ -149,7 +157,10 @@ class SafeGramPluginProvenanceActivity : SafeGramRecipeShelfScreen() {
+ 
+     private fun refresh() {
+         local(R.string.SafeGramPluginReceiptLoading, ::read) { fresh ->
+-            if (fresh != null) snapshot = fresh
++            if (fresh != null) {
++                snapshot = fresh
++                if (!fresh.recording || comparison?.receipt?.let { it !in fresh.entries } == true) comparison = null
++            }
+         }
+     }
+ 
+@@ -164,6 +175,7 @@ class SafeGramPluginProvenanceActivity : SafeGramRecipeShelfScreen() {
+             .setMessage(text(if (enable) R.string.SafeGramPluginReceiptEnableConfirm else R.string.SafeGramPluginReceiptDisableConfirm))
+             .setNegativeButton(text(R.string.SafeGramPluginReceiptCancel), null)
+             .setPositiveButton(text(title)) { _, _ ->
++                if (!enable) cancelComparison()
+                 local(R.string.SafeGramPluginReceiptLoading, { app ->
+                     SafePluginReceipts.setRecording(app, enable)
+                     read(app)
+@@ -185,6 +197,7 @@ class SafeGramPluginProvenanceActivity : SafeGramRecipeShelfScreen() {
+             .setMessage(text(R.string.SafeGramPluginReceiptRemoveBody))
+             .setNegativeButton(text(R.string.SafeGramPluginReceiptCancel), null)
+             .setPositiveButton(text(R.string.SafeGramPluginReceiptRemove)) { _, _ ->
++                cancelComparison()
+                 local(R.string.SafeGramPluginReceiptLoading, { app ->
+                     val removed = SafePluginReceipts.remove(app, entry)
+                     Removal(read(app), removed)
+@@ -200,7 +213,7 @@ class SafeGramPluginProvenanceActivity : SafeGramRecipeShelfScreen() {
+     }
+ 
+     private fun chooseLocalFile(entry: Entry) {
+-        if (locked() || parentActivity == null || !picker.begin(entry)) return
++        if (locked() || documentRead != null || parentActivity == null || !picker.begin(entry)) return
+         comparison = null
+         status = null
+         render()
+@@ -240,17 +253,27 @@ class SafeGramPluginProvenanceActivity : SafeGramRecipeShelfScreen() {
+         compare(chosen, uri)
+     }
+ 
++    private fun cancelComparison() {
++        documentRead?.cancel()
++        documentRead = null
++    }
++
+     private fun compare(record: Entry, uri: Uri) {
+-        local(R.string.SafeGramPluginReceiptChecking, { app ->
+-            try {
+-                app.contentResolver.openInputStream(uri)?.use { SafePluginReceipt.compareStream(record, it) }
+-                    ?: Match.UNAVAILABLE
+-            } catch (_: IOException) {
+-                Match.UNAVAILABLE
+-            } catch (_: RuntimeException) {
+-                Match.UNAVAILABLE
++        val app = parentActivity?.applicationContext ?: return
++        if (documentRead != null || isFinished) return
++        documentRead = SafePluginReceiptCompare.begin(app, record, uri) { match ->
++            documentRead = null
++            if (!isFinished && rows != null) {
++                if (match == null) {
++                    comparison = null
++                    refresh()
++                } else if (snapshot?.entries?.contains(record) == true) {
++                    comparison = Comparison(record, match)
++                }
++                render()
+             }
+-        }) { result -> comparison = Comparison(record, result ?: Match.UNAVAILABLE) }
++        }
++        render()
+     }
+ 
+     private fun <T : Any> local(progress: Int, job: (Context) -> T, result: (T?) -> Unit) {
+diff --git a/Tools/safegram/receipt-compare-isolation-test/SafeReceiptCompareTest.java b/Tools/safegram/receipt-compare-isolation-test/SafeReceiptCompareTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..8cb0644ac29b5394d79008b34c8365dbd3dde7b2
+--- /dev/null
++++ b/Tools/safegram/receipt-compare-isolation-test/SafeReceiptCompareTest.java
+@@ -0,0 +1,152 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import android.content.*;
++import android.content.res.AssetFileDescriptor;
++import android.net.Uri;
++import android.os.*;
++import io.safegram.plugins.SafePluginReceipt.Entry;
++import io.safegram.plugins.SafePluginReceipt.Match;
++import java.util.*;
++import java.util.concurrent.*;
++import java.util.concurrent.atomic.AtomicInteger;
++
++public final class SafeReceiptCompareTest {
++    private static int checks;
++    private static final Entry RECORD = new Entry("fixture-receipt");
++    private static final Uri SELECTION = new Uri("content");
++
++    private static void check(boolean value, String message) {
++        checks++;
++        if (!value) throw new AssertionError(message);
++    }
++
++    private static void await(CountDownLatch gate) {
++        try {
++            if (!gate.await(3, TimeUnit.SECONDS)) throw new AssertionError("mock timed out");
++        } catch (InterruptedException error) {
++            throw new AssertionError(error);
++        }
++    }
++
++    private static void ui() throws Exception {
++        Runnable action = Handler.posted.poll(3, TimeUnit.SECONDS);
++        if (action == null) throw new AssertionError("missing synthetic UI event");
++        action.run();
++    }
++
++    private static void idleRead() throws Exception {
++        // A zero-queue pool can still be finishing the previous operation after it posts its outcome.
++        long until = java.lang.System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
++        while (java.lang.System.nanoTime() < until) {
++            if (Thread.getAllStackTraces().keySet().stream().anyMatch(t ->
++                    t.getName().equals("safegram-receipt-read") && t.getState() == Thread.State.TIMED_WAITING)) return;
++            Thread.sleep(5);
++        }
++        throw new AssertionError("read worker failed to drain");
++    }
++
++    private static final class Provider extends ContentResolver {
++        final CountDownLatch entered = new CountDownLatch(1), letReadReturn = new CountDownLatch(1);
++        final CountDownLatch cancelling = new CountDownLatch(1), letCancelReturn = new CountDownLatch(1);
++        final AtomicInteger opens = new AtomicInteger();
++
++        @Override public AssetFileDescriptor openAssetFileDescriptor(Uri u,String mode,CancellationSignal signal) {
++            opens.incrementAndGet();
++            signal.onCancel = () -> { cancelling.countDown(); await(letCancelReturn); };
++            entered.countDown();
++            await(letReadReturn); // Deliberately does not honor cancel until the fixture releases it.
++            return new AssetFileDescriptor();
++        }
++    }
++
++    private static Context recording(Provider provider) {
++        Context app = new Context();
++        app.resolver = provider;
++        SafePluginReceipts.setRecording(app, true);
++        check(SafePluginReceipts.remember(app, RECORD), "setup synthetic remembered receipt");
++        return app;
++    }
++
++    public static void main(String[] args) throws Exception {
++        ExecutorService receiptStore = Executors.newSingleThreadExecutor();
++        try {
++            Provider blocked = new Provider();
++            Context app = recording(blocked);
++            List<Match> first = new ArrayList<>(), busy = new ArrayList<>();
++            SafePluginReceiptCompare.begin(app, RECORD, SELECTION, first::add);
++            await(blocked.entered);
++            check(Handler.timers.size() == 1, "one UI lease while provider read is blocked");
++            SafePluginReceiptCompare.begin(app, RECORD, SELECTION, busy::add);
++            check(busy.isEmpty(), "busy answer never reenters initiating UI");
++            ui();
++            check(busy.equals(List.of(Match.UNAVAILABLE)) && blocked.opens.get() == 1,
++                    "busy reader neither opens second provider nor queues a read");
++
++            SystemClock.now = 4000;
++            Handler.timers.remove().run();
++            await(blocked.cancelling);
++            check(first.equals(List.of(Match.UNAVAILABLE)), "timeout releases UI despite blocked read and cancellation");
++            check(receiptStore.submit(() -> {
++                SafePluginReceipts.setRecording(app, false);
++                return !SafePluginReceipts.isRecording(app) && SafePluginReceipts.list(app).isEmpty();
++            }).get(1, TimeUnit.SECONDS), "disable-and-clear finishes even while both provider workers are blocked");
++
++            blocked.letReadReturn.countDown();
++            ui();
++            check(first.size() == 1, "provider completion after deadline never publishes again");
++            blocked.letCancelReturn.countDown();
++            idleRead();
++
++            Provider removed = new Provider();
++            Context replaced = recording(removed);
++            List<Match> revoked = new ArrayList<>();
++            SafePluginReceiptCompare.begin(replaced, RECORD, SELECTION, revoked::add);
++            await(removed.entered);
++            check(receiptStore.submit(() -> SafePluginReceipts.remove(replaced, RECORD)).get(1, TimeUnit.SECONDS),
++                    "explicit removal reaches app store before blocked comparison returns");
++            removed.letReadReturn.countDown();
++            ui();
++            check(revoked.size() == 1 && revoked.get(0) == null, "in-flight revoked record publishes no verdict");
++            idleRead();
++
++            List<Match> stale = new ArrayList<>();
++            SafePluginReceiptCompare.begin(replaced, RECORD, SELECTION, stale::add);
++            ui();
++            check(stale.size() == 1 && stale.get(0) == null && removed.opens.get() == 1,
++                    "already removed receipt does not reopen the provider");
++            idleRead();
++
++            Provider ownerCancelled = new Provider();
++            Context active = recording(ownerCancelled);
++            List<Match> ignored = new ArrayList<>();
++            SafePluginReceiptCompare lease = SafePluginReceiptCompare.begin(active, RECORD, SELECTION, ignored::add);
++            await(ownerCancelled.entered);
++            lease.cancel();
++            check(Handler.timers.isEmpty(), "manual cancel releases timer without waiting");
++            ownerCancelled.letReadReturn.countDown();
++            ownerCancelled.letCancelReturn.countDown();
++            ui();
++            check(ignored.isEmpty(), "cancelled foreground presenter never receives late result");
++            idleRead();
++
++            Provider healthy = new Provider();
++            Context fresh = recording(healthy);
++            List<Match> result = new ArrayList<>();
++            healthy.letReadReturn.countDown();
++            SafePluginReceiptCompare.begin(fresh, RECORD, SELECTION, result::add);
++            ui();
++            check(result.equals(List.of(Match.MATCH)), "same synthetic fingerprint comparison still works");
++            idleRead();
++
++            List<Match> invalid = new ArrayList<>();
++            SafePluginReceiptCompare.begin(fresh, RECORD, new Uri("file"), invalid::add);
++            ui();
++            check(invalid.equals(List.of(Match.UNAVAILABLE)) && healthy.opens.get() == 1,
++                    "ordinary provider selection boundary kept intact");
++            System.out.println("SafeGram receipt comparison isolation: " + checks + " checks passed");
++        } finally {
++            receiptStore.shutdownNow();
++        }
++    }
++}
+diff --git a/Tools/safegram/receipt-compare-isolation-test/check.py b/Tools/safegram/receipt-compare-isolation-test/check.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..d58d3a4a1480abc5d6b3e41c6d629790e0b2fec7
+--- /dev/null
++++ b/Tools/safegram/receipt-compare-isolation-test/check.py
+@@ -0,0 +1,110 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-3.0-or-later
++"""No real documents, providers or account data enter these host tests."""
++from pathlib import Path
++import shutil
++import subprocess
++import tempfile
++
++FAKES = {
++    "android.os.Looper": "public class Looper { public static Looper getMainLooper() { return new Looper(); } }",
++    "android.os.SystemClock": "public class SystemClock { public static volatile long now; public static long elapsedRealtime(){return now;} }",
++    "android.os.CancellationSignal": """
++public class CancellationSignal {
++    private volatile boolean cancelled;
++    public Runnable onCancel;
++    public boolean isCanceled() { return cancelled; }
++    public void cancel() { cancelled=true; if(onCancel!=null) onCancel.run(); }
++}""",
++    "android.os.Handler": """
++import java.util.concurrent.*;
++public class Handler {
++    public static final BlockingQueue<Runnable> posted=new LinkedBlockingQueue<>();
++    public static final ConcurrentLinkedQueue<Runnable> timers=new ConcurrentLinkedQueue<>();
++    public Handler(Looper loop) {}
++    public boolean post(Runnable task) { return posted.add(task); }
++    public boolean postDelayed(Runnable task,long ignored) { return timers.add(task); }
++    public void removeCallbacks(Runnable task) { timers.remove(task); }
++}""",
++    "android.net.Uri": """
++public class Uri {
++    public final String scheme;
++    public Uri(String scheme) { this.scheme=scheme; }
++    public String getScheme() { return scheme; }
++    public String getAuthority() { return "fixture"; }
++}""",
++    "android.content.res.AssetFileDescriptor": """
++import java.io.*;
++public class AssetFileDescriptor implements Closeable {
++    public InputStream createInputStream() throws IOException { return new ByteArrayInputStream(new byte[]{42}); }
++    public void close() {}
++}""",
++    "android.content.ContentResolver": """
++import android.content.res.AssetFileDescriptor;
++import android.net.Uri;
++import android.os.CancellationSignal;
++import java.io.*;
++public class ContentResolver {
++    public AssetFileDescriptor openAssetFileDescriptor(Uri u,String m,CancellationSignal signal) throws IOException {
++        throw new IOException("mock providers are required");
++    }
++}""",
++    "android.content.Context": """
++public class Context {
++    public static final int MODE_PRIVATE=0;
++    private final SharedPreferences prefs=new SharedPreferences();
++    public ContentResolver resolver;
++    public Context getApplicationContext() { return this; }
++    public ContentResolver getContentResolver() { return resolver; }
++    public SharedPreferences getSharedPreferences(String n,int m) { return prefs; }
++}""",
++    "android.content.SharedPreferences": """
++import java.util.concurrent.*;
++public class SharedPreferences {
++    private final ConcurrentHashMap<String,Object> data=new ConcurrentHashMap<>();
++    public boolean getBoolean(String k,boolean d) { return (Boolean)data.getOrDefault(k,d); }
++    public String getString(String k,String d) { return (String)data.getOrDefault(k,d); }
++    public Editor edit() { return new Editor(); }
++    public class Editor {
++        public Editor putString(String k,String v) { data.put(k,v); return this; }
++        public Editor putBoolean(String k,boolean v) { data.put(k,v); return this; }
++        public Editor remove(String k) { data.remove(k); return this; }
++        public void apply() {}
++    }
++}""",
++    "io.safegram.plugins.SafePluginReceipt": """
++import java.io.*;
++public class SafePluginReceipt {
++    public record Entry(String dummy) {}
++    public enum Match { MATCH, MISMATCH, UNAVAILABLE }
++    public static Match compareStream(Entry e, InputStream input) {
++        try { return input.read() == 42 ? Match.MATCH : Match.MISMATCH; }
++        catch (IOException unavailable) { return Match.UNAVAILABLE; }
++    }
++}""",
++    "io.safegram.plugins.SafePluginReceiptCodec": """
++import java.util.*;
++import io.safegram.plugins.SafePluginReceipt.Entry;
++public class SafePluginReceiptCodec {
++    static List<Entry> read(String s) { return s==null || s.isEmpty() ? List.of() : List.of(new Entry(s)); }
++    static String write(List<Entry> old) { return old.isEmpty() ? "" : old.get(0).dummy(); }
++    static List<Entry> prepend(List<Entry> old,Entry entry) { return List.of(entry); }
++}""",
++}
++
++here = Path(__file__).resolve().parent
++plugins = here.parents[2] / "TMessagesProj/src/main/java/io/safegram/plugins"
++with tempfile.TemporaryDirectory(prefix="safegram-receipt-compare-") as directory:
++    tmp = Path(directory)
++    sources = []
++    for name, code in FAKES.items():
++        file = tmp / (name.replace(".", "/") + ".java")
++        file.parent.mkdir(parents=True, exist_ok=True)
++        file.write_text("package " + name.rsplit(".", 1)[0] + ";\n" + code)
++        sources.append(file)
++    names = ["SafePluginReceiptCompare", "SafePluginReceipts", "SafePluginReviewLifecycle"]
++    sources += [plugins / (name + ".java") for name in names]
++    sources += [here / "SafeReceiptCompareTest.java"]
++    compiler = [shutil.which("javac")] if shutil.which("javac") else ["java", "-m", "jdk.compiler/com.sun.tools.javac.Main"]
++    subprocess.run(compiler + ["-encoding", "UTF-8", "-d", tmp] + sources, check=True)
++    subprocess.run(["java", "-cp", tmp, "io.safegram.plugins.SafeReceiptCompareTest"], check=True)
