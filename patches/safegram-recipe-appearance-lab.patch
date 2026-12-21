@@ -1,0 +1,3703 @@
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -69,7 +69,7 @@
+     enum class PreferenceItem {
+         STYLE, INVENTORY, IMPORT, REMOVE_HOOKS, GRANT_HOOKS, REVOKE_HOOKS, SCREENS, DRAFTS, VISUAL,
+         REMOVE_DRAFTS, REMOVE_VISUAL, CHECK_LOCAL, CHECK_PYTHON, CHECK_DEX, REMOVE_RUNTIME,
+-        DEVELOPER, DIAGNOSTICS, WALLPAPER_PICK, WALLPAPER_REMOVE, REVOKE_DRAFTS, REVOKE_VISUAL, CATALOG;
++        DEVELOPER, DIAGNOSTICS, WALLPAPER_PICK, WALLPAPER_REMOVE, REVOKE_DRAFTS, REVOKE_VISUAL, CATALOG, EXPLORER, RECIPE_EDITOR, PERMISSION_HISTORY;
+         val id: Int get() = ordinal + 1
+     }
+ 
+@@ -157,6 +157,9 @@
+         items.add(uButton(PreferenceItem.INVENTORY, safeString(R.string.SafeGramCheckPlugins),
+             R.drawable.outline_shield_check))
+         items.add(uButton(PreferenceItem.CATALOG, safeString(R.string.SafeGramCatalogTitle), R.drawable.outline_shield_check))
++        items.add(uButton(PreferenceItem.EXPLORER, safeString(R.string.SafeGramExplorerTitle), R.drawable.outline_shield_check))
++        items.add(uButton(PreferenceItem.RECIPE_EDITOR, safeString(R.string.SafeGramRecipeEditorTitle), R.drawable.msg_openin))
++        items.add(uButton(PreferenceItem.PERMISSION_HISTORY, safeString(R.string.SafeGramPermissionHistoryTitle), R.drawable.outline_shield_check))
+         parentActivity?.let { activity ->
+             val screens = CenterPack(SafeHookUi.configured(activity), SafeHookUi.enabled(activity))
+             val snapshots = listOf(Group.DRAFT, Group.VISUAL).associateWith { SafeAbilityGrants.snapshot(activity, it) }
+@@ -312,6 +315,18 @@
+             PreferenceItem.CHECK_LOCAL.id -> return runtimeCheck.prompt(Mode.LOCAL)
+             PreferenceItem.CHECK_PYTHON.id -> return runtimeCheck.prompt(Mode.PYTHON)
+             PreferenceItem.CHECK_DEX.id -> return runtimeCheck.prompt(Mode.DEX)
++            PreferenceItem.EXPLORER.id -> {
++                presentFragment(io.safegram.plugins.explorer.SafeGramCapabilityExplorerActivity())
++                return
++            }
++            PreferenceItem.RECIPE_EDITOR.id -> {
++                presentFragment(io.safegram.plugins.recipe.SafeGramRecipeEditorActivity())
++                return
++            }
++            PreferenceItem.PERMISSION_HISTORY.id -> {
++                presentFragment(io.safegram.plugins.history.SafeGramPermissionHistoryActivity())
++                return
++            }
+             PreferenceItem.CATALOG.id -> {
+                 presentFragment(io.safegram.plugins.catalog.SafeGramCatalogActivity())
+                 return
+--- /dev/null
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AccessibilityPreviewActivity.kt
+@@ -0,0 +1,247 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package com.exteragram.messenger.preferences.appearance
++
++import android.animation.Animator
++import android.animation.AnimatorListenerAdapter
++import android.animation.ValueAnimator
++import android.content.Context
++import android.content.res.ColorStateList
++import android.graphics.Color
++import android.graphics.Typeface
++import android.graphics.drawable.GradientDrawable
++import android.graphics.drawable.RippleDrawable
++import android.os.Build
++import android.provider.Settings
++import android.util.TypedValue
++import android.view.Gravity
++import android.view.View
++import android.view.accessibility.AccessibilityManager
++import android.widget.Button
++import android.widget.LinearLayout
++import android.widget.ScrollView
++import android.widget.Switch
++import android.widget.TextView
++import androidx.core.view.ViewCompat
++import io.safegram.SafeGramStrings.text as safeString
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.ActionBar
++import org.telegram.ui.ActionBar.BaseFragment
++import org.telegram.ui.ActionBar.Theme
++
++/**
++ * Offline rehearsal with fictional messages. The controls affect only this fragment,
++ * do not use plugins or Telegram messages, and are reset when the preview is closed.
++ */
++class AccessibilityPreviewActivity : BaseFragment() {
++    private var expanded = false
++    private var strongContrast = false
++    private var shift: ValueAnimator? = null
++
++    override fun createView(context: Context): View {
++        val title = safeString(R.string.safegram_accessibility_preview_title)
++        actionBar.apply {
++            setTitle(title)
++            setBackButtonImage(R.drawable.ic_ab_back)
++            setCastShadows(false)
++            setActionBarMenuOnItemClick(object : ActionBar.ActionBarMenuOnItemClick() {
++                override fun onItemClick(id: Int) {
++                    if (id == -1) finishFragment()
++                }
++            })
++        }
++
++        val content = column(context).apply {
++            setPaddingRelative(dp(16), dp(16), dp(16), dp(28))
++        }
++        val intro = label(context, R.string.safegram_accessibility_preview_intro, 15f)
++        content.addView(intro, row())
++        val controlsHeading = heading(context, R.string.safegram_accessibility_preview_controls)
++        content.addView(controlsHeading, row(top = 24, bottom = 9))
++
++        val controls = column(context).apply {
++            setPaddingRelative(dp(14), dp(4), dp(14), dp(4))
++        }
++        val largeText = toggle(context, R.string.safegram_accessibility_preview_large_text, expanded)
++        val highContrast = toggle(context, R.string.safegram_accessibility_preview_contrast, strongContrast)
++        controls.addView(largeText, row())
++        controls.addView(highContrast, row())
++        content.addView(controls, row())
++
++        val sampleHeading = heading(context, R.string.safegram_accessibility_preview_chat)
++        content.addView(sampleHeading, row(top = 24, bottom = 9))
++        val sample = column(context).apply {
++            setPaddingRelative(dp(14), dp(12), dp(14), dp(12))
++        }
++        val conversationTitle = label(context, R.string.safegram_accessibility_preview_chat_name, 14f)
++        sample.addView(conversationTitle, row(bottom = 8))
++        val incoming = label(context, R.string.safegram_accessibility_preview_incoming, 16f)
++        val outgoing = label(context, R.string.safegram_accessibility_preview_outgoing, 16f)
++        incoming.setPaddingRelative(dp(12), dp(10), dp(12), dp(10))
++        outgoing.setPaddingRelative(dp(12), dp(10), dp(12), dp(10))
++        sample.addView(incoming, bubble(end = false))
++        sample.addView(outgoing, bubble(end = true))
++        content.addView(sample, row())
++
++        val motionHeading = heading(context, R.string.safegram_accessibility_preview_motion)
++        content.addView(motionHeading, row(top = 24, bottom = 9))
++        val motionHint = label(context, R.string.safegram_accessibility_preview_motion_hint, 14f)
++        content.addView(motionHint, row(bottom = 8))
++        val play = Button(context).apply {
++            text = safeString(R.string.safegram_accessibility_preview_play)
++            isAllCaps = false
++            setSingleLine(false)
++            maxLines = Int.MAX_VALUE
++            minimumHeight = dp(52)
++            setPaddingRelative(dp(16), dp(10), dp(16), dp(10))
++        }
++        content.addView(play, row())
++        val motionStatus = TextView(context).apply {
++            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
++            visibility = View.GONE
++            ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
++        }
++        content.addView(motionStatus, row(top = 8))
++
++        val root = object : ScrollView(context), Theme.Colorable {
++            override fun updateColors() {
++                val surface = opaque(Theme.key_windowBackgroundWhite)
++                val background = opaque(Theme.key_windowBackgroundGray)
++                val accent = opaque(Theme.key_windowBackgroundWhiteBlueText4)
++                val text = opaque(Theme.key_windowBackgroundWhiteBlackText)
++                setBackgroundColor(background)
++                val backgroundInk = AccessibilityPreviewStyle.ink(background, text)
++                listOf(intro, controlsHeading, sampleHeading, motionHeading, motionHint, motionStatus).forEach {
++                    it.setTextColor(backgroundInk)
++                }
++                controls.background = rounded(surface, 20)
++                val controlInk = AccessibilityPreviewStyle.ink(surface, text)
++                largeText.setTextColor(controlInk)
++                highContrast.setTextColor(controlInk)
++                val buttonColor = AccessibilityPreviewStyle.ink(background, accent)
++                val buttonInk = AccessibilityPreviewStyle.ink(buttonColor, Color.WHITE)
++                play.setTextColor(buttonInk)
++                play.background = RippleDrawable(ColorStateList.valueOf(0x33808080), rounded(buttonColor, 16), null)
++
++                val palette = AccessibilityPreviewStyle.palette(surface, accent, text, strongContrast)
++                conversationTitle.setTextColor(palette.labelInk)
++                sample.background = rounded(palette.surface, 20, palette.outline)
++                incoming.background = rounded(palette.incoming, 16, palette.outline)
++                outgoing.background = rounded(palette.outgoing, 16, palette.outline)
++                incoming.setTextColor(palette.incomingInk)
++                outgoing.setTextColor(palette.outgoingInk)
++            }
++        }
++        root.isFillViewport = true
++        root.addView(content, ScrollView.LayoutParams(ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT))
++        root.updateColors()
++
++        fun updateTypography() {
++            val style = AccessibilityPreviewStyle.type(expanded)
++            listOf(incoming, outgoing).forEach { view ->
++                // SP honors Android's font scale. Both bubbles wrap; neither has a fixed height.
++                view.setTextSize(TypedValue.COMPLEX_UNIT_SP, style.sizeSp)
++                view.setLineSpacing(AndroidUtilities.dp(style.extraLineDp).toFloat(), 1f)
++                view.letterSpacing = style.letterSpacingEm
++            }
++        }
++        updateTypography()
++
++        largeText.setOnCheckedChangeListener { _, enabled ->
++            expanded = enabled
++            updateTypography()
++        }
++        highContrast.setOnCheckedChangeListener { _, enabled ->
++            strongContrast = enabled
++            root.updateColors()
++        }
++        play.setOnClickListener {
++            shift?.cancel()
++            if (!motionAllowed(context)) {
++                motionStatus.visibility = View.VISIBLE
++                motionStatus.text = safeString(R.string.safegram_accessibility_preview_motion_disabled)
++            } else {
++                motionStatus.visibility = View.GONE
++                // Move the bubble only. No focus moves, fades of text, layout shifts or repetition.
++                shift = ValueAnimator.ofFloat(0f, -dp(4).toFloat(), 0f).apply {
++                    duration = 270
++                    addUpdateListener { outgoing.translationY = it.animatedValue as Float }
++                    // Reset on cancellation (pause, repeat tap, theme/layout recreation).
++                    addListener(object : AnimatorListenerAdapter() {
++                        override fun onAnimationEnd(animation: Animator) {
++                            outgoing.translationY = 0f
++                        }
++                    })
++                    start()
++                }
++            }
++        }
++
++        fragmentView = root
++        return root
++    }
++
++    override fun onPause() {
++        shift?.cancel()
++        shift = null
++        super.onPause()
++    }
++
++    override fun clearViews() {
++        shift?.cancel()
++        shift = null
++        super.clearViews()
++    }
++
++    private fun motionAllowed(context: Context): Boolean {
++        val manager = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
++        val allowsMotion = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
++            ValueAnimator.areAnimatorsEnabled()
++        } else {
++            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
++        }
++        return AccessibilityPreviewStyle.mayAnimate(allowsMotion, manager?.isTouchExplorationEnabled == true)
++    }
++
++    private fun toggle(context: Context, title: Int, checked: Boolean) = Switch(context).apply {
++        text = safeString(title)
++        textSize = 16f
++        isChecked = checked
++        minHeight = dp(52)
++        switchPadding = dp(12)
++        setPaddingRelative(0, dp(10), 0, dp(10))
++    }
++
++    private fun column(context: Context) = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
++
++    private fun heading(context: Context, title: Int) = label(context, title, 17f).apply {
++        setTypeface(typeface, Typeface.BOLD)
++        ViewCompat.setAccessibilityHeading(this, true)
++    }
++
++    private fun label(context: Context, title: Int, size: Float) = TextView(context).apply {
++        text = safeString(title)
++        setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
++        gravity = Gravity.START
++    }
++
++    private fun row(top: Int = 0, bottom: Int = 0) =
++        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
++            topMargin = dp(top)
++            bottomMargin = dp(bottom)
++        }
++
++    private fun bubble(end: Boolean) = row(top = 4, bottom = 4).apply {
++        marginStart = dp(if (end) 22 else 0)
++        marginEnd = dp(if (end) 0 else 22)
++    }
++
++    private fun rounded(color: Int, radius: Int, outline: Int? = null) = GradientDrawable().apply {
++        cornerRadius = dp(radius).toFloat()
++        setColor(color)
++        outline?.let { setStroke(dp(1), it) }
++    }
++
++    private fun opaque(themeKey: Int) = getThemedColor(themeKey) or -16777216
++    private fun dp(value: Int) = AndroidUtilities.dp(value.toFloat())
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AccessibilityPreviewStyle.kt
+@@ -0,0 +1,78 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package com.exteragram.messenger.preferences.appearance
++
++import kotlin.math.max
++import kotlin.math.min
++import kotlin.math.pow
++import kotlin.math.roundToInt
++
++/** Value-only model for the demo. Its output is never applied to SafeGram settings. */
++internal object AccessibilityPreviewStyle {
++    private const val BLACK = -16777216
++    private const val WHITE = -1
++    private const val ORDINARY_RATIO = 4.5
++
++    data class Typography(val sizeSp: Float, val extraLineDp: Float, val letterSpacingEm: Float)
++    data class Palette(
++        val surface: Int,
++        val outgoing: Int,
++        val incoming: Int,
++        val outgoingInk: Int,
++        val incomingInk: Int,
++        val labelInk: Int,
++        val outline: Int?,
++    )
++
++    fun type(expanded: Boolean): Typography = if (expanded) {
++        Typography(20f, 4f, 0.02f)
++    } else {
++        Typography(16f, 1f, 0f)
++    }
++
++    fun palette(background: Int, accent: Int, text: Int, strong: Boolean): Palette {
++        val surface = opaque(background)
++        if (strong) {
++            val backgroundColor = if (luminance(surface) > 0.179) WHITE else BLACK
++            val foreground = if (backgroundColor == WHITE) BLACK else WHITE
++            return Palette(backgroundColor, backgroundColor, backgroundColor, foreground, foreground, foreground, foreground)
++        }
++        val outgoing = blend(surface, accent, 0.20)
++        val incoming = blend(surface, ink(surface, text), 0.075)
++        val label = ink(surface, blend(text, surface, 0.24))
++        return Palette(surface, outgoing, incoming, ink(outgoing, text), ink(incoming, text), label, null)
++    }
++
++    fun ink(background: Int, preferred: Int): Int {
++        val color = opaque(preferred)
++        if (contrast(color, background) >= ORDINARY_RATIO) return color
++        return if (contrast(BLACK, background) >= contrast(WHITE, background)) BLACK else WHITE
++    }
++
++    fun contrast(a: Int, b: Int): Double {
++        val aa = luminance(a)
++        val bb = luminance(b)
++        return (max(aa, bb) + 0.05) / (min(aa, bb) + 0.05)
++    }
++
++    fun mayAnimate(platformEnabled: Boolean, touchExplorationEnabled: Boolean): Boolean =
++        platformEnabled && !touchExplorationEnabled
++
++    private fun blend(from: Int, to: Int, fraction: Double): Int {
++        fun channel(shift: Int): Int {
++            val a = from ushr shift and 255
++            val b = to ushr shift and 255
++            return (a + (b - a) * fraction).roundToInt()
++        }
++        return BLACK or (channel(16) shl 16) or (channel(8) shl 8) or channel(0)
++    }
++
++    private fun opaque(color: Int): Int = color or BLACK
++
++    private fun luminance(color: Int): Double {
++        fun linear(shift: Int): Double {
++            val value = (color ushr shift and 255) / 255.0
++            return if (value <= 0.04045) value / 12.92 else ((value + 0.055) / 1.055).pow(2.4)
++        }
++        return 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
++    }
++}
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AppearancePreferencesActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AppearancePreferencesActivity.kt
+@@ -101,7 +101,9 @@
+         NEW_PLAYER_STYLE,
+         SAFEGRAM_SLIDER_ANNOUNCEMENT,
+         REDUCED_TRANSPARENCY,
+-        SAFEGRAM_FOLDER_STUDIO;
++        SAFEGRAM_FOLDER_STUDIO,
++        ACCESSIBILITY_PREVIEW,
++        APPEARANCE_PROFILES;
+ 
+         val id: Int = ordinal + 1
+     }
+@@ -212,6 +214,8 @@
+         items.add(UItem.asCustom(AppearanceItem.FOLDERS_PREVIEW.id, filterTabsPreviewCell))
+         items.add(uButton(AppearanceItem.SAFEGRAM_FOLDER_STUDIO,
+             io.safegram.SafeGramStrings.text(R.string.sg_folders_title), linkAlias = "safegramFolderStudio"))
++        items.add(uButton(AppearanceItem.APPEARANCE_PROFILES, safeString(R.string.sg_profiles_title),
++            linkAlias = "safegramAppearanceProfiles"))
+         items.add(uButton(AppearanceItem.TAB_TITLE, getString(R.string.TabTitleStyle), value = tabIconsOptions[TabIconsMode.entries.indexOf(tabIcons)], linkAlias = "tabTitleStyle"))
+         items.add(uButton(AppearanceItem.TAB_COUNTER, getString(R.string.TabCounter), value = tabCounterModes[tabCounterMode.ordinal], linkAlias = "tabCounter"))
+         items.add(uCheck(AppearanceItem.HIDE_ALL_CHATS, LocaleController.formatString(R.string.HideAllChats, getString(R.string.FilterAllChats)), hideAllChats, linkAlias = "hideAllChats"))
+@@ -251,6 +255,9 @@
+     }
+ 
+     private fun fillAccessibilityPane(items: ArrayList<UItem>) {
++        items.add(uButton(AppearanceItem.ACCESSIBILITY_PREVIEW, safeString(R.string.safegram_accessibility_preview_title),
++            subtext = safeString(R.string.safegram_accessibility_preview_summary), searchable = false))
++        items.add(UItem.asShadow())
+         items.add(UItem.asHeader(safeString(R.string.safegram_comfort_display)))
+         items.add(comfortControl(AppearanceItem.USE_SYSTEM_FONTS))
+         items.add(comfortControl(AppearanceItem.REDUCED_TRANSPARENCY))
+@@ -300,6 +307,10 @@
+         if (item.id <= 0 || item.id > AppearanceItem.entries.size) return
+         val clickedItem = AppearanceItem.entries[item.id - 1]
+         when (clickedItem) {
++            AppearanceItem.APPEARANCE_PROFILES -> presentFragment(io.safegram.appearance.AppearanceProfilesActivity())
++
++            AppearanceItem.ACCESSIBILITY_PREVIEW -> presentFragment(AccessibilityPreviewActivity())
++
+             AppearanceItem.SAFEGRAM_FOLDER_STUDIO ->
+                 io.safegram.appearance.FolderStyleDialog.show(this) { listView.adapter?.update(false) }
+ 
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceProfile.java
+@@ -0,0 +1,95 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.appearance;
++
++import java.text.Normalizer;
++import java.util.Locale;
++import java.util.Objects;
++
++/** Only local display preferences. No preference keys or account objects are accepted. */
++public final class AppearanceProfile {
++    public static final int MAX_NAME_CODE_POINTS = 32;
++
++    public final String name;
++    public final Style style;
++
++    public AppearanceProfile(String name, Style style) {
++        this.name = validateName(name);
++        this.style = Objects.requireNonNull(style);
++    }
++
++    public static String validateName(String raw) {
++        if (raw == null || raw.length() > MAX_NAME_CODE_POINTS * 4) throw new IllegalArgumentException("name");
++        String name = Normalizer.normalize(raw, Normalizer.Form.NFC);
++        if (name.isEmpty() || name.charAt(0) == ' ' || name.charAt(name.length() - 1) == ' '
++                || name.codePointCount(0, name.length()) > MAX_NAME_CODE_POINTS) {
++            throw new IllegalArgumentException("name");
++        }
++        boolean letterOrDigit = false;
++        boolean markMayFollow = false;
++        for (int offset = 0; offset < name.length(); ) {
++            int cp = name.codePointAt(offset);
++            offset += Character.charCount(cp);
++            if (Character.isLetterOrDigit(cp)) {
++                // Reject Hangul filler characters that are classified as letters.
++                if (cp == 0x115f || cp == 0x1160 || cp == 0x3164 || cp == 0xffa0) {
++                    throw new IllegalArgumentException("name");
++                }
++                letterOrDigit = markMayFollow = true;
++                continue;
++            }
++            int type = Character.getType(cp);
++            boolean mark = type == Character.NON_SPACING_MARK || type == Character.COMBINING_SPACING_MARK;
++            if (mark && markMayFollow && cp != 0x034f && !(cp >= 0xfe00 && cp <= 0xfe0f)
++                    && !(cp >= 0xe0100 && cp <= 0xe01ef)) continue;
++            if (cp != ' ' && cp != '.' && cp != '_' && cp != '-' && cp != '(' && cp != ')') {
++                throw new IllegalArgumentException("name");
++            }
++            markMayFollow = false;
++        }
++        if (!letterOrDigit) throw new IllegalArgumentException("name");
++        return name;
++    }
++
++    static String key(String name) {
++        return Normalizer.normalize(name.toLowerCase(Locale.ROOT), Normalizer.Form.NFC);
++    }
++
++    @Override public boolean equals(Object other) {
++        if (!(other instanceof AppearanceProfile)) return false;
++        AppearanceProfile p = (AppearanceProfile) other;
++        return name.equals(p.name) && style.equals(p.style);
++    }
++
++    @Override public int hashCode() { return Objects.hash(name, style); }
++
++    public static final class Style {
++        public final FolderStyleDraft.Labels labels;
++        public final FolderStyleDraft.Counts counts;
++        public final boolean centerTitle;
++        public final boolean hideNavigationLabels;
++        public final boolean modernChatHeader;
++        public final boolean modernBottomNavigation;
++
++        public Style(FolderStyleDraft.Labels labels, FolderStyleDraft.Counts counts, boolean centerTitle,
++                boolean hideNavigationLabels, boolean modernChatHeader, boolean modernBottomNavigation) {
++            this.labels = Objects.requireNonNull(labels);
++            this.counts = Objects.requireNonNull(counts);
++            this.centerTitle = centerTitle;
++            this.hideNavigationLabels = hideNavigationLabels;
++            this.modernChatHeader = modernChatHeader;
++            this.modernBottomNavigation = modernBottomNavigation;
++        }
++
++        @Override public boolean equals(Object other) {
++            if (!(other instanceof Style)) return false;
++            Style s = (Style) other;
++            return labels == s.labels && counts == s.counts && centerTitle == s.centerTitle
++                && hideNavigationLabels == s.hideNavigationLabels && modernChatHeader == s.modernChatHeader
++                && modernBottomNavigation == s.modernBottomNavigation;
++        }
++
++        @Override public int hashCode() {
++            return Objects.hash(labels, counts, centerTitle, hideNavigationLabels, modernChatHeader, modernBottomNavigation);
++        }
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceProfileCodec.java
+@@ -0,0 +1,145 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.appearance;
++
++import java.io.ByteArrayOutputStream;
++import java.io.IOException;
++import java.io.InputStream;
++import java.nio.ByteBuffer;
++import java.nio.charset.CharacterCodingException;
++import java.nio.charset.CodingErrorAction;
++import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.HashSet;
++import java.util.List;
++import java.util.Set;
++
++/** Versioned, bounded and inert backup data. The import source is never executed. */
++public final class AppearanceProfileCodec {
++    public static final int MAX_PROFILES = 12;
++    public static final int MAX_BYTES = 4096;
++    public static final String FILE_EXTENSION = ".sgappearance";
++    private static final String HEADER = "safegram-appearance-v1";
++    private static final int RECORD_LINES = 7;
++
++    private AppearanceProfileCodec() {}
++
++    public static byte[] encode(List<AppearanceProfile> profiles) {
++        if (profiles == null || profiles.isEmpty() || profiles.size() > MAX_PROFILES) throw bad("count");
++        Set<String> names = new HashSet<>();
++        StringBuilder output = new StringBuilder(HEADER).append('\n');
++        for (AppearanceProfile p : profiles) {
++            if (p == null || !names.add(AppearanceProfile.key(p.name))) throw bad("duplicate name");
++            AppearanceProfile.Style s = p.style;
++            output.append("name=").append(p.name).append('\n')
++                .append("folder_labels=").append(labelId(s.labels)).append('\n')
++                .append("folder_counts=").append(countId(s.counts)).append('\n')
++                .append("center_title=").append(bit(s.centerTitle)).append('\n')
++                .append("hide_nav_labels=").append(bit(s.hideNavigationLabels)).append('\n')
++                .append("modern_chat_header=").append(bit(s.modernChatHeader)).append('\n')
++                .append("modern_bottom_nav=").append(bit(s.modernBottomNavigation)).append('\n');
++        }
++        byte[] bytes = output.toString().getBytes(StandardCharsets.UTF_8);
++        if (bytes.length > MAX_BYTES) throw bad("size");
++        return bytes;
++    }
++
++    public static List<AppearanceProfile> read(InputStream input) throws IOException {
++        byte[] buf = new byte[512];
++        ByteArrayOutputStream collector = new ByteArrayOutputStream();
++        while (collector.size() <= MAX_BYTES) {
++            int maxRead = Math.min(buf.length, MAX_BYTES + 1 - collector.size());
++            int count = input.read(buf, 0, maxRead);
++            if (count == -1) return decode(collector.toByteArray());
++            if (count == 0 || count > maxRead) throw new IOException("invalid stream");
++            collector.write(buf, 0, count);
++        }
++        throw bad("size");
++    }
++
++    public static List<AppearanceProfile> decode(byte[] bytes) {
++        if (bytes == null || bytes.length == 0 || bytes.length > MAX_BYTES) throw bad("size");
++        final String raw;
++        try {
++            raw = StandardCharsets.UTF_8.newDecoder()
++                .onMalformedInput(CodingErrorAction.REPORT)
++                .onUnmappableCharacter(CodingErrorAction.REPORT)
++                .decode(ByteBuffer.wrap(bytes)).toString();
++        } catch (CharacterCodingException ex) {
++            throw bad("UTF-8");
++        }
++        String normalized = raw.replace("\r\n", "\n");
++        if (normalized.indexOf('\r') >= 0 || normalized.indexOf('\0') >= 0) throw bad("line ending");
++        if (normalized.endsWith("\n")) normalized = normalized.substring(0, normalized.length() - 1);
++        String[] lines = normalized.split("\n", -1);
++        if (!HEADER.equals(lines[0])) throw bad("version");
++        int size = lines.length - 1;
++        if (size == 0 || size % RECORD_LINES != 0 || size / RECORD_LINES > MAX_PROFILES) throw bad("count");
++        Set<String> names = new HashSet<>();
++        ArrayList<AppearanceProfile> decoded = new ArrayList<>(size / RECORD_LINES);
++        for (int i = 1; i < lines.length; i += RECORD_LINES) {
++            AppearanceProfile p = new AppearanceProfile(field(lines[i], "name"),
++                new AppearanceProfile.Style(labels(field(lines[i + 1], "folder_labels")),
++                    counts(field(lines[i + 2], "folder_counts")),
++                    bool(field(lines[i + 3], "center_title")), bool(field(lines[i + 4], "hide_nav_labels")),
++                    bool(field(lines[i + 5], "modern_chat_header")), bool(field(lines[i + 6], "modern_bottom_nav"))));
++            if (!names.add(AppearanceProfile.key(p.name))) throw bad("duplicate name");
++            decoded.add(p);
++        }
++        return Collections.unmodifiableList(decoded);
++    }
++
++    private static String field(String line, String key) {
++        String prefix = key + "=";
++        if (!line.startsWith(prefix)) throw bad("field");
++        return line.substring(prefix.length());
++    }
++
++    private static String bit(boolean value) { return value ? "1" : "0"; }
++
++    private static boolean bool(String value) {
++        if ("0".equals(value)) return false;
++        if ("1".equals(value)) return true;
++        throw bad("boolean");
++    }
++
++    private static String labelId(FolderStyleDraft.Labels labels) {
++        switch (labels) {
++            case ICONS_AND_TITLES: return "icon_text";
++            case ICONS_ONLY: return "icon";
++            case TITLES_ONLY: return "text";
++            default: throw bad("labels");
++        }
++    }
++
++    private static FolderStyleDraft.Labels labels(String value) {
++        switch (value) {
++            case "icon_text": return FolderStyleDraft.Labels.ICONS_AND_TITLES;
++            case "icon": return FolderStyleDraft.Labels.ICONS_ONLY;
++            case "text": return FolderStyleDraft.Labels.TITLES_ONLY;
++            default: throw bad("labels");
++        }
++    }
++
++    private static String countId(FolderStyleDraft.Counts counts) {
++        switch (counts) {
++            case ALL: return "all";
++            case UNMUTED: return "unmuted";
++            case HIDDEN: return "hidden";
++            default: throw bad("counts");
++        }
++    }
++
++    private static FolderStyleDraft.Counts counts(String value) {
++        switch (value) {
++            case "all": return FolderStyleDraft.Counts.ALL;
++            case "unmuted": return FolderStyleDraft.Counts.UNMUTED;
++            case "hidden": return FolderStyleDraft.Counts.HIDDEN;
++            default: throw bad("counts");
++        }
++    }
++
++    private static IllegalArgumentException bad(String reason) {
++        return new IllegalArgumentException(reason);
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceProfileStore.java
+@@ -0,0 +1,138 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.appearance;
++
++import java.io.IOException;
++import java.io.InputStream;
++import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++import java.util.Objects;
++
++/** One bounded local collection. Import never changes actual appearance; it only adds saved profiles. */
++public final class AppearanceProfileStore {
++    public interface Backend {
++        String read();
++        void write(String content);
++    }
++    public enum Result { SAVED, UNCHANGED, EXISTS, LIMIT, STALE }
++    public enum NameConflict { KEEP_EXISTING, REPLACE_EXISTING }
++    private static final Object LOCK = new Object();
++
++    public static final class ImportPreview {
++        private final AppearanceProfileStore owner;
++        private final List<AppearanceProfile> original;
++        public final List<AppearanceProfile> incoming;
++        public final List<AppearanceProfile> newProfiles;
++        public final List<AppearanceProfile> conflicts;
++        public final List<AppearanceProfile> unchanged;
++
++        private ImportPreview(AppearanceProfileStore owner, List<AppearanceProfile> original,
++                List<AppearanceProfile> incoming) {
++            this.owner = owner;
++            this.original = original;
++            this.incoming = incoming;
++            Map<String, AppearanceProfile> existing = index(original);
++            ArrayList<AppearanceProfile> added = new ArrayList<>();
++            ArrayList<AppearanceProfile> collisions = new ArrayList<>();
++            ArrayList<AppearanceProfile> same = new ArrayList<>();
++            for (AppearanceProfile p : incoming) {
++                AppearanceProfile found = existing.get(AppearanceProfile.key(p.name));
++                if (found == null) added.add(p);
++                else if (found.equals(p)) same.add(p);
++                else collisions.add(p);
++            }
++            newProfiles = Collections.unmodifiableList(added);
++            conflicts = Collections.unmodifiableList(collisions);
++            unchanged = Collections.unmodifiableList(same);
++        }
++
++        public boolean exceedsLimit() {
++            return original.size() + newProfiles.size() > AppearanceProfileCodec.MAX_PROFILES;
++        }
++    }
++
++    private final Backend backend;
++
++    public AppearanceProfileStore(Backend backend) { this.backend = Objects.requireNonNull(backend); }
++
++    public List<AppearanceProfile> list() {
++        synchronized (LOCK) { return load(); }
++    }
++
++    /** Use after the user has explicitly named and saved a new local snapshot. */
++    public Result add(AppearanceProfile profile) {
++        Objects.requireNonNull(profile);
++        synchronized (LOCK) {
++            Map<String, AppearanceProfile> existing = index(load());
++            String key = AppearanceProfile.key(profile.name);
++            if (existing.containsKey(key)) return Result.EXISTS;
++            if (existing.size() >= AppearanceProfileCodec.MAX_PROFILES) return Result.LIMIT;
++            existing.put(key, profile);
++            persist(existing);
++            return Result.SAVED;
++        }
++    }
++
++    /** Delete only the exact item shown in the user's confirmation. */
++    public Result remove(AppearanceProfile expected) {
++        Objects.requireNonNull(expected);
++        synchronized (LOCK) {
++            Map<String, AppearanceProfile> existing = index(load());
++            String key = AppearanceProfile.key(expected.name);
++            if (!expected.equals(existing.get(key))) return Result.STALE;
++            existing.remove(key);
++            persist(existing);
++            return Result.SAVED;
++        }
++    }
++
++    public ImportPreview previewImport(InputStream stream) throws IOException {
++        List<AppearanceProfile> parsed = AppearanceProfileCodec.read(stream);
++        return new ImportPreview(this, list(), parsed);
++    }
++
++    /** No writes unless the user explicitly accepts this exact preview. Stale previews must reopen. */
++    public Result confirmImport(ImportPreview preview, NameConflict policy) {
++        Objects.requireNonNull(policy);
++        if (preview == null || preview.owner != this) throw new IllegalArgumentException("preview owner");
++        synchronized (LOCK) {
++            List<AppearanceProfile> live = load();
++            if (!live.equals(preview.original)) return Result.STALE;
++            if (preview.exceedsLimit()) return Result.LIMIT;
++            if (preview.newProfiles.isEmpty()
++                    && (policy == NameConflict.KEEP_EXISTING || preview.conflicts.isEmpty())) return Result.UNCHANGED;
++            Map<String, AppearanceProfile> existing = index(live);
++            for (AppearanceProfile p : preview.incoming) {
++                String key = AppearanceProfile.key(p.name);
++                if (policy == NameConflict.REPLACE_EXISTING || !existing.containsKey(key)) existing.put(key, p);
++            }
++            persist(existing);
++            return Result.SAVED;
++        }
++    }
++
++    private List<AppearanceProfile> load() {
++        String value = backend.read();
++        if (value == null || value.isEmpty()) return Collections.emptyList();
++        if (value.length() > AppearanceProfileCodec.MAX_BYTES) throw new IllegalStateException("profiles");
++        try {
++            return AppearanceProfileCodec.decode(value.getBytes(StandardCharsets.UTF_8));
++        } catch (IllegalArgumentException corrupt) {
++            throw new IllegalStateException("profiles", corrupt);
++        }
++    }
++
++    private void persist(Map<String, AppearanceProfile> items) {
++        backend.write(items.isEmpty() ? null : new String(
++            AppearanceProfileCodec.encode(new ArrayList<>(items.values())), StandardCharsets.UTF_8));
++    }
++
++    private static Map<String, AppearanceProfile> index(List<AppearanceProfile> profiles) {
++        Map<String, AppearanceProfile> arr = new LinkedHashMap<>();
++        for (AppearanceProfile p : profiles) arr.put(AppearanceProfile.key(p.name), p);
++        return arr;
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceProfilesActivity.java
+@@ -0,0 +1,353 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.appearance;
++
++import android.app.Activity;
++import android.content.Context;
++import android.content.Intent;
++import android.graphics.Typeface;
++import android.graphics.drawable.GradientDrawable;
++import android.net.Uri;
++import android.text.InputFilter;
++import android.view.View;
++import android.widget.Button;
++import android.widget.EditText;
++import android.widget.FrameLayout;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.TextView;
++import io.safegram.SafeGramStrings;
++import org.telegram.messenger.AndroidUtilities;
++import org.telegram.messenger.R;
++import org.telegram.messenger.Utilities;
++import org.telegram.ui.ActionBar.ActionBar;
++import org.telegram.ui.ActionBar.AlertDialog;
++import org.telegram.ui.ActionBar.BaseFragment;
++import org.telegram.ui.ActionBar.Theme;
++
++import java.io.IOException;
++import java.io.InputStream;
++import java.io.OutputStream;
++import java.util.ArrayList;
++import java.util.List;
++
++/** Local profile shelf. A saved or imported profile does not become active automatically. */
++public final class AppearanceProfilesActivity extends BaseFragment {
++    private static final int READ_BACKUP = 36001;
++    private static final int WRITE_BACKUP = 36002;
++    private AppearanceProfileStore store;
++    private LinearLayout body;
++    private int outstandingRequest;
++    private byte[] pendingExport;
++    private boolean readingOrWriting;
++
++    @Override public View createView(Context context) {
++        actionBar.setTitle(text(R.string.sg_profiles_title));
++        actionBar.setBackButtonImage(R.drawable.ic_ab_back);
++        actionBar.setAllowOverlayTitle(true);
++        actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
++            @Override public void onItemClick(int id) { if (id == -1) finishFragment(); }
++        });
++        if (store == null) store = AppearanceSettingsBridge.store(context);
++        ScrollView scroll = new ScrollView(context);
++        scroll.setFillViewport(true);
++        scroll.setBackgroundColor(getThemedColor(Theme.key_windowBackgroundGray));
++        body = new LinearLayout(context);
++        body.setOrientation(LinearLayout.VERTICAL);
++        body.setPadding(dp(16), dp(16), dp(16), dp(24));
++        scroll.addView(body);
++        fragmentView = scroll;
++        render();
++        return fragmentView;
++    }
++
++    private void render() {
++        if (body == null || isFinished) return;
++        body.removeAllViews();
++        paragraph(R.string.sg_profiles_explanation);
++        final List<AppearanceProfile> profiles;
++        try { profiles = store.list(); }
++        catch (RuntimeException ex) {
++            paragraph(R.string.sg_profiles_storage_problem);
++            return;
++        }
++        Button snapshot = button(R.string.sg_profiles_capture, () -> capture(body.getContext()));
++        snapshot.setEnabled(profiles.size() < AppearanceProfileCodec.MAX_PROFILES);
++        button(R.string.sg_profiles_import, () -> openPicker(READ_BACKUP, null));
++        Button backup = button(R.string.sg_profiles_export, () -> confirmExport(profiles));
++        backup.setEnabled(!profiles.isEmpty());
++        if (profiles.isEmpty()) {
++            paragraph(R.string.sg_profiles_empty);
++            return;
++        }
++        paragraph(SafeGramStrings.format(R.string.sg_profiles_count, profiles.size(), AppearanceProfileCodec.MAX_PROFILES));
++        for (AppearanceProfile profile : profiles) {
++            Button row = button(profile.name, () -> actions(profile));
++            row.setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
++            row.setBackground(pill(getThemedColor(Theme.key_windowBackgroundWhite)));
++        }
++    }
++
++    private void capture(Context context) {
++        FrameLayout frame = new FrameLayout(context);
++        frame.setPadding(dp(24), 0, dp(24), dp(8));
++        EditText input = new EditText(context);
++        input.setTextColor(getThemedColor(Theme.key_dialogTextBlack));
++        input.setHintTextColor(getThemedColor(Theme.key_dialogTextGray));
++        input.setHint(text(R.string.sg_profiles_name_hint));
++        input.setSingleLine();
++        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(AppearanceProfile.MAX_NAME_CODE_POINTS * 2)});
++        frame.addView(input);
++        AlertDialog dialog = dialog().setTitle(text(R.string.sg_profiles_capture)).setView(frame)
++            .setCheckFocusable(true).setNegativeButton(text(R.string.sg_folders_cancel), (d, w) -> d.dismiss())
++            .setPositiveButton(text(R.string.sg_folders_save), (d, w) -> {
++                final AppearanceProfile profile;
++                try {
++                    profile = new AppearanceProfile(input.getText().toString(), AppearanceSettingsBridge.current());
++                } catch (IllegalArgumentException badName) {
++                    input.setError(text(R.string.sg_profiles_bad_name));
++                    return;
++                }
++                AppearanceProfileStore.Result result;
++                try { result = store.add(profile); }
++                catch (RuntimeException ex) {
++                    input.setError(text(R.string.sg_profiles_storage_problem));
++                    return;
++                }
++                if (result == AppearanceProfileStore.Result.EXISTS) {
++                    input.setError(text(R.string.sg_profiles_duplicate));
++                    return;
++                }
++                if (result == AppearanceProfileStore.Result.LIMIT) {
++                    input.setError(text(R.string.sg_profiles_limit));
++                    return;
++                }
++                d.dismiss();
++                render();
++            }).create();
++        dialog.setDismissDialogByButtons(false);
++        showDialog(dialog);
++    }
++
++    private void actions(AppearanceProfile profile) {
++        showDialog(dialog().setTitle(profile.name).setItems(
++            new CharSequence[]{text(R.string.sg_profiles_review), text(R.string.sg_profiles_delete)}, (d, choice) -> {
++                // AlertDialog dismisses the item dialog after dispatching this callback.
++                AndroidUtilities.runOnUIThread(() -> {
++                    if (isFinished || getParentActivity() == null) return;
++                    if (choice == 0) reviewApply(profile);
++                    else if (choice == 1) confirmDelete(profile);
++                });
++            }).create());
++    }
++
++    private void confirmDelete(AppearanceProfile profile) {
++        showDialog(dialog().setTitle(text(R.string.sg_profiles_delete))
++            .setMessage(SafeGramStrings.format(R.string.sg_profiles_delete_detail, profile.name))
++            .setNegativeButton(text(R.string.sg_folders_cancel), null)
++            .setPositiveButton(text(R.string.sg_profiles_delete_button), (d, w) -> {
++                final AppearanceProfileStore.Result result;
++                try { result = store.remove(profile); }
++                catch (RuntimeException ex) { afterDialog(R.string.sg_profiles_storage_problem); return; }
++                if (result == AppearanceProfileStore.Result.STALE) afterDialog(R.string.sg_profiles_stale);
++                render();
++            }).create());
++    }
++
++    private void reviewApply(AppearanceProfile profile) {
++        AppearanceProfile.Style live = AppearanceSettingsBridge.current();
++        if (live.equals(profile.style)) {
++            notice(R.string.sg_profiles_already_applied);
++            return;
++        }
++        showDialog(dialog().setTitle(SafeGramStrings.format(R.string.sg_profiles_apply_title, profile.name))
++            .setMessage(detail(profile.style, live))
++            .setNegativeButton(text(R.string.sg_folders_cancel), null)
++            .setPositiveButton(text(R.string.sg_profiles_apply), (d, w) -> {
++                if (AppearanceSettingsBridge.apply(live, profile.style, getCurrentAccount(), () -> {
++                    if (getParentLayout() != null) getParentLayout().rebuildFragments(0);
++                }) == AppearanceSettingsBridge.Apply.STALE) afterDialog(R.string.sg_profiles_stale);
++            }).create());
++    }
++
++    private void confirmExport(List<AppearanceProfile> snapshot) {
++        showDialog(dialog().setTitle(text(R.string.sg_profiles_export))
++            .setMessage(text(R.string.sg_profiles_export_detail))
++            .setNegativeButton(text(R.string.sg_folders_cancel), null)
++            .setPositiveButton(text(R.string.sg_profiles_choose_file),
++                (d, w) -> openPicker(WRITE_BACKUP, AppearanceProfileCodec.encode(snapshot))).create());
++    }
++
++    private void openPicker(int action, byte[] export) {
++        if (outstandingRequest != 0 || readingOrWriting || getParentActivity() == null) return;
++        Intent intent = new Intent(action == READ_BACKUP ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_CREATE_DOCUMENT)
++            .addCategory(Intent.CATEGORY_OPENABLE).setType(action == READ_BACKUP ? "*/*" : "application/octet-stream");
++        if (action == WRITE_BACKUP) intent.putExtra(Intent.EXTRA_TITLE, "safegram-profiles" + AppearanceProfileCodec.FILE_EXTENSION);
++        outstandingRequest = action;
++        pendingExport = export;
++        try { startActivityForResult(intent, action); }
++        catch (RuntimeException ex) {
++            outstandingRequest = 0;
++            pendingExport = null;
++            afterDialog(R.string.sg_profiles_no_picker);
++        }
++    }
++
++    @Override public void onActivityResultFragment(int requestCode, int resultCode, Intent data) {
++        if (requestCode == 0 || requestCode != outstandingRequest) return;
++        outstandingRequest = 0;
++        byte[] export = pendingExport;
++        pendingExport = null;
++        Activity host = getParentActivity();
++        if (resultCode != Activity.RESULT_OK || data == null || host == null || isFinished) return;
++        Uri uri = data.getData();
++        if (uri == null || !"content".equals(uri.getScheme())) {
++            notice(R.string.sg_profiles_bad_file);
++            return;
++        }
++        if (requestCode == WRITE_BACKUP && export == null) return;
++        final android.content.ContentResolver resolver = host.getContentResolver();
++        readingOrWriting = true;
++        if (requestCode == READ_BACKUP) Utilities.globalQueue.postRunnable(() -> {
++            AppearanceProfileStore.ImportPreview preview = null;
++            int error = 0;
++            try (InputStream input = resolver.openInputStream(uri)) {
++                if (input == null) throw new IOException("input");
++                preview = store.previewImport(input);
++            } catch (IllegalArgumentException ex) { error = R.string.sg_profiles_bad_file; }
++            catch (IllegalStateException ex) { error = R.string.sg_profiles_storage_problem; }
++            catch (IOException | SecurityException ex) { error = R.string.sg_profiles_read_failed; }
++            final AppearanceProfileStore.ImportPreview result = preview;
++            final int problem = error;
++            AndroidUtilities.runOnUIThread(() -> {
++                readingOrWriting = false;
++                if (isFinished || getParentActivity() == null) return;
++                if (problem == 0 && result != null) reviewImport(result);
++                else if (problem != 0) notice(problem);
++            });
++        });
++        else Utilities.globalQueue.postRunnable(() -> {
++            boolean success = false;
++            try (OutputStream out = resolver.openOutputStream(uri, "wt")) {
++                if (out == null) throw new IOException("output");
++                out.write(export);
++                out.flush();
++                success = true;
++            } catch (IOException | RuntimeException ex) { success = false; }
++            final boolean result = success;
++            AndroidUtilities.runOnUIThread(() -> {
++                readingOrWriting = false;
++                notice(result ? R.string.sg_profiles_export_done : R.string.sg_profiles_export_failed);
++            });
++        });
++    }
++
++    private void reviewImport(AppearanceProfileStore.ImportPreview preview) {
++        if (preview.exceedsLimit()) { notice(R.string.sg_profiles_limit); return; }
++        if (preview.newProfiles.isEmpty() && preview.conflicts.isEmpty()) {
++            notice(R.string.sg_profiles_no_import_changes);
++            return;
++        }
++        StringBuilder message = new StringBuilder(text(R.string.sg_profiles_import_detail));
++        for (AppearanceProfile p : preview.incoming) {
++            final String category = text(preview.conflicts.contains(p) ? R.string.sg_profiles_conflict
++                : preview.newProfiles.contains(p) ? R.string.sg_profiles_new : R.string.sg_profiles_unchanged);
++            message.append("\n\n").append(p.name).append(" · ").append(category).append('\n').append(detail(p.style, null));
++        }
++        AlertDialog.Builder choices = dialog().setTitle(text(R.string.sg_profiles_review_import))
++            .setMessage(message).setNegativeButton(text(R.string.sg_folders_cancel), null);
++        if (!preview.newProfiles.isEmpty()) choices.setPositiveButton(text(R.string.sg_profiles_import_new),
++            (d, w) -> importConfirmed(preview, AppearanceProfileStore.NameConflict.KEEP_EXISTING));
++        if (!preview.conflicts.isEmpty()) {
++            choices.forceVerticalButtons().setNeutralButton(text(R.string.sg_profiles_replace),
++                (d, w) -> importConfirmed(preview, AppearanceProfileStore.NameConflict.REPLACE_EXISTING));
++        }
++        showDialog(choices.create());
++    }
++
++    private void importConfirmed(AppearanceProfileStore.ImportPreview preview, AppearanceProfileStore.NameConflict rule) {
++        final AppearanceProfileStore.Result result;
++        try { result = store.confirmImport(preview, rule); }
++        catch (RuntimeException ex) { afterDialog(R.string.sg_profiles_storage_problem); return; }
++        if (result == AppearanceProfileStore.Result.STALE) afterDialog(R.string.sg_profiles_stale);
++        else if (result == AppearanceProfileStore.Result.LIMIT) afterDialog(R.string.sg_profiles_limit);
++        else if (result == AppearanceProfileStore.Result.SAVED) {
++            render();
++            afterDialog(R.string.sg_profiles_import_done);
++        }
++    }
++
++    private String detail(AppearanceProfile.Style chosen, AppearanceProfile.Style current) {
++        ArrayList<String> lines = new ArrayList<>();
++        append(lines, R.string.sg_folders_label_mode, label(chosen.labels), current == null ? 0 : label(current.labels));
++        append(lines, R.string.sg_folders_count_mode, count(chosen.counts), current == null ? 0 : count(current.counts));
++        append(lines, R.string.sg_profiles_center, state(chosen.centerTitle), current == null ? 0 : state(current.centerTitle));
++        append(lines, R.string.sg_profiles_hide_nav, state(chosen.hideNavigationLabels), current == null ? 0 : state(current.hideNavigationLabels));
++        append(lines, R.string.sg_profiles_header, state(chosen.modernChatHeader), current == null ? 0 : state(current.modernChatHeader));
++        append(lines, R.string.sg_profiles_nav, state(chosen.modernBottomNavigation), current == null ? 0 : state(current.modernBottomNavigation));
++        return String.join("\n", lines);
++    }
++
++    private void append(List<String> lines, int field, int chosen, int current) {
++        if (chosen == current) return;
++        lines.add(SafeGramStrings.format(R.string.sg_profiles_field, text(field),
++            current == 0 ? text(chosen) : SafeGramStrings.format(R.string.sg_profiles_change, text(current), text(chosen))));
++    }
++
++    private int label(FolderStyleDraft.Labels labels) {
++        if (labels == FolderStyleDraft.Labels.ICONS_ONLY) return R.string.sg_folders_icons;
++        if (labels == FolderStyleDraft.Labels.TITLES_ONLY) return R.string.sg_folders_text;
++        return R.string.sg_folders_both;
++    }
++
++    private int count(FolderStyleDraft.Counts counts) {
++        if (counts == FolderStyleDraft.Counts.UNMUTED) return R.string.sg_folders_unmuted;
++        if (counts == FolderStyleDraft.Counts.HIDDEN) return R.string.sg_folders_hidden;
++        return R.string.sg_folders_all;
++    }
++
++    private int state(boolean checked) { return checked ? R.string.sg_profiles_on : R.string.sg_profiles_off; }
++
++    private void paragraph(int string) { paragraph(text(string)); }
++    private void paragraph(String content) {
++        TextView view = new TextView(body.getContext());
++        view.setText(content);
++        view.setTextSize(15);
++        view.setTextColor(getThemedColor(Theme.key_windowBackgroundWhiteBlackText));
++        view.setPadding(dp(4), dp(10), dp(4), dp(8));
++        body.addView(view);
++    }
++
++    private Button button(int label, Runnable clicked) { return button(text(label), clicked); }
++    private Button button(String label, Runnable clicked) {
++        Context context = body.getContext();
++        Button button = new Button(context, null, android.R.attr.borderlessButtonStyle);
++        button.setAllCaps(false);
++        button.setText(label);
++        button.setTextSize(16);
++        button.setMinHeight(dp(48));
++        button.setPadding(dp(14), dp(6), dp(14), dp(6));
++        button.setTypeface(Typeface.DEFAULT, Typeface.NORMAL);
++        button.setOnClickListener(v -> clicked.run());
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
++        lp.topMargin = dp(6);
++        body.addView(button, lp);
++        return button;
++    }
++
++    private void afterDialog(int string) { AndroidUtilities.runOnUIThread(() -> notice(string)); }
++    private void notice(int string) {
++        if (getParentActivity() == null || isFinished) return;
++        showDialog(dialog().setTitle(text(R.string.sg_profiles_title)).setMessage(text(string))
++            .setPositiveButton(text(R.string.sg_profiles_ok), null).create());
++    }
++
++    private AlertDialog.Builder dialog() { return new AlertDialog.Builder(getParentActivity(), getResourceProvider()); }
++    private static GradientDrawable pill(int background) {
++        GradientDrawable round = new GradientDrawable();
++        round.setCornerRadius(dp(14));
++        round.setColor(background);
++        return round;
++    }
++    private static String text(int id) { return SafeGramStrings.text(id); }
++    private static int dp(float amount) { return AndroidUtilities.dp(amount); }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceSettingsBridge.java
+@@ -0,0 +1,66 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.appearance;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.os.Looper;
++import com.exteragram.messenger.ExteraConfig;
++import com.exteragram.messenger.TabCounterMode;
++import com.exteragram.messenger.TabIconsMode;
++import com.exteragram.messenger.utils.folders.FolderCounters;
++import org.telegram.messenger.NotificationCenter;
++
++/** Typed adapter for settings screens, not exposed to plugins. No generic preference getter. */
++public final class AppearanceSettingsBridge {
++    public enum Apply { APPLIED, UNCHANGED, STALE }
++
++    private AppearanceSettingsBridge() {}
++
++    public static AppearanceProfileStore store(Context context) {
++        SharedPreferences data = context.getApplicationContext()
++            .getSharedPreferences("safegram_appearance_profiles", Context.MODE_PRIVATE);
++        return new AppearanceProfileStore(new AppearanceProfileStore.Backend() {
++            private static final String KEY = "profiles_v1";
++            @Override public String read() { return data.getString(KEY, null); }
++            @Override public void write(String value) {
++                SharedPreferences.Editor editor = data.edit();
++                if (value == null) editor.remove(KEY);
++                else editor.putString(KEY, value);
++                editor.apply();
++            }
++        });
++    }
++
++    public static AppearanceProfile.Style current() {
++        requireMainThread();
++        return new AppearanceProfile.Style(
++            FolderStyleDraft.Labels.valueOf(ExteraConfig.getTabIcons().name()),
++            FolderStyleDraft.Counts.valueOf(ExteraConfig.getTabCounterMode().name()),
++            ExteraConfig.getCenterTitle(), ExteraConfig.getHideNavigationBarLabels(),
++            ExteraConfig.getNewChatHeaderStyle(), ExteraConfig.getNewNavigationBarStyle());
++    }
++
++    /** Use only after user reviews changes. The callback refreshes already visible screens. */
++    public static Apply apply(AppearanceProfile.Style reviewedCurrent, AppearanceProfile.Style requested,
++            int currentAccount, Runnable refreshExistingViews) {
++        AppearanceProfile.Style live = current();
++        if (!live.equals(reviewedCurrent)) return Apply.STALE;
++        if (live.equals(requested)) return Apply.UNCHANGED;
++        if (requested.labels != live.labels) ExteraConfig.setTabIcons(TabIconsMode.valueOf(requested.labels.name()));
++        if (requested.counts != live.counts) ExteraConfig.setTabCounterMode(TabCounterMode.valueOf(requested.counts.name()));
++        if (requested.centerTitle != live.centerTitle) ExteraConfig.setCenterTitle(requested.centerTitle);
++        if (requested.hideNavigationLabels != live.hideNavigationLabels) ExteraConfig.setHideNavigationBarLabels(requested.hideNavigationLabels);
++        if (requested.modernChatHeader != live.modernChatHeader) ExteraConfig.setNewChatHeaderStyle(requested.modernChatHeader);
++        if (requested.modernBottomNavigation != live.modernBottomNavigation) ExteraConfig.setNewNavigationBarStyle(requested.modernBottomNavigation);
++        if (requested.counts != live.counts) FolderCounters.recountAll();
++        if (requested.labels != live.labels || requested.counts != live.counts) {
++            NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.dialogFiltersUpdated);
++        }
++        if (refreshExistingViews != null) refreshExistingViews.run();
++        return Apply.APPLIED;
++    }
++
++    private static void requireMainThread() {
++        if (Looper.myLooper() != Looper.getMainLooper()) throw new IllegalStateException("settings thread");
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/PermissionLedger.java
+@@ -0,0 +1,150 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import java.util.ArrayDeque;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.List;
++import java.util.function.LongSupplier;
++
++/**
++ * Ephemeral log for two built-in declarative permission groups, not an audit trail.
++ * Contains only application-wide permission counts and action types, never file or account data.
++ * Does not grant privileges and has no storage, network or export path.
++ */
++public final class PermissionLedger {
++    public static final int CAPACITY = 64;
++    public static final long RETENTION_MILLIS = 30 * 60 * 1000L;
++
++    public enum Group { DRAFT, VISUAL }
++    public enum Action { INSTALL, REPLACE, GRANT, REVOKE, REVOKE_ALL, REMOVE, MODE_CHANGED }
++
++    // Each mutation is classified from the old and observable new state.
++    enum Mutation { INSTALL_OR_REPLACE, INDIVIDUAL, REVOKE_ALL, REMOVE, MODE_CHANGED }
++
++    public static final class Entry {
++        public final Group group;
++        public final Action action;
++        public final int beforeRequested, afterRequested, beforeEnabled, afterEnabled;
++        public final long ageMillis;
++
++        private Entry(Event event, long now) {
++            group = event.group;
++            action = event.action;
++            beforeRequested = event.beforeRequested;
++            afterRequested = event.afterRequested;
++            beforeEnabled = event.beforeEnabled;
++            afterEnabled = event.afterEnabled;
++            ageMillis = now - event.when;
++        }
++    }
++
++    private static final class Event {
++        private final Group group;
++        private final Action action;
++        private final int beforeRequested, afterRequested, beforeEnabled, afterEnabled;
++        private final long when;
++
++        private Event(Group group, Action action, int beforeRequested, int afterRequested,
++                int beforeEnabled, int afterEnabled, long when) {
++            this.group = group;
++            this.action = action;
++            this.beforeRequested = beforeRequested;
++            this.afterRequested = afterRequested;
++            this.beforeEnabled = beforeEnabled;
++            this.afterEnabled = afterEnabled;
++            this.when = when;
++        }
++    }
++
++    private final LongSupplier elapsedMillis;
++    private final ArrayDeque<Event> events = new ArrayDeque<>(CAPACITY);
++    private Object generation = new Object();
++    private boolean enabled;
++
++    PermissionLedger(LongSupplier elapsedMillis) {
++        this.elapsedMillis = elapsedMillis;
++    }
++
++    public synchronized boolean isEnabled() { return enabled; }
++
++    public synchronized void setEnabled(boolean enabled) {
++        if (this.enabled == enabled) return;
++        this.enabled = enabled;
++        clear();
++    }
++
++    public synchronized void clear() {
++        events.clear();
++        // Do not refill a cleared history with a mutation that started before consent/clear.
++        generation = new Object();
++    }
++
++    synchronized Object captureConsent() { return enabled ? generation : null; }
++
++    synchronized void append(Object consent, Group group, Mutation mutation,
++            int beforeRequested, int afterRequested, int beforeEnabled, int afterEnabled) {
++        if (!enabled || consent != generation || group == null
++                || !validCounts(beforeRequested, beforeEnabled)
++                || !validCounts(afterRequested, afterEnabled)) return;
++        Action action = classify(mutation, beforeRequested, afterRequested, beforeEnabled, afterEnabled);
++        if (action == null) return;
++        long now = elapsedMillis.getAsLong();
++        prune(now);
++        if (events.size() == CAPACITY) events.removeLast();
++        events.addFirst(new Event(group, action, beforeRequested, afterRequested,
++                beforeEnabled, afterEnabled, now));
++    }
++
++    public synchronized List<Entry> entries() {
++        if (!enabled || events.isEmpty()) return Collections.emptyList();
++        long now = elapsedMillis.getAsLong();
++        prune(now);
++        List<Entry> snapshot = new ArrayList<>(events.size());
++        for (Event event : events) snapshot.add(new Entry(event, now));
++        return Collections.unmodifiableList(snapshot);
++    }
++
++    private void prune(long now) {
++        // Android elapsed time does not run backward. Drop records rather than extending them
++        // if an injected clock violates that invariant.
++        if (!events.isEmpty() && now < events.peekFirst().when) {
++            events.clear();
++            return;
++        }
++        while (!events.isEmpty() && now - events.peekLast().when >= RETENTION_MILLIS) {
++            events.removeLast();
++        }
++    }
++
++    private static boolean validCounts(int requested, int enabled) {
++        return requested >= 0 && requested <= 59 && enabled >= 0 && enabled <= requested;
++    }
++
++    private static Action classify(Mutation mutation, int beforeRequested, int afterRequested,
++            int beforeEnabled, int afterEnabled) {
++        if (mutation == null) return null;
++        switch (mutation) {
++            case INSTALL_OR_REPLACE:
++                // An identical replacement is still a new installation/edit generation.
++                if (afterRequested == 0) return null;
++                return beforeRequested == 0 ? Action.INSTALL : Action.REPLACE;
++            case REMOVE:
++                return beforeRequested > 0 && afterRequested == 0 ? Action.REMOVE : null;
++            default:
++                if (beforeRequested == 0 || beforeRequested != afterRequested) return null;
++                switch (mutation) {
++                    case INDIVIDUAL:
++                        if (afterEnabled == beforeEnabled + 1) return Action.GRANT;
++                        if (afterEnabled == beforeEnabled - 1) return Action.REVOKE;
++                        return null;
++                    case REVOKE_ALL:
++                        return beforeEnabled > 0 && afterEnabled == 0 ? Action.REVOKE_ALL : null;
++                    case MODE_CHANGED:
++                        return beforeEnabled != afterEnabled ? Action.MODE_CHANGED : null;
++                    default:
++                        return null;
++                }
++        }
++    }
++}
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeAbilityGrants.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeAbilityGrants.java
+@@ -7,6 +7,7 @@
+ import java.util.HashSet;
+ import java.util.Set;
+ import io.safegram.plugins.SafeAbilityPolicy.Group;
++import io.safegram.plugins.PermissionLedger.Mutation;
+ 
+ /** Stores stable IDs, never source bytes or ordinal-indexed permissions. */
+ public final class SafeAbilityGrants {
+@@ -114,7 +115,8 @@
+     public static synchronized void setDeveloperMode(Context context, boolean enabled) {
+         accessRevision = new Object();
+         runtimeInstallation = new Object();
+-        prefs(context, Group.RUNTIME).edit().remove("show_diagnostics").putBoolean(CLIENT_ACCESS, enabled).apply();
++        SafePermissionHistory.recordModeChange(context, () ->
++                prefs(context, Group.RUNTIME).edit().remove("show_diagnostics").putBoolean(CLIENT_ACCESS, enabled).apply());
+     }
+ 
+     private static SharedPreferences prefs(Context context, Group group) {
+@@ -157,8 +159,9 @@
+         if (group == null) return;
+         invalidate(group);
+         if (group == Group.RUNTIME) runtimeInstallation = new Object();
+-        prefs(context, group).edit().putStringSet("configured", ids(group, group.fromReview(review)))
+-                .remove("enabled").apply();
++        SafePermissionHistory.recordChange(context, group, Mutation.INSTALL_OR_REPLACE, () ->
++                prefs(context, group).edit().putStringSet("configured", ids(group, group.fromReview(review)))
++                        .remove("enabled").apply());
+     }
+ 
+     public static synchronized void setEnabled(Context context, Group group, int index, boolean value) {
+@@ -168,20 +171,23 @@
+         long before = enabled(context, group);
+         if (((before & bit) != 0) == value) return;
+         invalidate(group);
+-        prefs(context, group).edit().putStringSet("enabled",
+-                ids(group, value ? before | bit : before & ~bit)).apply();
++        SafePermissionHistory.recordChange(context, group, Mutation.INDIVIDUAL, () ->
++                prefs(context, group).edit().putStringSet("enabled",
++                        ids(group, value ? before | bit : before & ~bit)).apply());
+     }
+ 
+     /** Revoke an active declarative pack without deleting its requested capability list. */
+     public static synchronized void revokePack(Context context, Group group) {
+         if (group == Group.RUNTIME || developerMode(context)) return;
+         invalidate(group);
+-        prefs(context, group).edit().remove("enabled").apply();
++        SafePermissionHistory.recordChange(context, group, Mutation.REVOKE_ALL, () ->
++                prefs(context, group).edit().remove("enabled").apply());
+     }
+ 
+     public static synchronized void remove(Context context, Group group) {
+         invalidate(group);
+         if (group == Group.RUNTIME) runtimeInstallation = new Object();
+-        prefs(context, group).edit().remove("configured").remove("enabled").apply();
++        SafePermissionHistory.recordChange(context, group, Mutation.REMOVE, () ->
++                prefs(context, group).edit().remove("configured").remove("enabled").apply());
+     }
+ }
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafePermissionHistory.java
+@@ -0,0 +1,68 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import android.content.Context;
++import android.os.SystemClock;
++import java.util.List;
++import io.safegram.plugins.PermissionLedger.Mutation;
++import io.safegram.plugins.SafeAbilityPolicy.Group;
++
++/** The settings UI controls this process-only history. It is off on every app start. */
++public final class SafePermissionHistory {
++    private SafePermissionHistory() {}
++    private static final PermissionLedger LEDGER = new PermissionLedger(SystemClock::elapsedRealtime);
++
++    public static boolean isEnabled() { return LEDGER.isEnabled(); }
++    public static void setEnabled(boolean enabled) { LEDGER.setEnabled(enabled); }
++    public static void clear() { LEDGER.clear(); }
++    public static List<PermissionLedger.Entry> entries() { return LEDGER.entries(); }
++
++    /**
++     * Wrap a successful, already-authorized synchronous grant write. The grant caller holds its
++     * own lock. Never execute the write under the history lock or ensure permissions via history.
++     */
++    static void recordChange(Context context, Group group, Mutation mutation, Runnable write) {
++        if (group == Group.RUNTIME || group == null) {
++            write.run();
++            return;
++        }
++        Object consent = LEDGER.captureConsent();
++        if (consent == null) {
++            write.run();
++            return;
++        }
++        Snapshot before = new Snapshot(context, group);
++        write.run();
++        before.record(context, group, consent, mutation);
++    }
++
++    /** Global mode changes can affect both declarative groups, but the mode itself is not logged. */
++    static void recordModeChange(Context context, Runnable write) {
++        Object consent = LEDGER.captureConsent();
++        if (consent == null) {
++            write.run();
++            return;
++        }
++        Snapshot draft = new Snapshot(context, Group.DRAFT);
++        Snapshot visual = new Snapshot(context, Group.VISUAL);
++        write.run();
++        draft.record(context, Group.DRAFT, consent, Mutation.MODE_CHANGED);
++        visual.record(context, Group.VISUAL, consent, Mutation.MODE_CHANGED);
++    }
++
++    private static final class Snapshot {
++        private final int requested, enabled;
++
++        private Snapshot(Context context, Group group) {
++            requested = Long.bitCount(SafeAbilityGrants.configured(context, group));
++            enabled = Long.bitCount(SafeAbilityGrants.enabled(context, group));
++        }
++
++        private void record(Context context, Group group, Object consent, Mutation mutation) {
++            PermissionLedger.Group kind = group == Group.DRAFT ? PermissionLedger.Group.DRAFT
++                    : PermissionLedger.Group.VISUAL;
++            Snapshot after = new Snapshot(context, group);
++            LEDGER.append(consent, kind, mutation, requested, after.requested, enabled, after.enabled);
++        }
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeRecipeCodec.java
+@@ -0,0 +1,261 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.Collections;
++import java.util.EnumMap;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++import java.util.regex.Pattern;
++
++/**
++ * Text editor preflight for locally authored, data-only recipes. This class never opens or
++ * evaluates a file, assigns trust, installs a pack or grants permission. All actual imports
++ * still go through the existing isolated review and user-controlled grant flow.
++ */
++public final class SafeRecipeCodec {
++    public static final int MAX_CHARS = SafeVisualPolicy.MAX_BYTES;
++    public static final int MAX_DIAGNOSTICS = 24;
++    private static final Pattern KEY = Pattern.compile("[a-z][a-z0-9_]{0,63}");
++    private static final List<String> REQUEST = choices("request", "off");
++    private static final List<String> HINT = choices("hint", "off");
++    private static final List<String> TRIM = choices("trim", "off");
++
++    public enum Format {
++        VISUAL_V1("safegram-visual-v1", MAX_CHARS, true),
++        VISUAL_V2("safegram-visual-v2", MAX_CHARS, true),
++        VISUAL_V3("safegram-visual-v3", MAX_CHARS, true),
++        HOOKS_V1("safegram-hooks-v1", 2048, false),
++        TOOLS_V1("safegram-tools-v1", 4096, false),
++        CONTROLS_V1("safegram-controls-v1", 4096, false);
++
++        public final String header;
++        public final int maxChars;
++        private final boolean allFieldsRequired;
++
++        Format(String header, int maxChars, boolean allFieldsRequired) {
++            this.header = header;
++            this.maxChars = maxChars;
++            this.allFieldsRequired = allFieldsRequired;
++        }
++
++        public static Format fromHeader(String header) {
++            for (Format format : values()) if (format.header.equals(header)) return format;
++            return null;
++        }
++    }
++
++    public enum Code {
++        EMPTY, TOO_LARGE, INVALID_CHARACTER, UNSUPPORTED_FORMAT, BAD_LINE, UNKNOWN_KEY,
++        DUPLICATE_KEY, INVALID_VALUE, MISSING_REQUIRED, NO_ACTIVE_OPTION, UNSUPPORTED_RECIPE
++    }
++
++    public static final class Diagnostic {
++        public final Code code;
++        /** One-based source line, or 0 for a whole-recipe problem. */
++        public final int line;
++        public final String key;
++        /** The first occurrence of a duplicate key, otherwise 0. */
++        public final int firstLine;
++
++        private Diagnostic(Code code, int line, String key, int firstLine) {
++            this.code = code;
++            this.line = line;
++            this.key = key;
++            this.firstLine = firstLine;
++        }
++    }
++
++    public static final class Result {
++        public final Format format;
++        public final List<Diagnostic> diagnostics;
++        public final String canonicalText;
++        public final boolean diagnosticsTruncated;
++
++        private Result(Format format, List<Diagnostic> diagnostics, String canonicalText, boolean truncated) {
++            this.format = format;
++            this.diagnostics = Collections.unmodifiableList(new ArrayList<>(diagnostics));
++            this.canonicalText = canonicalText;
++            this.diagnosticsTruncated = truncated;
++        }
++
++        public boolean valid() { return canonicalText != null; }
++    }
++
++    private static final Map<Format, Map<String, List<String>>> SCHEMA = createSchemas();
++    private SafeRecipeCodec() {}
++
++    /** Stable field order and immutable suggestions for editors. */
++    public static Map<String, List<String>> fields(Format format) {
++        return format == null ? Collections.emptyMap() : SCHEMA.get(format);
++    }
++
++    /** Pre-fills a recipe for editing, with no file or app state changes. */
++    public static String template(Format format) {
++        if (format == null) return null;
++        StringBuilder out = new StringBuilder(format.header).append('\n');
++        for (Map.Entry<String, List<String>> field : fields(format).entrySet()) {
++            List<String> options = field.getValue();
++            String choice = options.get(format.allFieldsRequired ? options.size() - 1 : 0);
++            appendField(out, field.getKey(), choice);
++            if (!format.allFieldsRequired) break;
++        }
++        return out.toString();
++    }
++
++    public static Result preflight(String text) {
++        if (text == null || text.isEmpty()) return single(null, Code.EMPTY, 0);
++        if (text.length() > MAX_CHARS) return single(null, Code.TOO_LARGE, 0);
++        String normalized = text.replace("\r\n", "\n");
++        int headEnd = normalized.indexOf('\n');
++        String head = headEnd == -1 ? normalized : normalized.substring(0, headEnd);
++        if (!validCharacters(head)) return single(null, Code.INVALID_CHARACTER, 1);
++        Format format = Format.fromHeader(head);
++        // Do not analyze bodies of unknown or executable formats.
++        if (format == null) return single(null, Code.UNSUPPORTED_FORMAT, 1);
++        if (text.length() > format.maxChars) return single(format, Code.TOO_LARGE, 0);
++        if (normalized.endsWith("\n")) normalized = normalized.substring(0, normalized.length() - 1);
++        String[] lines = normalized.split("\n", -1);
++
++        Map<String, List<String>> schema = fields(format);
++        Map<String, Integer> locations = new LinkedHashMap<>();
++        Map<String, String> parsed = new LinkedHashMap<>();
++        List<Diagnostic> issues = new ArrayList<>();
++        boolean truncated = false;
++        boolean active = false;
++        for (int i = 1; i < lines.length; i++) {
++            String line = lines[i];
++            if (!validCharacters(line)) {
++                truncated |= !issue(issues, Code.INVALID_CHARACTER, i + 1, null, 0);
++                continue;
++            }
++            int splitAt = line.indexOf('=');
++            if (splitAt <= 0 || line.indexOf('=', splitAt + 1) != -1) {
++                truncated |= !issue(issues, Code.BAD_LINE, i + 1, null, 0);
++                continue;
++            }
++            String key = line.substring(0, splitAt);
++            if (!KEY.matcher(key).matches()) {
++                truncated |= !issue(issues, Code.BAD_LINE, i + 1, null, 0);
++                continue;
++            }
++            Integer first = locations.putIfAbsent(key, i + 1);
++            if (first != null) {
++                truncated |= !issue(issues, Code.DUPLICATE_KEY, i + 1, key, first);
++                continue;
++            }
++            List<String> options = schema.get(key);
++            if (options == null) {
++                truncated |= !issue(issues, Code.UNKNOWN_KEY, i + 1, key, 0);
++                continue;
++            }
++            String value = line.substring(splitAt + 1);
++            if (!options.contains(value)) {
++                truncated |= !issue(issues, Code.INVALID_VALUE, i + 1, key, 0);
++                continue;
++            }
++            parsed.put(key, value);
++            active |= !"off".equals(value);
++        }
++        if (format.allFieldsRequired) {
++            for (String key : schema.keySet())
++                if (!locations.containsKey(key)) truncated |= !issue(issues, Code.MISSING_REQUIRED, 0, key, 0);
++        } else if (!active && issues.isEmpty()) {
++            issue(issues, Code.NO_ACTIVE_OPTION, 0, null, 0);
++        }
++        if (!issues.isEmpty()) return new Result(format, issues, null, truncated);
++
++        StringBuilder output = new StringBuilder(format.header).append('\n');
++        for (String key : schema.keySet()) {
++            String value = parsed.get(key);
++            if (value != null) appendField(output, key, value);
++        }
++        if (output.length() > format.maxChars) return single(format, Code.TOO_LARGE, 0);
++        String canonical = output.toString();
++        // Fail closed if a source update changes the existing data-only policy without updating editor help.
++        if (!acceptedByDeclarativePolicy(format, canonical.getBytes(StandardCharsets.US_ASCII)))
++            return single(format, Code.UNSUPPORTED_RECIPE, 0);
++        return new Result(format, issues, canonical, false);
++    }
++
++    private static boolean acceptedByDeclarativePolicy(Format format, byte[] bytes) {
++        switch (format) {
++            case VISUAL_V1: case VISUAL_V2: case VISUAL_V3:
++                return SafeVisualPolicy.parse(bytes) != SafeVisualPolicy.INVALID;
++            case HOOKS_V1:
++                return SafeHookPolicy.isReview(SafeHookPolicy.review(bytes));
++            case TOOLS_V1:
++                return SafeAbilityPolicy.Group.DRAFT.fromReview(SafeAbilityPolicy.review(bytes)) != 0;
++            case CONTROLS_V1:
++                return SafeAbilityPolicy.Group.VISUAL.fromReview(SafeAbilityPolicy.review(bytes)) != 0;
++            default: return false;
++        }
++    }
++
++    private static Result single(Format format, Code code, int line) {
++        return new Result(format, Collections.singletonList(new Diagnostic(code, line, null, 0)), null, false);
++    }
++
++    private static boolean issue(List<Diagnostic> issues, Code code, int line, String key, int firstLine) {
++        if (issues.size() >= MAX_DIAGNOSTICS) return false;
++        issues.add(new Diagnostic(code, line, key, firstLine));
++        return true;
++    }
++
++    private static boolean validCharacters(String line) {
++        for (int i = 0; i < line.length(); i++) {
++            char c = line.charAt(i);
++            if (c < 32 || c > 126) return false;
++        }
++        return true;
++    }
++
++    private static void appendField(StringBuilder out, String key, String value) {
++        out.append(key).append('=').append(value).append('\n');
++    }
++
++    private static List<String> choices(String first, String second) {
++        return Collections.unmodifiableList(Arrays.asList(first, second));
++    }
++
++    private static Map<Format, Map<String, List<String>>> createSchemas() {
++        Map<Format, Map<String, List<String>>> schemas = new EnumMap<>(Format.class);
++        Map<String, List<String>> visual = new LinkedHashMap<>();
++        visual.put("outline", choices("glare", "solid"));
++        visual.put("header", choices("fade", "progressive"));
++        visual.put("menu", choices("glass", "flat"));
++        snapshot(schemas, Format.VISUAL_V1, visual);
++        visual.put("title", choices("center", "start"));
++        visual.put("sections", choices("round", "compact"));
++        snapshot(schemas, Format.VISUAL_V2, visual);
++        visual.put("bubble_tail", choices("show", "hide"));
++        visual.put("edited", choices("icon", "text"));
++        List<String> toggle = choices("on", "off");
++        visual.put("reply_colors", toggle);
++        visual.put("reply_emoji", toggle);
++        visual.put("reply_background", toggle);
++        snapshot(schemas, Format.VISUAL_V3, visual);
++
++        Map<String, List<String>> hooks = new LinkedHashMap<>();
++        for (SafeHookPolicy.Event event : SafeHookPolicy.Event.values())
++            hooks.put(event.key, event == SafeHookPolicy.Event.DRAFT_TRIM ? TRIM : HINT);
++        snapshot(schemas, Format.HOOKS_V1, hooks);
++        snapshot(schemas, Format.TOOLS_V1, abilitySchema(SafeAbilityPolicy.Group.DRAFT));
++        snapshot(schemas, Format.CONTROLS_V1, abilitySchema(SafeAbilityPolicy.Group.VISUAL));
++        return Collections.unmodifiableMap(schemas);
++    }
++
++    private static Map<String, List<String>> abilitySchema(SafeAbilityPolicy.Group group) {
++        Map<String, List<String>> fields = new LinkedHashMap<>();
++        for (int i = 0; i < group.count(); i++) fields.put(group.key(i), REQUEST);
++        return fields;
++    }
++
++    private static void snapshot(Map<Format, Map<String, List<String>>> schemas, Format format,
++                                 Map<String, List<String>> data) {
++        schemas.put(format, Collections.unmodifiableMap(new LinkedHashMap<>(data)));
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/explorer/SafeGramCapabilityExplorer.java
+@@ -0,0 +1,120 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.explorer;
++
++import io.safegram.plugins.SafeAbilityPolicy;
++import io.safegram.plugins.SafeDraftTools;
++import io.safegram.plugins.SafeHookPolicy;
++import io.safegram.plugins.SafeVisualCapabilities;
++import java.text.Normalizer;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.List;
++import java.util.Locale;
++import java.util.Objects;
++import java.util.function.Function;
++import java.util.regex.Pattern;
++
++/** Search index built from the current app catalog, not from installed files or account state. */
++public final class SafeGramCapabilityExplorer {
++    public static final int MAX_QUERY = 120;
++    private static final Pattern DIVIDERS = Pattern.compile("[^\\p{L}\\p{M}\\p{N}]+");
++
++    public enum Category { ALL, SCREEN, DRAFT, VISUAL }
++    public enum Effect { SCREEN_HINT, DRAFT_TRIM, DRAFT_EDIT, DRAFT_ANALYSIS, APPEARANCE }
++
++    public static final class Entry {
++        public final int rowId;
++        public final Category category;
++        public final Effect effect;
++        public final String key, name, description, format, setting;
++        public final List<String> values;
++        private final String keywords;
++
++        private Entry(int rowId, Category category, Effect effect, String key, String name, String alternate,
++                      String description, String alternateDescription, String format, String setting,
++                      List<String> values) {
++            this.rowId = rowId;
++            this.category = category;
++            this.effect = effect;
++            this.key = key;
++            this.name = name;
++            this.description = description;
++            this.format = format;
++            this.setting = setting;
++            this.values = values;
++            this.keywords = normalize(name + " " + alternate + " " + key + " " + description + " " +
++                    alternateDescription + " " + format);
++        }
++    }
++
++    private final List<Entry> entries;
++
++    private SafeGramCapabilityExplorer(List<Entry> entries) { this.entries = Collections.unmodifiableList(entries); }
++
++    public static SafeGramCapabilityExplorer create(boolean russian, Function<SafeHookPolicy.Event, String> labels) {
++        Objects.requireNonNull(labels);
++        ArrayList<Entry> entries = new ArrayList<>();
++        for (SafeHookPolicy.Event event : SafeHookPolicy.Event.values()) {
++            boolean trim = event == SafeHookPolicy.Event.DRAFT_TRIM;
++            entries.add(new Entry(entries.size(), trim ? Category.DRAFT : Category.SCREEN,
++                    trim ? Effect.DRAFT_TRIM : Effect.SCREEN_HINT,
++                    event.key, Objects.requireNonNull(labels.apply(event)), "", "", "",
++                    "safegram-hooks-v1", trim ? "trim" : "hint",
++                    Collections.emptyList()));
++        }
++        for (SafeDraftTools.Action action : SafeDraftTools.Action.values()) {
++            entries.add(new Entry(entries.size(), Category.DRAFT,
++                    action.analysis ? Effect.DRAFT_ANALYSIS : Effect.DRAFT_EDIT,
++                    action.key, russian ? action.labelRu : action.labelEn,
++                    russian ? action.labelEn : action.labelRu,
++                    russian ? action.detailRu : action.detailEn,
++                    russian ? action.detailEn : action.detailRu,
++                    SafeAbilityPolicy.Group.DRAFT.header, "request", Collections.emptyList()));
++        }
++        for (SafeVisualCapabilities.Entry visual : SafeVisualCapabilities.entries()) {
++            entries.add(new Entry(entries.size(), Category.VISUAL, Effect.APPEARANCE, visual.id,
++                    visual.label(russian), visual.label(!russian), "", "",
++                    SafeAbilityPolicy.Group.VISUAL.header, "request", visual.choices()));
++        }
++        return new SafeGramCapabilityExplorer(entries);
++    }
++
++    public Entry byRowId(int rowId) { return rowId >= 0 && rowId < entries.size() ? entries.get(rowId) : null; }
++
++    public List<Entry> search(Category category, String rawQuery) {
++        Objects.requireNonNull(category);
++        String safeQuery = boundedQuery(rawQuery);
++        String needle = normalize(safeQuery);
++        if (needle.isEmpty() && !safeQuery.codePoints().allMatch(
++                point -> Character.isWhitespace(point) || Character.isSpaceChar(point))) {
++            return Collections.emptyList();
++        }
++        String[] terms = needle.isEmpty() ? new String[0] : needle.split(" ");
++        if (terms.length == 0 && category == Category.ALL) return entries;
++        ArrayList<Entry> result = new ArrayList<>();
++        for (Entry entry : entries) {
++            if (category != Category.ALL && category != entry.category) continue;
++            if (containsAll(entry.keywords, terms)) result.add(entry);
++        }
++        return Collections.unmodifiableList(result);
++    }
++
++    private static boolean containsAll(String body, String[] terms) {
++        for (String term : terms) if (!body.contains(term)) return false;
++        return true;
++    }
++
++    public static String boundedQuery(String query) {
++        if (query == null) return "";
++        if (query.length() <= MAX_QUERY) return query;
++        int stop = Character.isHighSurrogate(query.charAt(MAX_QUERY - 1)) &&
++                Character.isLowSurrogate(query.charAt(MAX_QUERY)) ? MAX_QUERY - 1 : MAX_QUERY;
++        return query.substring(0, stop);
++    }
++
++    private static String normalize(String text) {
++        String normalized = Normalizer.normalize(text, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT)
++                .replace('ё', 'е');
++        return DIVIDERS.matcher(normalized).replaceAll(" ").trim();
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/explorer/SafeGramCapabilityExplorerActivity.kt
+@@ -0,0 +1,260 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.explorer
++
++import android.content.Context
++import android.content.res.ColorStateList
++import android.os.Bundle
++import android.text.InputFilter
++import android.util.TypedValue
++import android.view.Gravity
++import android.view.View
++import android.widget.Button
++import android.widget.EditText
++import android.widget.TextView
++import org.telegram.ui.Components.RecyclerListView
++import org.telegram.ui.Components.UniversalRecyclerView
++import com.exteragram.messenger.preferences.BasePreferencesActivity
++import io.safegram.SafeGramStrings
++import io.safegram.SafeGramStrings.text as string
++import io.safegram.plugins.SafeHookUi
++import io.safegram.plugins.explorer.SafeGramCapabilityExplorer.Category
++import io.safegram.plugins.explorer.SafeGramCapabilityExplorer.Effect
++import io.safegram.plugins.explorer.SafeGramCapabilityExplorer.Entry
++import java.util.ArrayList
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.ActionBarMenuItem
++import org.telegram.ui.ActionBar.AlertDialog
++import org.telegram.ui.ActionBar.Theme
++import org.telegram.ui.Components.UItem
++import org.telegram.ui.Components.UniversalAdapter
++
++/** Read-only documentation of the app's fixed capability catalog. */
++class SafeGramCapabilityExplorerActivity : BasePreferencesActivity() {
++    private var category = Category.ALL
++    private var query = ""
++    private var restoringSearch = false
++    private var index: SafeGramCapabilityExplorer? = null
++
++    override fun getTitle(): String = string(R.string.SafeGramExplorerTitle)
++
++    override fun saveSelfArgs(args: Bundle) {
++        super.saveSelfArgs(args)
++        args.putString(STATE_CATEGORY, category.name)
++        args.putString(STATE_QUERY, query)
++    }
++
++    override fun restoreSelfArgs(args: Bundle) {
++        super.restoreSelfArgs(args)
++        category = Category.values().firstOrNull { it.name == args.getString(STATE_CATEGORY) } ?: Category.ALL
++        query = SafeGramCapabilityExplorer.boundedQuery(args.getString(STATE_QUERY))
++    }
++
++    override fun createView(context: Context): View {
++        index = SafeGramCapabilityExplorer.create(SafeGramStrings.isRussian()) { event -> string(SafeHookUi.label(event)) }
++        val view = super.createView(context)
++        val menu = actionBar.createMenu()
++        val search = menu.addItem(SEARCH, R.drawable.outline_header_search)
++            .setIsSearchField(true)
++            .setActionBarMenuItemSearchListener(object : ActionBarMenuItem.ActionBarMenuItemSearchListener() {
++                override fun onSearchCollapse() {
++                    updateQuery("")
++                }
++
++                override fun onTextChanged(editText: EditText) {
++                    if (!restoringSearch) updateQuery(editText.text.toString())
++                }
++
++                override fun onSearchPressed(editText: EditText) {
++                    AndroidUtilities.hideKeyboard(editText)
++                    if (index?.search(category, query)?.isEmpty() == true) {
++                        editText.announceForAccessibility(string(R.string.SafeGramExplorerEmptyTitle))
++                    }
++                }
++            })
++        search.setSearchFieldHint(string(R.string.SafeGramExplorerSearchHint))
++        search.contentDescription = string(R.string.SafeGramExplorerSearch)
++        val field = search.getSearchField()
++        field.filters = field.filters + InputFilter.LengthFilter(SafeGramCapabilityExplorer.MAX_QUERY)
++        actionBar.setSearchTextColor(getThemedColor(Theme.key_windowBackgroundWhiteBlackText), false)
++        actionBar.setSearchTextColor(getThemedColor(Theme.key_windowBackgroundWhiteGrayText), true)
++        actionBar.setSearchCursorColor(getThemedColor(Theme.key_windowBackgroundWhiteBlackText))
++        if (query.isNotEmpty()) {
++            val previous = query
++            actionBar.post {
++                // Don't reopen the search if the user has already changed the screen.
++                if (fragmentView === view && query == previous && !actionBar.isSearchFieldVisible) {
++                    restoringSearch = true
++                    try {
++                        menu.openSearchField(true, false, previous, false)
++                    } finally {
++                        restoringSearch = false
++                    }
++                }
++            }
++        }
++        return view
++    }
++
++    private fun updateQuery(value: String) {
++        val next = SafeGramCapabilityExplorer.boundedQuery(value)
++        if (next == query) return
++        query = next
++        refresh(resetScroll = true)
++    }
++
++    private fun refresh(resetScroll: Boolean) {
++        listView.adapter?.update(false)
++        if (resetScroll) layoutManager.scrollToPositionWithOffset(0, 0)
++    }
++
++    override fun fillItems(items: ArrayList<UItem>, adapter: UniversalAdapter) {
++        val catalog = index ?: return
++        if (query.isBlank()) {
++            items.add(UItem.asHeader(string(R.string.SafeGramExplorerReadOnly)))
++            items.add(UItem.asShadow(string(R.string.SafeGramExplorerIntro)))
++            items.add(uButton(OPEN_SEARCH, string(R.string.SafeGramExplorerSearch),
++                R.drawable.outline_header_search, searchable = false))
++        }
++        items.add(uButton(FILTER, string(R.string.SafeGramExplorerCategory), R.drawable.msg_filter,
++            value = categoryLabel(category), searchable = false))
++        val matches = catalog.search(category, query)
++        if (matches.isEmpty()) {
++            items.add(UItem.asHeader(string(R.string.SafeGramExplorerEmptyTitle)))
++            items.add(UItem.asShadow(string(R.string.SafeGramExplorerEmptyBody)))
++            items.add(uButton(CLEAR, string(R.string.SafeGramExplorerClear), R.drawable.msg_clear,
++                searchable = false))
++            return
++        }
++        items.add(UItem.asShadow(SafeGramStrings.format(R.string.SafeGramExplorerCount, matches.size)))
++        for ((group, entries) in matches.groupBy { it.category }.toSortedMap()) {
++            items.add(UItem.asHeader(categoryLabel(group)))
++            for (entry in entries) {
++                items.add(UItem.ofFactory(RowFactory::class.java).apply {
++                    id = FIRST_ENTRY + entry.rowId
++                    text = entry.name
++                    iconResId = icon(group)
++                })
++            }
++        }
++    }
++
++    override fun onClick(item: UItem, view: View, position: Int, x: Float, y: Float) {
++        val activity = parentActivity ?: return
++        when (item.id) {
++            OPEN_SEARCH -> {
++                actionBar.openSearchField(query, true)
++                return
++            }
++            FILTER -> {
++                val categories = Category.values()
++                showListDialog(item, categories.map(::categoryLabel).toTypedArray(),
++                    string(R.string.SafeGramExplorerCategory), category.ordinal) { selected ->
++                    categories.getOrNull(selected)?.let { category = it }
++                    layoutManager.scrollToPositionWithOffset(0, 0)
++                }
++                return
++            }
++            CLEAR -> {
++                category = Category.ALL
++                query = ""
++                if (actionBar.isSearchFieldVisible) actionBar.closeSearchField()
++                refresh(resetScroll = true)
++                return
++            }
++        }
++        val selected = index?.byRowId(item.id - FIRST_ENTRY) ?: return
++        // Only open a row still present under the current filter.
++        if (index?.search(category, query)?.contains(selected) != true) return
++        AndroidUtilities.hideKeyboard(view.findFocus() ?: actionBar.findFocus() ?: view)
++        showDialog(AlertDialog.Builder(activity, resourceProvider)
++            .setTitle(selected.name)
++            .setMessage(details(selected))
++            .setPositiveButton(string(R.string.SafeGramExplorerClose), null).create())
++    }
++
++    private fun details(entry: Entry): String = buildString {
++        append(categoryLabel(entry.category)).append("\n\n")
++        if (entry.description.isNotEmpty()) append(entry.description).append("\n\n")
++        append(string(effectText(entry.effect))).append("\n\n")
++        append(SafeGramStrings.format(R.string.SafeGramExplorerFormat, entry.format)).append("\n")
++        append(SafeGramStrings.format(R.string.SafeGramExplorerSetting, entry.key, entry.setting))
++        if (entry.values.isNotEmpty()) {
++            append("\n").append(SafeGramStrings.format(R.string.SafeGramExplorerValues, entry.values.joinToString(", ")))
++        }
++        append("\n\n").append(string(R.string.SafeGramExplorerPermissions))
++    }
++
++    private fun categoryLabel(value: Category): String = string(when (value) {
++        Category.ALL -> R.string.SafeGramExplorerAll
++        Category.SCREEN -> R.string.SafeGramExplorerScreen
++        Category.DRAFT -> R.string.SafeGramExplorerDraft
++        Category.VISUAL -> R.string.SafeGramExplorerVisual
++    })
++
++    private fun effectText(value: Effect): Int = when (value) {
++        Effect.SCREEN_HINT -> R.string.SafeGramExplorerScreenEffect
++        Effect.DRAFT_TRIM -> R.string.SafeGramExplorerTrimEffect
++        Effect.DRAFT_EDIT -> R.string.SafeGramExplorerEditEffect
++        Effect.DRAFT_ANALYSIS -> R.string.SafeGramExplorerAnalysisEffect
++        Effect.APPEARANCE -> R.string.SafeGramExplorerVisualEffect
++    }
++
++    private fun icon(value: Category): Int = when (value) {
++        Category.ALL -> R.drawable.msg_filter
++        Category.SCREEN -> R.drawable.msg_info
++        Category.DRAFT -> R.drawable.msg_edit
++        Category.VISUAL -> R.drawable.msg_theme
++    }
++
++    /** A recycled row wraps at the system font scale instead of cropping names in fixed-height TextCell. */
++    private class ExplorerRow(context: Context, private val provider: Theme.ResourcesProvider?) :
++        TextView(context), Theme.Colorable {
++        init {
++            val side = AndroidUtilities.dp(16f)
++            val vertical = AndroidUtilities.dp(11f)
++            minHeight = AndroidUtilities.dp(54f)
++            setPaddingRelative(side, vertical, side, vertical)
++            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
++            gravity = Gravity.START or Gravity.CENTER_VERTICAL
++            compoundDrawablePadding = AndroidUtilities.dp(14f)
++            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
++            updateColors()
++        }
++
++        override fun getAccessibilityClassName(): CharSequence = Button::class.java.name
++
++        override fun updateColors() {
++            setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, provider))
++            compoundDrawableTintList = ColorStateList.valueOf(
++                Theme.getColor(Theme.key_windowBackgroundWhiteGrayIcon, provider),
++            )
++        }
++    }
++
++    private class RowFactory : UItem.UItemFactory<ExplorerRow>() {
++        override fun createView(context: Context, listView: RecyclerListView?, currentAccount: Int,
++            classGuid: Int, resourcesProvider: Theme.ResourcesProvider?): ExplorerRow =
++            ExplorerRow(context, resourcesProvider)
++
++        override fun bindView(view: View, item: UItem, divider: Boolean, adapter: UniversalAdapter,
++            listView: UniversalRecyclerView?) {
++            val row = view as ExplorerRow
++            row.text = item.text
++            row.setCompoundDrawablesRelativeWithIntrinsicBounds(item.iconResId, 0, 0, 0)
++            row.updateColors()
++        }
++    }
++
++    private companion object {
++        init { UItem.UItemFactory.setup(RowFactory()) }
++
++        const val STATE_CATEGORY = "safegram.explorer.category"
++        const val STATE_QUERY = "safegram.explorer.query"
++        const val SEARCH = 10
++        const val OPEN_SEARCH = 11
++        const val FILTER = 12
++        const val CLEAR = 13
++        const val FIRST_ENTRY = 100
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/history/SafeGramPermissionHistoryActivity.kt
+@@ -0,0 +1,82 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.history
++
++import android.view.View
++import com.exteragram.messenger.preferences.BasePreferencesActivity
++import io.safegram.SafeGramStrings
++import io.safegram.SafeGramStrings.text
++import io.safegram.plugins.PermissionLedger
++import io.safegram.plugins.SafePermissionHistory
++import org.telegram.messenger.LocaleController.getString
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.AlertDialog
++import org.telegram.ui.Components.UItem
++import org.telegram.ui.Components.UniversalAdapter
++import java.util.ArrayList
++
++/** Local, voluntary history of changes to built-in packs; no plugin source is displayed. */
++class SafeGramPermissionHistoryActivity : BasePreferencesActivity() {
++    override fun getTitle(): String = text(R.string.SafeGramPermissionHistoryTitle)
++
++    override fun fillItems(items: ArrayList<UItem>, adapter: UniversalAdapter) {
++        val enabled = SafePermissionHistory.isEnabled()
++        items.add(uCheck(ENABLE, text(R.string.SafeGramPermissionHistoryEnable), enabled, searchable = false))
++        items.add(UItem.asShadow(text(R.string.SafeGramPermissionHistoryPrivacy)))
++        val entries = if (enabled) SafePermissionHistory.entries() else emptyList()
++        if (entries.isEmpty()) {
++            items.add(UItem.asShadow(text(if (enabled) R.string.SafeGramPermissionHistoryEmpty
++                else R.string.SafeGramPermissionHistoryOff)))
++            return
++        }
++
++        items.add(uButton(CLEAR, text(R.string.SafeGramPermissionHistoryClear), R.drawable.msg_delete, searchable = false))
++        items.add(UItem.asHeader(text(R.string.SafeGramPermissionHistoryRecent)))
++        for (entry in entries) {
++            val group = text(when (entry.group) {
++                PermissionLedger.Group.DRAFT -> R.string.SafeGramDraftToolsTitle
++                PermissionLedger.Group.VISUAL -> R.string.SafeGramVisualControlsTitle
++            })
++            val action = text(when (entry.action) {
++                PermissionLedger.Action.INSTALL -> R.string.SafeGramPermissionHistoryInstall
++                PermissionLedger.Action.REPLACE -> R.string.SafeGramPermissionHistoryReplace
++                PermissionLedger.Action.GRANT -> R.string.SafeGramPermissionHistoryGrant
++                PermissionLedger.Action.REVOKE -> R.string.SafeGramPermissionHistoryRevoke
++                PermissionLedger.Action.REVOKE_ALL -> R.string.SafeGramPermissionHistoryRevokeAll
++                PermissionLedger.Action.REMOVE -> R.string.SafeGramPermissionHistoryRemove
++                PermissionLedger.Action.MODE_CHANGED -> R.string.SafeGramPermissionHistoryMode
++            })
++            items.add(UItem.asShadow(SafeGramStrings.format(R.string.SafeGramPermissionHistoryEvent,
++                group, action, entry.beforeRequested, entry.afterRequested, entry.beforeEnabled, entry.afterEnabled)))
++        }
++    }
++
++    override fun onResume() {
++        super.onResume()
++        if (fragmentView != null) listView.adapter?.update(false)
++    }
++
++    override fun onClick(item: UItem, view: View, position: Int, x: Float, y: Float) {
++        val activity = parentActivity ?: return
++        when (item.id) {
++            ENABLE -> {
++                SafePermissionHistory.setEnabled(!SafePermissionHistory.isEnabled())
++                listView.adapter?.update(false)
++            }
++            CLEAR -> showDialog(AlertDialog.Builder(activity, resourceProvider)
++                .setTitle(text(R.string.SafeGramPermissionHistoryClear))
++                .setMessage(text(R.string.SafeGramPermissionHistoryClearHint))
++                .setNegativeButton(getString(R.string.Cancel), null)
++                .setPositiveButton(text(R.string.SafeGramPermissionHistoryClear)) { _, _ ->
++                    if (parentActivity === activity && !activity.isFinishing) {
++                        SafePermissionHistory.clear()
++                        listView.adapter?.update(false)
++                    }
++                }.create())
++        }
++    }
++
++    private companion object {
++        const val ENABLE = 1
++        const val CLEAR = 2
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorActivity.kt
+@@ -0,0 +1,380 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe
++
++import android.content.Context
++import android.content.res.ColorStateList
++import android.graphics.Typeface
++import android.graphics.drawable.GradientDrawable
++import android.graphics.drawable.RippleDrawable
++import android.text.Editable
++import android.text.InputFilter
++import android.text.InputType
++import android.text.TextWatcher
++import android.view.Gravity
++import android.view.View
++import android.view.ViewGroup.LayoutParams.MATCH_PARENT
++import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
++import android.view.inputmethod.EditorInfo
++import android.widget.Button
++import android.widget.EditText
++import android.widget.FrameLayout
++import android.widget.LinearLayout
++import android.widget.ScrollView
++import android.widget.TextView
++import android.widget.Toast
++import androidx.core.view.ViewCompat
++import io.safegram.SafeGramStrings.format
++import io.safegram.SafeGramStrings.text
++import io.safegram.plugins.SafeRecipeCodec
++import io.safegram.plugins.SafeRecipeCodec.Code
++import io.safegram.plugins.SafeRecipeCodec.Format
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.ActionBar
++import org.telegram.ui.ActionBar.AlertDialog
++import org.telegram.ui.ActionBar.BaseFragment
++import org.telegram.ui.ActionBar.Theme
++import org.telegram.ui.Components.BulletinFactory
++
++/**
++ * Scratch editor for supported, data-only formats. No application, import, or send route.
++ * Edits are held in memory for the lifetime of this screen only.
++ */
++class SafeGramRecipeEditorActivity : BaseFragment() {
++    private var template = SafeRecipeCodec.template(Format.VISUAL_V3)
++    private var draft = template
++    private var cursorStart = 0
++    private var cursorEnd = 0
++    private var scroll: ScrollView? = null
++    private var editor: EditText? = null
++    private var status: TextView? = null
++    private var diagnostics: TextView? = null
++    private var jump: Button? = null
++    private var preview: TextView? = null
++    private var copy: Button? = null
++    private val check = Runnable { renderCheck() }
++
++    override fun createView(context: Context): View {
++        actionBar.setTitle(text(R.string.SafeGramRecipeEditorTitle))
++        actionBar.setBackButtonImage(R.drawable.ic_ab_back)
++        actionBar.setActionBarMenuOnItemClick(object : ActionBar.ActionBarMenuOnItemClick() {
++            override fun onItemClick(id: Int) {
++                if (id == -1 && onBackPressed(true)) finishFragment()
++            }
++        })
++        val body = LinearLayout(context).apply {
++            orientation = LinearLayout.VERTICAL
++            // Keep initial focus off the editor when the screen opens.
++            isFocusableInTouchMode = true
++            setPadding(dp(14), dp(12), dp(14), dp(24))
++        }
++
++        val intro = column(context)
++        intro.addView(heading(context, R.string.SafeGramRecipeEditorIntroTitle))
++        intro.addView(label(context, text(R.string.SafeGramRecipeEditorIntroBody)))
++        intro.addView(button(context, R.string.SafeGramRecipeEditorChoose) { chooseTemplate() })
++        addCard(body, intro)
++
++        val input = column(context)
++        input.addView(heading(context, R.string.SafeGramRecipeEditorInputTitle))
++        input.addView(label(context, text(R.string.SafeGramRecipeEditorInputHint)))
++        val entry = EditText(context).apply {
++            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
++                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
++            imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
++            typeface = Typeface.MONOSPACE
++            textDirection = View.TEXT_DIRECTION_LTR
++            gravity = Gravity.TOP or Gravity.LEFT
++            setSingleLine(false)
++            minLines = 5
++            maxLines = 8
++            setTextSize(14f)
++            setTextColor(ink())
++            setHintTextColor(getThemedColor(Theme.key_windowBackgroundWhiteGrayText))
++            hint = text(R.string.SafeGramRecipeEditorInputPlaceholder)
++            setPadding(dp(12), dp(12), dp(12), dp(12))
++            background = surface(12, getThemedColor(Theme.key_windowBackgroundGray))
++            filters = arrayOf(InputFilter { _, start, end, dest, dstart, dend ->
++                if (SafeGramRecipeEditorState.fitsEdit(dest.length, dend - dstart, end - start)) {
++                    null
++                } else {
++                    // Reject the entire overlong edit. Returning the selected range preserves it.
++                    Toast.makeText(context, text(R.string.SafeGramRecipeEditorPasteRejected), Toast.LENGTH_SHORT).show()
++                    dest.subSequence(dstart, dend)
++                }
++            })
++            setText(draft)
++            setSelection(cursorStart.coerceIn(0, length()), cursorEnd.coerceIn(0, length()))
++            addTextChangedListener(object : TextWatcher {
++                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
++                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
++                    editor?.removeCallbacks(check)
++                    // Until validation completes, prevent copying a preview of older input.
++                    copy?.isEnabled = false
++                    preview?.text = text(R.string.SafeGramRecipeEditorPending)
++                    diagnostics?.visibility = View.GONE
++                    jump?.visibility = View.GONE
++                    status?.text = text(R.string.SafeGramRecipeEditorPending)
++                    editor?.postDelayed(check, 220)
++                }
++                override fun afterTextChanged(s: Editable?) = Unit
++            })
++        }
++        input.addView(entry, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
++        editor = entry
++        addCard(body, input)
++
++        val output = column(context)
++        output.addView(heading(context, R.string.SafeGramRecipeEditorReviewTitle))
++        status = label(context, "").also {
++            it.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
++            output.addView(it)
++        }
++        diagnostics = label(context, "").also {
++            it.visibility = View.GONE
++            output.addView(it)
++        }
++        jump = button(context, R.string.SafeGramRecipeEditorJump) { jumpToError() }.also {
++            it.visibility = View.GONE
++            output.addView(it)
++        }
++        addCard(body, output)
++
++        val review = column(context)
++        review.addView(heading(context, R.string.SafeGramRecipeEditorPreviewTitle))
++        review.addView(label(context, text(R.string.SafeGramRecipeEditorPreviewHint)))
++        preview = label(context, "").apply {
++            typeface = Typeface.MONOSPACE
++            gravity = Gravity.LEFT
++            textDirection = View.TEXT_DIRECTION_LTR
++            setTextSize(14f)
++            setPadding(dp(12), dp(12), dp(12), dp(12))
++            background = surface(12, getThemedColor(Theme.key_windowBackgroundGray))
++        }.also { review.addView(it, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) }) }
++        copy = button(context, R.string.SafeGramRecipeEditorCopy) { copyPreview() }.also { review.addView(it) }
++        addCard(body, review)
++
++        val screen = ScrollView(context).apply {
++            isFillViewport = true
++            clipToPadding = false
++            setBackgroundColor(getThemedColor(Theme.key_windowBackgroundGray))
++            addView(body, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
++        }
++        scroll = screen
++        fragmentView = screen
++        renderCheck()
++        return screen
++    }
++
++    private fun chooseTemplate() {
++        val activity = parentActivity ?: return
++        val options = Format.values()
++        val names = Array<CharSequence>(options.size) { index ->
++            val item = options[index]
++            format(R.string.SafeGramRecipeEditorTemplateChoice, text(templateName(item)), item.header)
++        }
++        showDialog(AlertDialog.Builder(activity, resourceProvider)
++            .setTitle(text(R.string.SafeGramRecipeEditorChoose))
++            .setItems(names) { _, index ->
++                val choice = options.getOrNull(index) ?: return@setItems
++                val replacement = SafeRecipeCodec.template(choice)
++                val old = editor?.text?.toString() ?: return@setItems
++                if (old == replacement) return@setItems
++                if (old.isNotBlank() && old != template) {
++                    // Defer until the template chooser has dismissed its visible dialog.
++                    editor?.post {
++                        if (editor?.text?.toString() == old) confirmReplace(replacement)
++                    }
++                } else {
++                    applyTemplate(replacement)
++                }
++            }
++            .setNegativeButton(text(R.string.SafeGramRecipeEditorCancel), null)
++            .create())
++    }
++
++    private fun templateName(kind: Format): Int = when (kind) {
++        Format.VISUAL_V1, Format.VISUAL_V2, Format.VISUAL_V3 -> R.string.SafeGramRecipeEditorTemplateStyle
++        Format.HOOKS_V1 -> R.string.SafeGramRecipeEditorTemplateHints
++        Format.TOOLS_V1 -> R.string.SafeGramRecipeEditorTemplateDraft
++        Format.CONTROLS_V1 -> R.string.SafeGramRecipeEditorTemplateControls
++    }
++
++    private fun confirmReplace(replacement: String) {
++        val activity = parentActivity ?: return
++        showDialog(AlertDialog.Builder(activity, resourceProvider)
++            .setTitle(text(R.string.SafeGramRecipeEditorReplaceTitle))
++            .setMessage(text(R.string.SafeGramRecipeEditorReplaceBody))
++            .setNegativeButton(text(R.string.SafeGramRecipeEditorCancel), null)
++            .setPositiveButton(text(R.string.SafeGramRecipeEditorReplace)) { _, _ -> applyTemplate(replacement) }
++            .create())
++    }
++
++    private fun applyTemplate(value: String) {
++        val entry = editor ?: return
++        template = value
++        entry.setText(value)
++        entry.setSelection(0)
++        entry.removeCallbacks(check)
++        renderCheck()
++        scroll?.smoothScrollTo(0, entryTop(entry))
++    }
++
++    private fun currentCheck() = editor?.text?.let(SafeGramRecipeEditorState::evaluate)
++
++    private fun renderCheck() {
++        val result = currentCheck() ?: return
++        status?.text = format(
++            if (result.valid) R.string.SafeGramRecipeEditorValid else R.string.SafeGramRecipeEditorInvalid,
++            result.length, result.max,
++        )
++        diagnostics?.apply {
++            visibility = if (result.valid) View.GONE else View.VISIBLE
++            text = if (result.overAbsoluteLimit) {
++                text(R.string.SafeGramRecipeEditorTooLarge)
++            } else {
++                val rows = result.errors.map {
++                    val cause = problemText(it.code)
++                    val detail = if (it.firstLine > 0) {
++                        format(R.string.SafeGramRecipeEditorFirst, cause, it.firstLine)
++                    } else cause
++                    if (it.line > 0) format(R.string.SafeGramRecipeEditorLine, it.line, detail) else detail
++                }.toMutableList()
++                if (result.overflow > 0) rows.add(format(R.string.SafeGramRecipeEditorMore, result.overflow))
++                if (result.truncated) rows.add(text(R.string.SafeGramRecipeEditorMoreLimit))
++                rows.joinToString("\n")
++            }
++        }
++        jump?.visibility = if (result.firstErrorOffset != null) View.VISIBLE else View.GONE
++        preview?.text = result.canonical?.trimEnd() ?: text(R.string.SafeGramRecipeEditorNoPreview)
++        copy?.isEnabled = result.valid
++    }
++
++    private fun problemText(code: Code): String = text(when (code) {
++        Code.EMPTY -> R.string.SafeGramRecipeEditorEmpty
++        Code.TOO_LARGE -> R.string.SafeGramRecipeEditorTooLarge
++        Code.INVALID_CHARACTER -> R.string.SafeGramRecipeEditorCharacter
++        Code.UNSUPPORTED_FORMAT -> R.string.SafeGramRecipeEditorFormat
++        Code.BAD_LINE -> R.string.SafeGramRecipeEditorSyntax
++        Code.UNKNOWN_KEY -> R.string.SafeGramRecipeEditorKey
++        Code.DUPLICATE_KEY -> R.string.SafeGramRecipeEditorDuplicate
++        Code.INVALID_VALUE -> R.string.SafeGramRecipeEditorValue
++        Code.MISSING_REQUIRED -> R.string.SafeGramRecipeEditorRequired
++        Code.NO_ACTIVE_OPTION -> R.string.SafeGramRecipeEditorNoOption
++        else -> R.string.SafeGramRecipeEditorUnsupported
++    })
++
++    private fun jumpToError() {
++        val entry = editor ?: return
++        val position = currentCheck()?.firstErrorOffset ?: return
++        entry.requestFocus()
++        entry.setSelection(position)
++        scroll?.smoothScrollTo(0, entryTop(entry))
++    }
++
++    private fun entryTop(entry: EditText): Int {
++        val card = entry.parent as? View
++        return (card?.top ?: 0).coerceAtLeast(0)
++    }
++
++    private fun copyPreview() {
++        // Re-check synchronously so a queued update can never copy a stale, previously valid recipe.
++        val canonical = currentCheck()?.canonical ?: return
++        val factory = BulletinFactory.of(this)
++        if (AndroidUtilities.addToClipboard(canonical)) {
++            factory.createCopyBulletin(text(R.string.SafeGramRecipeEditorCopied)).show()
++        } else {
++            factory.createErrorBulletin(text(R.string.SafeGramRecipeEditorCopyFailed)).show()
++        }
++    }
++
++    override fun onBackPressed(invoked: Boolean): Boolean {
++        if (!super.onBackPressed(invoked)) return false
++        val entry = editor
++        if (entry == null || entry.text.toString() == template) return true
++        if (!invoked) return false
++        val activity = parentActivity ?: return true
++        showDialog(AlertDialog.Builder(activity, resourceProvider)
++            .setTitle(text(R.string.SafeGramRecipeEditorExitTitle))
++            .setMessage(text(R.string.SafeGramRecipeEditorExitBody))
++            .setNegativeButton(text(R.string.SafeGramRecipeEditorStay), null)
++            .setPositiveButton(text(R.string.SafeGramRecipeEditorExit)) { _, _ -> finishFragment() }
++            .create())
++        return false
++    }
++
++    override fun clearViews() {
++        editor?.let {
++            it.removeCallbacks(check)
++            draft = it.text.toString()
++            cursorStart = it.selectionStart.coerceAtLeast(0)
++            cursorEnd = it.selectionEnd.coerceAtLeast(0)
++        }
++        releaseViewReferences()
++        super.clearViews()
++    }
++
++    override fun onFragmentDestroy() {
++        editor?.removeCallbacks(check)
++        releaseViewReferences()
++        super.onFragmentDestroy()
++    }
++
++    private fun releaseViewReferences() {
++        editor = null
++        scroll = null
++        status = null
++        diagnostics = null
++        jump = null
++        preview = null
++        copy = null
++    }
++
++    private fun ink() = getThemedColor(Theme.key_windowBackgroundWhiteBlackText)
++    private fun dp(value: Int) = AndroidUtilities.dp(value.toFloat())
++
++    private fun column(context: Context) = LinearLayout(context).apply {
++        orientation = LinearLayout.VERTICAL
++        setPadding(dp(14), dp(12), dp(14), dp(12))
++        background = surface(16, getThemedColor(Theme.key_windowBackgroundWhite))
++    }
++
++    private fun addCard(parent: LinearLayout, card: LinearLayout) {
++        parent.addView(card, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
++    }
++
++    private fun heading(context: Context, id: Int) = label(context, text(id)).apply {
++        setTextSize(18f)
++        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
++        ViewCompat.setAccessibilityHeading(this, true)
++    }
++
++    private fun label(context: Context, value: CharSequence) = TextView(context).apply {
++        text = value
++        setTextSize(15f)
++        setTextColor(ink())
++        setPadding(0, dp(5), 0, dp(5))
++    }
++
++    private fun button(context: Context, id: Int, click: () -> Unit) = Button(context).apply {
++        isAllCaps = false
++        minHeight = dp(48)
++        text = text(id)
++        setTextSize(15f)
++        setTextColor(ColorStateList(
++            arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
++            intArrayOf(getThemedColor(Theme.key_windowBackgroundWhiteGrayText),
++                getThemedColor(Theme.key_windowBackgroundWhiteBlueText)),
++        ))
++        setPadding(dp(12), dp(8), dp(12), dp(8))
++        background = RippleDrawable(ColorStateList.valueOf(getThemedColor(Theme.key_listSelector)),
++            surface(12, getThemedColor(Theme.key_windowBackgroundGray)), null)
++        layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) }
++        setOnClickListener { click() }
++    }
++
++    private fun surface(radius: Int, color: Int) = GradientDrawable().apply {
++        cornerRadius = dp(radius).toFloat()
++        setColor(color)
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeEditorState.kt
+@@ -0,0 +1,54 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe
++
++import io.safegram.plugins.SafeRecipeCodec
++
++/** Pure view logic; the UI cannot copy an invalid or expired preview. */
++internal object SafeGramRecipeEditorState {
++    const val MAX_VISIBLE_ERRORS = 6
++    const val MAX_INPUT_CHARS = SafeRecipeCodec.MAX_CHARS + 1
++
++    data class Review(
++        val length: Int,
++        val max: Int,
++        val canonical: String?,
++        val errors: List<SafeRecipeCodec.Diagnostic>,
++        val overflow: Int,
++        val truncated: Boolean,
++        val firstErrorOffset: Int?,
++        val overAbsoluteLimit: Boolean,
++    ) {
++        val valid: Boolean get() = canonical != null
++    }
++
++    fun evaluate(source: CharSequence): Review {
++        if (source.length > SafeRecipeCodec.MAX_CHARS) {
++            return Review(source.length, SafeRecipeCodec.MAX_CHARS, null, emptyList(), 0, false, null, true)
++        }
++        val result = SafeRecipeCodec.preflight(source.toString())
++        val first = result.diagnostics.firstOrNull { it.line > 0 }?.line
++        return Review(
++            source.length,
++            result.format?.maxChars ?: SafeRecipeCodec.MAX_CHARS,
++            result.canonicalText,
++            result.diagnostics.take(MAX_VISIBLE_ERRORS),
++            (result.diagnostics.size - MAX_VISIBLE_ERRORS).coerceAtLeast(0),
++            result.diagnosticsTruncated,
++            first?.let { offsetForLine(source, it) },
++            false,
++        )
++    }
++
++    fun fitsEdit(existing: Int, removed: Int, inserted: Int): Boolean =
++        inserted == 0 || existing.toLong() - removed + inserted <= MAX_INPUT_CHARS
++
++    private fun offsetForLine(source: CharSequence, line: Int): Int? {
++        var start = 0
++        repeat(line - 1) {
++            val newline = source.indexOf('\n', start)
++            if (newline < 0) return null
++            start = newline + 1
++        }
++        return start
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_accessibility_preview.xml
+@@ -0,0 +1,16 @@
++<resources>
++    <string name="safegram_accessibility_preview_title">Accessibility preview</string>
++    <string name="safegram_accessibility_preview_summary">Try text, contrast and motion without changing settings.</string>
++    <string name="safegram_accessibility_preview_intro">This is a sample chat. The controls only affect this preview. No preferences or messages are saved.</string>
++    <string name="safegram_accessibility_preview_controls">Preview options</string>
++    <string name="safegram_accessibility_preview_large_text">Larger, more spaced text</string>
++    <string name="safegram_accessibility_preview_contrast">High contrast</string>
++    <string name="safegram_accessibility_preview_chat">Sample chat</string>
++    <string name="safegram_accessibility_preview_chat_name">Weekend plans · demo</string>
++    <string name="safegram_accessibility_preview_incoming">Lena: Let’s meet at the library. Does 11 on Saturday work?</string>
++    <string name="safegram_accessibility_preview_outgoing">You: Yes! I’ll bring the book you asked about.</string>
++    <string name="safegram_accessibility_preview_motion">Motion</string>
++    <string name="safegram_accessibility_preview_motion_hint">Play a single movement on the last bubble. There’s no looping animation.</string>
++    <string name="safegram_accessibility_preview_play">Play sample motion</string>
++    <string name="safegram_accessibility_preview_motion_disabled">The sample is still because Android animations are off or touch exploration is on.</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_appearance_profiles.xml
+@@ -0,0 +1,47 @@
++<resources>
++    <string name="sg_profiles_title">Appearance profiles</string>
++    <string name="sg_profiles_explanation">Save combinations for folder tabs, the header, and the bottom bar. Profiles are stored on this device.</string>
++    <string name="sg_profiles_storage_problem">Could not read or save profiles. No existing data was deleted.</string>
++    <string name="sg_profiles_capture">Save current appearance</string>
++    <string name="sg_profiles_import">Import profiles</string>
++    <string name="sg_profiles_export">Export profiles</string>
++    <string name="sg_profiles_empty">No saved profiles yet.</string>
++    <string name="sg_profiles_count">Profiles: %1$d of %2$d</string>
++    <string name="sg_profiles_name_hint">Profile name</string>
++    <string name="sg_profiles_bad_name">Name must contain a letter or digit and at most 32 characters. Control characters are not allowed.</string>
++    <string name="sg_profiles_duplicate">This name already exists. Choose another.</string>
++    <string name="sg_profiles_limit">Up to 12 profiles are supported. Delete unused profiles and try again.</string>
++    <string name="sg_profiles_review">Review changes</string>
++    <string name="sg_profiles_delete">Delete profile</string>
++    <string name="sg_profiles_delete_detail">Delete “%1$s”? Your current appearance will not change.</string>
++    <string name="sg_profiles_delete_button">Delete</string>
++    <string name="sg_profiles_stale">The data changed. Open the preview again.</string>
++    <string name="sg_profiles_already_applied">This appearance is already active.</string>
++    <string name="sg_profiles_apply_title">Apply “%1$s”?</string>
++    <string name="sg_profiles_apply">Apply</string>
++    <string name="sg_profiles_export_detail">The file includes profile names and six visual settings. It contains no account data or messages.</string>
++    <string name="sg_profiles_choose_file">Choose destination</string>
++    <string name="sg_profiles_no_picker">Could not open the system file picker.</string>
++    <string name="sg_profiles_bad_file">This is not a SafeGram appearance backup or exceeds 4 KiB. Nothing was imported.</string>
++    <string name="sg_profiles_read_failed">Could not read the selected file.</string>
++    <string name="sg_profiles_export_done">Profile backup saved.</string>
++    <string name="sg_profiles_export_failed">Could not write the entire file. Try a different destination.</string>
++    <string name="sg_profiles_no_import_changes">These profiles are already saved. Nothing changed.</string>
++    <string name="sg_profiles_import_detail">Review the settings below. Import adds profiles without changing your current appearance. Replacing matching names is a separate choice.</string>
++    <string name="sg_profiles_conflict">matching name</string>
++    <string name="sg_profiles_new">new profile</string>
++    <string name="sg_profiles_unchanged">unchanged</string>
++    <string name="sg_profiles_review_import">Import preview</string>
++    <string name="sg_profiles_import_new">Add new only</string>
++    <string name="sg_profiles_replace">Add and replace matches</string>
++    <string name="sg_profiles_import_done">Profiles saved. Your current appearance did not change.</string>
++    <string name="sg_profiles_center">Center titles</string>
++    <string name="sg_profiles_hide_nav">Hide bottom tab labels</string>
++    <string name="sg_profiles_header">New chat header</string>
++    <string name="sg_profiles_nav">New bottom bar</string>
++    <string name="sg_profiles_field">%1$s: %2$s</string>
++    <string name="sg_profiles_change">%1$s → %2$s</string>
++    <string name="sg_profiles_on">on</string>
++    <string name="sg_profiles_off">off</string>
++    <string name="sg_profiles_ok">OK</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_capability_explorer.xml
+@@ -0,0 +1,27 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramExplorerTitle">Plugin capabilities</string>
++    <string name="SafeGramExplorerReadOnly">Capability guide</string>
++    <string name="SafeGramExplorerIntro">Explore built-in hooks, draft tools, and appearance options. This screen only describes them. It does not activate plugins or change permissions.</string>
++    <string name="SafeGramExplorerSearch">Find a capability</string>
++    <string name="SafeGramExplorerSearchHint">Name or key</string>
++    <string name="SafeGramExplorerCategory">Category</string>
++    <string name="SafeGramExplorerAll">All categories</string>
++    <string name="SafeGramExplorerScreen">Screen hints</string>
++    <string name="SafeGramExplorerDraft">Draft tools</string>
++    <string name="SafeGramExplorerVisual">Appearance</string>
++    <string name="SafeGramExplorerEmptyTitle">No matches</string>
++    <string name="SafeGramExplorerEmptyBody">Try a shorter name or paste the exact key. You can also reset your search and category.</string>
++    <string name="SafeGramExplorerClear">Reset search and category</string>
++    <string name="SafeGramExplorerCount">Results: %1$d</string>
++    <string name="SafeGramExplorerClose">Close</string>
++    <string name="SafeGramExplorerFormat">Pack format: %1$s</string>
++    <string name="SafeGramExplorerSetting">Line in the file: %1$s=%2$s</string>
++    <string name="SafeGramExplorerValues">Available values: %1$s</string>
++    <string name="SafeGramExplorerPermissions">Import the corresponding pack, then review its permissions in Plugins &amp; Protection. Opening this screen never grants access.</string>
++    <string name="SafeGramExplorerScreenEffect">With permission, SafeGram shows an app-provided hint when this screen opens. The pack does not read the screen or run its own code.</string>
++    <string name="SafeGramExplorerTrimEffect">Removes only leading and trailing whitespace in a selected draft. You must review and apply the change. Nothing is sent.</string>
++    <string name="SafeGramExplorerEditEffect">Works on the current draft when you run it from the chat menu. Applying the preview is a separate action. Nothing is sent.</string>
++    <string name="SafeGramExplorerAnalysisEffect">Shows information about the current draft without changing or sending it. You start the tool from the chat menu.</string>
++    <string name="SafeGramExplorerVisualEffect">This changes a setting on this device when you choose and apply a value. It does not gain access to your Telegram session.</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_permission_history.xml
+@@ -0,0 +1,18 @@
++<resources>
++    <string name="SafeGramPermissionHistoryTitle">Permission history</string>
++    <string name="SafeGramPermissionHistoryEnable">Record changes for this session</string>
++    <string name="SafeGramPermissionHistoryPrivacy">Only the change type and permission counts are kept. Up to 64 events for 30 minutes; turning it off or closing the process clears history. No names, messages, or account data are recorded.</string>
++    <string name="SafeGramPermissionHistoryEmpty">No permission changes in this session yet.</string>
++    <string name="SafeGramPermissionHistoryOff">History is off. Earlier events are not recovered.</string>
++    <string name="SafeGramPermissionHistoryClear">Clear history</string>
++    <string name="SafeGramPermissionHistoryClearHint">This clears the history only. Permissions remain unchanged.</string>
++    <string name="SafeGramPermissionHistoryRecent">Recent changes</string>
++    <string name="SafeGramPermissionHistoryInstall">Pack added</string>
++    <string name="SafeGramPermissionHistoryReplace">Pack replaced</string>
++    <string name="SafeGramPermissionHistoryGrant">Permission granted</string>
++    <string name="SafeGramPermissionHistoryRevoke">Permission revoked</string>
++    <string name="SafeGramPermissionHistoryRevokeAll">All permissions revoked</string>
++    <string name="SafeGramPermissionHistoryRemove">Pack removed</string>
++    <string name="SafeGramPermissionHistoryMode">Permission mode changed</string>
++    <string name="SafeGramPermissionHistoryEvent">%1$s · %2$s\nRequested: %3$d → %4$d. Enabled: %5$d → %6$d.</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_recipe_editor.xml
+@@ -0,0 +1,50 @@
++<?xml version='1.0' encoding='utf-8'?>
++<resources>
++  <string name="SafeGramRecipeEditorTitle">Recipe editor</string>
++  <string name="SafeGramRecipeEditorIntroTitle">Build a recipe</string>
++  <string name="SafeGramRecipeEditorIntroBody">Choose a template, edit the lines and check the result. This screen does not install packs or grant permissions.</string>
++  <string name="SafeGramRecipeEditorChoose">Choose a template</string>
++  <string name="SafeGramRecipeEditorInputTitle">Source text</string>
++  <string name="SafeGramRecipeEditorInputHint">Put the format on the first line and one key=value rule per line below it.</string>
++  <string name="SafeGramRecipeEditorInputPlaceholder">Paste or type a recipe</string>
++  <string name="SafeGramRecipeEditorReviewTitle">Format check</string>
++  <string name="SafeGramRecipeEditorPreviewTitle">File preview</string>
++  <string name="SafeGramRecipeEditorPreviewHint">The preview shows the text that will be copied. It changes nothing in the app.</string>
++  <string name="SafeGramRecipeEditorPending">Checking format…</string>
++  <string name="SafeGramRecipeEditorJump">Go to the first error</string>
++  <string name="SafeGramRecipeEditorCopy">Copy recipe text</string>
++  <string name="SafeGramRecipeEditorCancel">Cancel</string>
++  <string name="SafeGramRecipeEditorReplaceTitle">Replace the text with a template?</string>
++  <string name="SafeGramRecipeEditorReplaceBody">The current edits will be lost.</string>
++  <string name="SafeGramRecipeEditorReplace">Replace</string>
++  <string name="SafeGramRecipeEditorValid">Format accepted · %1$d of %2$d characters</string>
++  <string name="SafeGramRecipeEditorInvalid">Needs changes · %1$d of %2$d characters</string>
++  <string name="SafeGramRecipeEditorLine">Line %1$d: %2$s</string>
++  <string name="SafeGramRecipeEditorFirst">%1$s First occurrence: line %2$d.</string>
++  <string name="SafeGramRecipeEditorMore">More issues in the report: %1$d</string>
++  <string name="SafeGramRecipeEditorMoreLimit">The report was shortened. Fix the listed problems first.</string>
++  <string name="SafeGramRecipeEditorNoPreview">The preview will appear after you fix the errors.</string>
++  <string name="SafeGramRecipeEditorEmpty">Add a format header or choose a template.</string>
++  <string name="SafeGramRecipeEditorTooLarge">Text exceeds the format limit. Remove unnecessary lines.</string>
++  <string name="SafeGramRecipeEditorCharacter">Use Latin letters, digits and supported punctuation.</string>
++  <string name="SafeGramRecipeEditorFormat">Unknown first-line format. Choose a matching template.</string>
++  <string name="SafeGramRecipeEditorSyntax">Use one key=value pair without spaces around the equals sign.</string>
++  <string name="SafeGramRecipeEditorKey">This format does not define that key.</string>
++  <string name="SafeGramRecipeEditorDuplicate">The key is repeated.</string>
++  <string name="SafeGramRecipeEditorValue">The key does not support this value.</string>
++  <string name="SafeGramRecipeEditorRequired">A mandatory line is missing.</string>
++  <string name="SafeGramRecipeEditorNoOption">Add at least one active rule.</string>
++  <string name="SafeGramRecipeEditorUnsupported">The recipe did not pass validation. Compare it with the template.</string>
++  <string name="SafeGramRecipeEditorCopied">Recipe text copied</string>
++  <string name="SafeGramRecipeEditorCopyFailed">Could not copy the text</string>
++  <string name="SafeGramRecipeEditorExitTitle">Close the editor?</string>
++  <string name="SafeGramRecipeEditorExitBody">Edits will not be saved. To keep the text, copy the validated recipe before leaving.</string>
++  <string name="SafeGramRecipeEditorStay">Keep editing</string>
++  <string name="SafeGramRecipeEditorExit">Exit</string>
++  <string name="SafeGramRecipeEditorPasteRejected">Text is too long. No changes were made.</string>
++  <string name="SafeGramRecipeEditorTemplateChoice">%1$s · %2$s</string>
++  <string name="SafeGramRecipeEditorTemplateStyle">Appearance</string>
++  <string name="SafeGramRecipeEditorTemplateHints">Screen hints</string>
++  <string name="SafeGramRecipeEditorTemplateDraft">Draft tools</string>
++  <string name="SafeGramRecipeEditorTemplateControls">Local controls</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_accessibility_preview.xml
+@@ -0,0 +1,16 @@
++<resources>
++    <string name="safegram_accessibility_preview_title">Предпросмотр доступности</string>
++    <string name="safegram_accessibility_preview_summary">Попробуйте крупный текст, контраст и анимацию без изменения настроек.</string>
++    <string name="safegram_accessibility_preview_intro">Это вымышленный чат. Переключатели действуют только здесь. Настройки и сообщения не сохраняются.</string>
++    <string name="safegram_accessibility_preview_controls">Параметры предпросмотра</string>
++    <string name="safegram_accessibility_preview_large_text">Крупнее текст и больше интервалы</string>
++    <string name="safegram_accessibility_preview_contrast">Высокий контраст</string>
++    <string name="safegram_accessibility_preview_chat">Пример чата</string>
++    <string name="safegram_accessibility_preview_chat_name">Планы на выходные · демо</string>
++    <string name="safegram_accessibility_preview_incoming">Лена: Давай встретимся в библиотеке. Удобно в субботу в 11?</string>
++    <string name="safegram_accessibility_preview_outgoing">Вы: Да! Захвачу книгу, о которой ты спрашивала.</string>
++    <string name="safegram_accessibility_preview_motion">Движение</string>
++    <string name="safegram_accessibility_preview_motion_hint">Последнее сообщение слегка приподнимется. Анимация не повторяется сама.</string>
++    <string name="safegram_accessibility_preview_play">Показать движение</string>
++    <string name="safegram_accessibility_preview_motion_disabled">Пример остаётся неподвижным: анимации Android выключены или включено сенсорное исследование.</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_appearance_profiles.xml
+@@ -0,0 +1,47 @@
++<resources>
++    <string name="sg_profiles_title">Профили оформления</string>
++    <string name="sg_profiles_explanation">Сохраняйте сочетания оформления для вкладок папок, шапки и нижней панели. Профили хранятся на этом устройстве.</string>
++    <string name="sg_profiles_storage_problem">Не удалось прочитать или сохранить профили. Сохранённые данные не удалялись.</string>
++    <string name="sg_profiles_capture">Сохранить текущее оформление</string>
++    <string name="sg_profiles_import">Импортировать профили</string>
++    <string name="sg_profiles_export">Экспортировать профили</string>
++    <string name="sg_profiles_empty">Пока нет сохранённых профилей.</string>
++    <string name="sg_profiles_count">Профили: %1$d из %2$d</string>
++    <string name="sg_profiles_name_hint">Название профиля</string>
++    <string name="sg_profiles_bad_name">Введите название без управляющих символов: до 32 знаков, как минимум одна буква или цифра.</string>
++    <string name="sg_profiles_duplicate">Такое название уже есть. Выберите другое.</string>
++    <string name="sg_profiles_limit">Не больше 12 профилей. Удалите ненужные и повторите.</string>
++    <string name="sg_profiles_review">Посмотреть изменения</string>
++    <string name="sg_profiles_delete">Удалить профиль</string>
++    <string name="sg_profiles_delete_detail">Удалить профиль «%1$s»? Активное оформление не изменится.</string>
++    <string name="sg_profiles_delete_button">Удалить</string>
++    <string name="sg_profiles_stale">Данные изменились. Откройте просмотр ещё раз.</string>
++    <string name="sg_profiles_already_applied">Это оформление уже используется.</string>
++    <string name="sg_profiles_apply_title">Применить «%1$s»?</string>
++    <string name="sg_profiles_apply">Применить</string>
++    <string name="sg_profiles_export_detail">В файл попадут названия профилей и шесть визуальных параметров. Данные аккаунта и сообщения не экспортируются.</string>
++    <string name="sg_profiles_choose_file">Выбрать папку</string>
++    <string name="sg_profiles_no_picker">Не удалось открыть системный выбор файлов.</string>
++    <string name="sg_profiles_bad_file">Файл не похож на резервную копию профилей SafeGram или превышает 4 КБ. Ничего не импортировано.</string>
++    <string name="sg_profiles_read_failed">Не удалось прочитать выбранный файл.</string>
++    <string name="sg_profiles_export_done">Файл с профилями сохранён.</string>
++    <string name="sg_profiles_export_failed">Не удалось записать файл целиком. Попробуйте сохранить в другом месте.</string>
++    <string name="sg_profiles_no_import_changes">Эти профили уже есть. Ничего не изменилось.</string>
++    <string name="sg_profiles_import_detail">Проверьте параметры ниже. Импорт добавляет профили, но не меняет текущее оформление. Совпадающие имена заменяются только по отдельной кнопке.</string>
++    <string name="sg_profiles_conflict">имя уже занято</string>
++    <string name="sg_profiles_new">новый профиль</string>
++    <string name="sg_profiles_unchanged">без изменений</string>
++    <string name="sg_profiles_review_import">Предпросмотр импорта</string>
++    <string name="sg_profiles_import_new">Добавить только новые</string>
++    <string name="sg_profiles_replace">Добавить и заменить совпадающие</string>
++    <string name="sg_profiles_import_done">Профили сохранены. Оформление не менялось.</string>
++    <string name="sg_profiles_center">Заголовок по центру</string>
++    <string name="sg_profiles_hide_nav">Скрывать подписи нижних вкладок</string>
++    <string name="sg_profiles_header">Новая шапка чата</string>
++    <string name="sg_profiles_nav">Новая нижняя панель</string>
++    <string name="sg_profiles_field">%1$s: %2$s</string>
++    <string name="sg_profiles_change">%1$s → %2$s</string>
++    <string name="sg_profiles_on">вкл.</string>
++    <string name="sg_profiles_off">выкл.</string>
++    <string name="sg_profiles_ok">Понятно</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_capability_explorer.xml
+@@ -0,0 +1,27 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramExplorerTitle">Возможности плагинов</string>
++    <string name="SafeGramExplorerReadOnly">Справочник возможностей</string>
++    <string name="SafeGramExplorerIntro">Здесь собраны встроенные хуки, инструменты черновика и настройки оформления. Справочник ничего не запускает и не меняет разрешения.</string>
++    <string name="SafeGramExplorerSearch">Найти возможность</string>
++    <string name="SafeGramExplorerSearchHint">Название или ключ</string>
++    <string name="SafeGramExplorerCategory">Категория</string>
++    <string name="SafeGramExplorerAll">Все категории</string>
++    <string name="SafeGramExplorerScreen">Подсказки на экранах</string>
++    <string name="SafeGramExplorerDraft">Инструменты черновика</string>
++    <string name="SafeGramExplorerVisual">Оформление</string>
++    <string name="SafeGramExplorerEmptyTitle">Ничего не найдено</string>
++    <string name="SafeGramExplorerEmptyBody">Введи часть названия или точный ключ. Можно также сбросить поиск и категорию.</string>
++    <string name="SafeGramExplorerClear">Сбросить поиск и категорию</string>
++    <string name="SafeGramExplorerCount">Найдено: %1$d</string>
++    <string name="SafeGramExplorerClose">Закрыть</string>
++    <string name="SafeGramExplorerFormat">Формат набора: %1$s</string>
++    <string name="SafeGramExplorerSetting">Строка в файле: %1$s=%2$s</string>
++    <string name="SafeGramExplorerValues">Доступные значения: %1$s</string>
++    <string name="SafeGramExplorerPermissions">Разрешения проверяются отдельно в разделе «Плагины и защита» после импорта набора. Просмотр справочника не выдаёт прав.</string>
++    <string name="SafeGramExplorerScreenEffect">Если разрешено, SafeGram показывает встроенную подсказку при открытии экрана. Набор не читает экран и не исполняет свой код.</string>
++    <string name="SafeGramExplorerTrimEffect">Убирает только пробелы по краям черновика. Изменение применяется после предпросмотра и подтверждения. Ничего не отправляется.</string>
++    <string name="SafeGramExplorerEditEffect">Работает с текущим черновиком по твоей команде из меню чата. Применение результата нужно подтвердить. Ничего не отправляется.</string>
++    <string name="SafeGramExplorerAnalysisEffect">Показывает сведения о текущем черновике, не изменяя и не отправляя его. Инструмент открывается вручную из меню чата.</string>
++    <string name="SafeGramExplorerVisualEffect">Меняет оформление на этом устройстве после выбора значения. Доступ к сессии Telegram не выдаётся.</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_permission_history.xml
+@@ -0,0 +1,18 @@
++<resources>
++    <string name="SafeGramPermissionHistoryTitle">История разрешений</string>
++    <string name="SafeGramPermissionHistoryEnable">Записывать изменения в этой сессии</string>
++    <string name="SafeGramPermissionHistoryPrivacy">Хранятся только тип изменения и числа разрешений. До 64 записей на 30 минут; отключение или закрытие процесса очищает историю. Имена, переписка и данные аккаунта не записываются.</string>
++    <string name="SafeGramPermissionHistoryEmpty">В этой сессии пока нет изменений разрешений.</string>
++    <string name="SafeGramPermissionHistoryOff">История выключена. Старые события не подгружаются.</string>
++    <string name="SafeGramPermissionHistoryClear">Очистить историю</string>
++    <string name="SafeGramPermissionHistoryClearHint">Это удалит только журнал. Разрешения останутся прежними.</string>
++    <string name="SafeGramPermissionHistoryRecent">Последние изменения</string>
++    <string name="SafeGramPermissionHistoryInstall">Добавлен набор</string>
++    <string name="SafeGramPermissionHistoryReplace">Набор заменён</string>
++    <string name="SafeGramPermissionHistoryGrant">Разрешение выдано</string>
++    <string name="SafeGramPermissionHistoryRevoke">Разрешение отозвано</string>
++    <string name="SafeGramPermissionHistoryRevokeAll">Все разрешения отозваны</string>
++    <string name="SafeGramPermissionHistoryRemove">Набор удалён</string>
++    <string name="SafeGramPermissionHistoryMode">Изменился режим разрешений</string>
++    <string name="SafeGramPermissionHistoryEvent">%1$s · %2$s\nЗапрошено: %3$d → %4$d. Разрешено: %5$d → %6$d.</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_recipe_editor.xml
+@@ -0,0 +1,50 @@
++<?xml version='1.0' encoding='utf-8'?>
++<resources>
++  <string name="SafeGramRecipeEditorTitle">Редактор наборов</string>
++  <string name="SafeGramRecipeEditorIntroTitle">Собери свой набор</string>
++  <string name="SafeGramRecipeEditorIntroBody">Выбери шаблон, измени строки и проверь результат. Этот экран не устанавливает наборы и не выдаёт разрешения.</string>
++  <string name="SafeGramRecipeEditorChoose">Выбрать шаблон</string>
++  <string name="SafeGramRecipeEditorInputTitle">Исходный текст</string>
++  <string name="SafeGramRecipeEditorInputHint">На первой строке формат, ниже по одному правилу ключ=значение на строку.</string>
++  <string name="SafeGramRecipeEditorInputPlaceholder">Вставь или введи текст набора</string>
++  <string name="SafeGramRecipeEditorReviewTitle">Проверка формата</string>
++  <string name="SafeGramRecipeEditorPreviewTitle">Предпросмотр файла</string>
++  <string name="SafeGramRecipeEditorPreviewHint">Предпросмотр показывает текст, который будет скопирован. Он ничего не меняет в приложении.</string>
++  <string name="SafeGramRecipeEditorPending">Проверяем формат…</string>
++  <string name="SafeGramRecipeEditorJump">К первой строке с ошибкой</string>
++  <string name="SafeGramRecipeEditorCopy">Скопировать текст набора</string>
++  <string name="SafeGramRecipeEditorCancel">Отмена</string>
++  <string name="SafeGramRecipeEditorReplaceTitle">Заменить текст шаблоном?</string>
++  <string name="SafeGramRecipeEditorReplaceBody">Текущие правки будут потеряны.</string>
++  <string name="SafeGramRecipeEditorReplace">Заменить</string>
++  <string name="SafeGramRecipeEditorValid">Формат принят · %1$d из %2$d знаков</string>
++  <string name="SafeGramRecipeEditorInvalid">Нужно исправить · %1$d из %2$d знаков</string>
++  <string name="SafeGramRecipeEditorLine">Строка %1$d: %2$s</string>
++  <string name="SafeGramRecipeEditorFirst">%1$s Первое появление: строка %2$d.</string>
++  <string name="SafeGramRecipeEditorMore">Ещё проблем в отчёте: %1$d</string>
++  <string name="SafeGramRecipeEditorMoreLimit">Отчёт сокращён. Сначала исправь показанные проблемы.</string>
++  <string name="SafeGramRecipeEditorNoPreview">Предпросмотр появится после исправления.</string>
++  <string name="SafeGramRecipeEditorEmpty">Добавь заголовок формата или выбери шаблон.</string>
++  <string name="SafeGramRecipeEditorTooLarge">Текст превышает лимит формата. Убери лишние строки.</string>
++  <string name="SafeGramRecipeEditorCharacter">Используй латинские буквы, цифры и допустимые знаки.</string>
++  <string name="SafeGramRecipeEditorFormat">Неизвестный формат в первой строке. Выбери подходящий шаблон.</string>
++  <string name="SafeGramRecipeEditorSyntax">Ожидается одна пара ключ=значение без пробелов вокруг знака равенства.</string>
++  <string name="SafeGramRecipeEditorKey">Такого ключа нет в этом формате.</string>
++  <string name="SafeGramRecipeEditorDuplicate">Ключ указан повторно.</string>
++  <string name="SafeGramRecipeEditorValue">Такое значение для этого ключа не поддерживается.</string>
++  <string name="SafeGramRecipeEditorRequired">В наборе не хватает обязательной строки.</string>
++  <string name="SafeGramRecipeEditorNoOption">Добавь хотя бы одно действующее правило.</string>
++  <string name="SafeGramRecipeEditorUnsupported">Набор не прошёл проверку. Сверь его с шаблоном.</string>
++  <string name="SafeGramRecipeEditorCopied">Текст набора скопирован</string>
++  <string name="SafeGramRecipeEditorCopyFailed">Не удалось скопировать текст</string>
++  <string name="SafeGramRecipeEditorExitTitle">Закрыть редактор?</string>
++  <string name="SafeGramRecipeEditorExitBody">Правки не сохранятся. Чтобы оставить текст, скопируй принятый набор перед выходом.</string>
++  <string name="SafeGramRecipeEditorStay">Продолжить правку</string>
++  <string name="SafeGramRecipeEditorExit">Закрыть</string>
++  <string name="SafeGramRecipeEditorPasteRejected">Текст слишком длинный. Изменения не внесены.</string>
++  <string name="SafeGramRecipeEditorTemplateChoice">%1$s · %2$s</string>
++  <string name="SafeGramRecipeEditorTemplateStyle">Оформление</string>
++  <string name="SafeGramRecipeEditorTemplateHints">Подсказки</string>
++  <string name="SafeGramRecipeEditorTemplateDraft">Черновики</string>
++  <string name="SafeGramRecipeEditorTemplateControls">Настройки</string>
++</resources>
+--- /dev/null
++++ b/Tools/safegram/AppearanceProfileTest.java
+@@ -0,0 +1,95 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++import io.safegram.appearance.AppearanceProfile;
++import io.safegram.appearance.AppearanceProfile.Style;
++import io.safegram.appearance.AppearanceProfileCodec;
++import io.safegram.appearance.AppearanceProfileStore;
++import io.safegram.appearance.AppearanceProfileStore.Result;
++import io.safegram.appearance.AppearanceProfileStore.NameConflict;
++import io.safegram.appearance.FolderStyleDraft.Counts;
++import io.safegram.appearance.FolderStyleDraft.Labels;
++import java.io.ByteArrayInputStream;
++import java.nio.charset.StandardCharsets;
++import java.util.List;
++
++public final class AppearanceProfileTest {
++    private static final Style ONE = new Style(Labels.ICONS_AND_TITLES, Counts.ALL, true, false, false, true);
++    private static final Style TWO = new Style(Labels.ICONS_ONLY, Counts.UNMUTED, false, true, true, false);
++    private static int checks;
++
++    public static void main(String[] unused) throws Exception {
++        for (Labels a : Labels.values()) for (Counts b : Counts.values()) for (int i = 0; i < 16; i++) {
++            AppearanceProfile profile = new AppearanceProfile("Синий " + i, new Style(a, b,
++                (i & 1) > 0, (i & 2) > 0, (i & 4) > 0, (i & 8) > 0));
++            byte[] transfer = AppearanceProfileCodec.encode(List.of(profile));
++            check(AppearanceProfileCodec.read(new ByteArrayInputStream(transfer)).equals(List.of(profile)));
++        }
++        AppearanceProfile work = new AppearanceProfile("Работа", ONE);
++        AppearanceProfile workEdit = new AppearanceProfile("работа", TWO);
++        AppearanceProfile personal = new AppearanceProfile("Личное", TWO);
++        AppearanceProfile romaji = new AppearanceProfile("Cafe\u0301 (4)", TWO);
++        check(romaji.name.equals("Café (4)"));
++        String backup = new String(AppearanceProfileCodec.encode(List.of(work)), StandardCharsets.UTF_8);
++        check(AppearanceProfileCodec.decode(bytes(backup.replace("\n", "\r\n"))).equals(List.of(work)));
++        for (String bad : new String[]{backup.replace("v1", "v2"), backup.replace("center_title", "session"),
++                backup.replace("folder_labels=icon_text", "folder_labels=../abc"), backup.replace("=1", "=01"),
++                backup.replace("name=Работа", "name= Рабо\u202Eта"), backup + "\n", backup + "x",
++                backup.replace("name=Работа", "name=Работа\nname=Чаты"), backup.replace("\n", "\r"),
++                backup.replace("Работа", "A\u034f"), backup.replace("Работа", "A\u0000"),
++                backup.replace("Работа", "A\u115f"), backup.replace("Работа", "A\uFE0F"),
++                backup.replace("Работа", "x".repeat(33))}) {
++            rejects(() -> AppearanceProfileCodec.decode(bytes(bad)));
++        }
++        rejects(() -> AppearanceProfileCodec.decode(new byte[]{(byte)0xc0, (byte)0xaf}));
++        rejects(() -> AppearanceProfileCodec.decode(new byte[4097]));
++        rejects(() -> AppearanceProfileCodec.encode(List.of(work, workEdit)));
++        rejects(() -> AppearanceProfileCodec.decode(bytes(backup + backup.substring(backup.indexOf('\n') + 1))));
++        Memory data = new Memory();
++        AppearanceProfileStore store = new AppearanceProfileStore(data);
++        check(store.list().isEmpty());
++        check(store.add(work) == Result.SAVED);
++        check(store.add(workEdit) == Result.EXISTS);
++        byte[] incoming = AppearanceProfileCodec.encode(List.of(workEdit, personal));
++        var preview = store.previewImport(new ByteArrayInputStream(incoming));
++        check(data.writes == 1);
++        check(preview.newProfiles.equals(List.of(personal)) && preview.conflicts.equals(List.of(workEdit)));
++        rejects(() -> new AppearanceProfileStore(data).confirmImport(preview, NameConflict.REPLACE_EXISTING));
++        check(store.confirmImport(preview, NameConflict.KEEP_EXISTING) == Result.SAVED);
++        check(store.list().equals(List.of(work, personal)));
++        check(store.confirmImport(preview, NameConflict.REPLACE_EXISTING) == Result.STALE);
++        check(store.confirmImport(store.previewImport(new ByteArrayInputStream(incoming)),
++            NameConflict.REPLACE_EXISTING) == Result.SAVED);
++        check(store.list().equals(List.of(workEdit, personal)));
++        check(store.remove(work) == Result.STALE);
++        check(store.remove(workEdit) == Result.SAVED);
++        check(store.remove(personal) == Result.SAVED);
++        check(data.text == null);
++        for (int i = 0; i < AppearanceProfileCodec.MAX_PROFILES; ++i) {
++            check(store.add(new AppearanceProfile("Style " + i, TWO)) == Result.SAVED);
++        }
++        check(store.add(work) == Result.LIMIT);
++        var tooMany = store.previewImport(new ByteArrayInputStream(incoming));
++        check(tooMany.exceedsLimit() && store.confirmImport(tooMany, NameConflict.REPLACE_EXISTING) == Result.LIMIT);
++        check(store.list().size() == 12);
++        data.text = "damaged";
++        try { store.add(work); throw new AssertionError("corrupt state was overwritten"); }
++        catch (IllegalStateException expected) { checks++; }
++        check("damaged".equals(data.text));
++        System.out.println("AppearanceProfile: " + checks + " checks passed");
++    }
++
++    private static byte[] bytes(String input) { return input.getBytes(StandardCharsets.UTF_8); }
++    private static void check(boolean condition) {
++        if (!condition) throw new AssertionError("check " + checks);
++        ++checks;
++    }
++    private static void rejects(Runnable work) {
++        try { work.run(); throw new AssertionError("invalid data accepted"); }
++        catch (IllegalArgumentException expected) { ++checks; }
++    }
++    private static final class Memory implements AppearanceProfileStore.Backend {
++        String text;
++        int writes;
++        public String read() { return text; }
++        public void write(String content) { text = content; writes++; }
++    }
++}
+--- /dev/null
++++ b/Tools/safegram/SafeRecipeCodecTest.java
+@@ -0,0 +1,164 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.List;
++import java.util.Map;
++import java.util.Objects;
++
++import static io.safegram.plugins.SafeRecipeCodec.*;
++import static io.safegram.plugins.SafeRecipeCodec.Code.*;
++import static io.safegram.plugins.SafeRecipeCodec.Format.*;
++
++public final class SafeRecipeCodecTest {
++    private static int checks;
++
++    private static void equal(Object want, Object actual) {
++        checks++;
++        if (!Objects.equals(want, actual))
++            throw new AssertionError("check " + checks + ": expected " + want + ", got " + actual);
++    }
++
++    private static void error(Result result, int index, Code code, int line, String key, int firstLine) {
++        Diagnostic issue = result.diagnostics.get(index);
++        equal(code, issue.code);
++        equal(line, issue.line);
++        equal(key, issue.key);
++        equal(firstLine, issue.firstLine);
++        equal(false, result.valid());
++        equal(null, result.canonicalText);
++    }
++
++    private static void onlyError(String text, Code code, int line, String key) {
++        Result result = preflight(text);
++        equal(1, result.diagnostics.size());
++        error(result, 0, code, line, key, 0);
++    }
++
++    private static void immutable(Runnable mutation) {
++        try {
++            mutation.run();
++            throw new AssertionError("editor metadata must be immutable");
++        } catch (UnsupportedOperationException expected) {
++            checks++;
++        }
++    }
++
++    private static void parity(Format format, String text) {
++        Result result = preflight(text);
++        equal(format, result.format);
++        equal(true, result.valid());
++        equal(false, result.diagnosticsTruncated);
++        equal(Collections.emptyList(), result.diagnostics);
++        equal(result.canonicalText, preflight(result.canonicalText).canonicalText);
++        byte[] bytes = result.canonicalText.getBytes(StandardCharsets.US_ASCII);
++        // The canonical document is accepted by the same data-only route used by the app.
++        long reviewed = SafePluginReview.inspect(bytes, true);
++        switch (format) {
++            case VISUAL_V1: case VISUAL_V2: case VISUAL_V3:
++                equal(true, SafePluginReview.isVisualResult(reviewed)); break;
++            case HOOKS_V1:
++                equal(true, SafeHookPolicy.isReview(reviewed));
++                equal(0L, SafeHookPolicy.approvedMask(SafeHookPolicy.fromReview(reviewed), 0L)); break;
++            case TOOLS_V1:
++                equal(SafeAbilityPolicy.Group.DRAFT, SafeAbilityPolicy.group(reviewed));
++                equal(0L, SafeAbilityPolicy.Group.DRAFT.approved(reviewed, 0L)); break;
++            case CONTROLS_V1:
++                equal(SafeAbilityPolicy.Group.VISUAL, SafeAbilityPolicy.group(reviewed));
++                equal(0L, SafeAbilityPolicy.Group.VISUAL.approved(reviewed, 0L)); break;
++            default: throw new AssertionError("unexpected format");
++        }
++    }
++
++    private static void allDeclaredFields(Format format) {
++        Map<String, List<String>> schema = fields(format);
++        StringBuilder out = new StringBuilder(format.header).append('\n');
++        for (var field : schema.entrySet()) {
++            out.append(field.getKey()).append('=').append(field.getValue().get(0)).append('\n');
++        }
++        parity(format, out.toString());
++        // Check each advertised alternative against the real parser and every name against its pack.
++        for (var field : schema.entrySet()) {
++            String oldLine = field.getKey() + "=" + field.getValue().get(0) + "\n";
++            String newLine = field.getKey() + "=" + field.getValue().get(1) + "\n";
++            parity(format, out.toString().replace(oldLine, newLine));
++        }
++    }
++
++    public static void main(String[] args) {
++        equal(null, template(null));
++        equal(Collections.emptyMap(), fields(null));
++        for (Format format : Format.values()) {
++            String recipe = template(format);
++            parity(format, recipe);
++            parity(format, recipe.replace("\n", "\r\n"));
++            parity(format, recipe.substring(0, recipe.length() - 1));
++            equal(recipe, preflight(recipe.replace("\n", "\r\n")).canonicalText);
++            allDeclaredFields(format);
++        }
++        String v1 = "safegram-visual-v1\n";
++        String tools = "safegram-tools-v1\n";
++        String hooks = "safegram-hooks-v1\n";
++        String controls = "safegram-controls-v1\n";
++        equal(v1 + "outline=glare\nheader=fade\nmenu=glass\n",
++                preflight(v1 + "menu=glass\r\noutline=glare\r\nheader=fade").canonicalText);
++        equal(tools + "trim=off\nmake_checklist=request\n",
++                preflight(tools + "make_checklist=request\ntrim=off").canonicalText);
++        equal(hooks + "open_chat=hint\ndraft_preview=trim\n",
++                preflight(hooks + "draft_preview=trim\nopen_chat=hint").canonicalText);
++        parity(TOOLS_V1, tools + "task_progress=request");
++
++        for (String preset : List.of(template(VISUAL_V2), template(VISUAL_V3), template(CONTROLS_V1))) {
++            List<String> lines = new ArrayList<>(List.of(preset.split("\n")));
++            Collections.reverse(lines.subList(1, lines.size()));
++            equal(preset, preflight(String.join("\n", lines)).canonicalText);
++        }
++        onlyError(null, EMPTY, 0, null);
++        onlyError("", EMPTY, 0, null);
++        onlyError("safegram-runtime-v1\npython=request\n", UNSUPPORTED_FORMAT, 1, null);
++        onlyError("unknown\n\u0000\n", UNSUPPORTED_FORMAT, 1, null); // body not examined
++        onlyError("\uFEFF" + tools + "trim=request", INVALID_CHARACTER, 1, null);
++        onlyError("safegram-tools-v1 \ntrim=request", UNSUPPORTED_FORMAT, 1, null);
++        onlyError("x".repeat(MAX_CHARS + 1), TOO_LARGE, 0, null);
++        onlyError(hooks + "x".repeat(HOOKS_V1.maxChars - hooks.length() + 1), TOO_LARGE, 0, null);
++        onlyError(controls + "x".repeat(CONTROLS_V1.maxChars - controls.length() + 1), TOO_LARGE, 0, null);
++        onlyError(tools + "x".repeat(TOOLS_V1.maxChars - tools.length() + 1), TOO_LARGE, 0, null);
++        onlyError(hooks + "open_chat=off", NO_ACTIVE_OPTION, 0, null);
++        onlyError(tools, NO_ACTIVE_OPTION, 0, null);
++        onlyError(hooks + "draft_preview=hint", INVALID_VALUE, 2, "draft_preview");
++        onlyError(hooks + "open_chat=trim", INVALID_VALUE, 2, "open_chat");
++        onlyError(tools + "trim=", INVALID_VALUE, 2, "trim");
++        onlyError(tools + "trim=Request", INVALID_VALUE, 2, "trim");
++        onlyError(tools + "trim=request ", INVALID_VALUE, 2, "trim");
++        onlyError(tools + "trim=request=", BAD_LINE, 2, null);
++        onlyError(tools + " trim=request", BAD_LINE, 2, null);
++        onlyError(tools + "trim=request\n\n", BAD_LINE, 3, null);
++        onlyError(tools + "trim=request\r", INVALID_CHARACTER, 2, null);
++        onlyError(tools + "trim=\trequest", INVALID_CHARACTER, 2, null);
++        onlyError(tools + "trim=\uD800", INVALID_CHARACTER, 2, null);
++        onlyError(tools + "shell=request", UNKNOWN_KEY, 2, "shell");
++        onlyError(v1 + "outline=glare\nheader=fade\nmenu=glass\ntitle=center", UNKNOWN_KEY, 5, "title");
++        onlyError(v1 + "outline=glare\nmenu=glass", MISSING_REQUIRED, 0, "header");
++        Result many = preflight(tools + "trim=bad\r\nunknown=bad\r\ntrim=request\r\nfin\r\n");
++        equal(TOOLS_V1, many.format);
++        equal(4, many.diagnostics.size());
++        error(many, 0, INVALID_VALUE, 2, "trim", 0);
++        error(many, 1, UNKNOWN_KEY, 3, "unknown", 0);
++        error(many, 2, DUPLICATE_KEY, 4, "trim", 2);
++        error(many, 3, BAD_LINE, 5, null, 0);
++        Result duplicateVisual = preflight(v1 + "outline=glare\noutline=solid\nheader=fade\nmenu=glass");
++        error(duplicateVisual, 0, DUPLICATE_KEY, 3, "outline", 2);
++        Result maximum = preflight(tools + "\n".repeat(MAX_DIAGNOSTICS));
++        equal(MAX_DIAGNOSTICS, maximum.diagnostics.size());
++        equal(false, maximum.diagnosticsTruncated);
++        Result truncated = preflight(tools + "\n".repeat(MAX_DIAGNOSTICS + 2));
++        equal(MAX_DIAGNOSTICS, truncated.diagnostics.size());
++        equal(true, truncated.diagnosticsTruncated);
++        immutable(() -> fields(VISUAL_V1).clear());
++        immutable(() -> fields(VISUAL_V1).get("menu").set(0, "other"));
++        immutable(() -> many.diagnostics.clear());
++        System.out.println("SafeRecipeCodec: " + checks + " checks passed");
++    }
++}
+--- /dev/null
++++ b/Tools/safegram/grant-test/PermissionHistoryIntegrationTest.java
+@@ -0,0 +1,69 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import android.content.Context;
++import io.safegram.plugins.PermissionLedger.Action;
++import io.safegram.plugins.PermissionLedger.Entry;
++import io.safegram.plugins.SafeAbilityPolicy.Group;
++import java.nio.charset.StandardCharsets;
++
++public final class PermissionHistoryIntegrationTest {
++    private static int checks;
++    private static void check(boolean ok, String message) {
++        checks++;
++        if (!ok) throw new AssertionError(message);
++    }
++    private static long review(Group group) {
++        return SafeAbilityPolicy.review((group.header + "\n" + group.key(0) + "=request\n")
++                .getBytes(StandardCharsets.US_ASCII));
++    }
++    private static Entry mostRecent(Action action) {
++        Entry entry = SafePermissionHistory.entries().get(0);
++        check(entry.action == action, "expected " + action + ", found " + entry.action);
++        return entry;
++    }
++
++    public static void main(String[] ignored) {
++        Context context = new Context();
++        long draft = review(Group.DRAFT), visual = review(Group.VISUAL), runtime = review(Group.RUNTIME);
++        check(!SafePermissionHistory.isEnabled(), "opt-in default");
++        SafeAbilityGrants.install(context, draft);
++        check(SafePermissionHistory.entries().isEmpty(), "opt-out");
++        SafePermissionHistory.setEnabled(true);
++        check(SafePermissionHistory.entries().isEmpty(), "no retroactive history");
++        SafeAbilityGrants.install(context, runtime);
++        check(SafePermissionHistory.entries().isEmpty(), "runtime requests excluded");
++        SafeAbilityGrants.install(context, visual);
++        check(mostRecent(Action.INSTALL).afterEnabled == 0, "fresh install grants nothing");
++        SafeAbilityGrants.PackSnapshot stale = SafeAbilityGrants.snapshot(context, Group.VISUAL);
++        SafeAbilityGrants.setEnabled(context, Group.VISUAL, 0, true);
++        check(mostRecent(Action.GRANT).afterEnabled == 1, "grant observable");
++        SafeAbilityGrants.install(context, visual);
++        Entry replaced = mostRecent(Action.REPLACE);
++        check(replaced.beforeRequested == replaced.afterRequested && replaced.beforeEnabled == 1
++                && replaced.afterEnabled == 0, "equal replacement clears old manual grant");
++        int count = SafePermissionHistory.entries().size();
++        check(!stale.setEnabled(context, 0, true), "stale permission denied");
++        SafeAbilityGrants.revokePack(context, Group.VISUAL);
++        SafeAbilityGrants.setEnabled(context, Group.VISUAL, 1, true);
++        check(SafePermissionHistory.entries().size() == count, "stale, no-op and unrequested actions not logged");
++        SafeAbilityGrants.setEnabled(context, Group.VISUAL, 0, true);
++        SafeAbilityGrants.setEnabled(context, Group.VISUAL, 0, false);
++        check(mostRecent(Action.REVOKE).afterEnabled == 0, "single revoke");
++        SafeAbilityGrants.setEnabled(context, Group.VISUAL, 0, true);
++        SafeAbilityGrants.revokePack(context, Group.VISUAL);
++        check(mostRecent(Action.REVOKE_ALL).afterRequested == 1, "bulk revoke keeps declared requests");
++        SafeAbilityGrants.remove(context, Group.VISUAL);
++        check(mostRecent(Action.REMOVE).afterRequested == 0, "remove clears declared requests");
++        SafeAbilityGrants.setDeveloperMode(context, true);
++        check(mostRecent(Action.MODE_CHANGED).group == PermissionLedger.Group.DRAFT, "only affected group");
++        SafeAbilityGrants.setDeveloperMode(context, false);
++        check(mostRecent(Action.MODE_CHANGED).afterEnabled == 0, "mode revokes its implicit grants");
++        SafePermissionHistory.clear();
++        check(SafePermissionHistory.isEnabled() && SafePermissionHistory.entries().isEmpty(), "clear retains opt-in");
++        SafePermissionHistory.setEnabled(false);
++        SafeAbilityGrants.remove(context, Group.DRAFT);
++        check(SafePermissionHistory.entries().isEmpty(), "disable prevents new capture");
++        System.out.println("SafeGram permission history integration: " + checks + " checks passed");
++    }
++}
+--- /dev/null
++++ b/Tools/safegram/grant-test/android/os/SystemClock.java
+@@ -0,0 +1,11 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// JVM test double. Android already supplies this class.
++package android.os;
++
++public final class SystemClock {
++    private static final long START = System.nanoTime();
++    private SystemClock() {}
++    public static long elapsedRealtime() {
++        return (System.nanoTime() - START) / 1_000_000L;
++    }
++}
+--- a/Tools/safegram/grant-test/check.sh
++++ b/Tools/safegram/grant-test/check.sh
+@@ -10,5 +10,7 @@
+ "${compiler[@]}" -encoding UTF-8 -d "$out" \
+     "$here/android/content/Context.java" "$here/android/content/SharedPreferences.java" \
+     "$src/SafeAbilityPolicy.java" "$src/SafeDraftTools.java" "$src/SafeVisualCapabilities.java" \
+-    "$src/SafeAbilityGrants.java" "$here/PackSnapshotTest.java"
++    "$here/android/os/SystemClock.java" "$src/PermissionLedger.java" "$src/SafePermissionHistory.java" \
++    "$src/SafeAbilityGrants.java" "$here/PackSnapshotTest.java" "$here/PermissionHistoryIntegrationTest.java"
+ java -cp "$out" io.safegram.plugins.PackSnapshotTest
++java -cp "$out" io.safegram.plugins.PermissionHistoryIntegrationTest
+--- /dev/null
++++ b/Tools/safegram/permission-ledger-test/PermissionLedgerTest.java
+@@ -0,0 +1,85 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import io.safegram.plugins.PermissionLedger.Action;
++import io.safegram.plugins.PermissionLedger.Entry;
++import io.safegram.plugins.PermissionLedger.Group;
++import io.safegram.plugins.PermissionLedger.Mutation;
++import java.util.List;
++import java.util.concurrent.atomic.AtomicLong;
++
++public final class PermissionLedgerTest {
++    private static int checks;
++    private static void check(boolean ok, String message) {
++        checks++;
++        if (!ok) throw new AssertionError(message);
++    }
++    private static void add(PermissionLedger ledger, Mutation mutation, int a, int b, int c, int d) {
++        ledger.append(ledger.captureConsent(), Group.DRAFT, mutation, a, b, c, d);
++    }
++
++    public static void main(String[] ignored) {
++        AtomicLong elapsed = new AtomicLong(1L);
++        PermissionLedger ledger = new PermissionLedger(elapsed::get);
++        add(ledger, Mutation.INSTALL_OR_REPLACE, 0, 2, 0, 0);
++        check(ledger.entries().isEmpty(), "opt-out produces no rows");
++        ledger.setEnabled(true);
++        add(ledger, Mutation.INSTALL_OR_REPLACE, 0, 2, 0, 0);
++        check(ledger.entries().get(0).action == Action.INSTALL, "initial installation");
++        elapsed.incrementAndGet();
++        add(ledger, Mutation.INSTALL_OR_REPLACE, 2, 2, 0, 0);
++        check(ledger.entries().get(0).action == Action.REPLACE, "identical replacement");
++        check(ledger.entries().get(1).ageMillis == 1, "age from monotonic clock");
++        add(ledger, Mutation.INDIVIDUAL, 2, 2, 0, 1);
++        check(ledger.entries().get(0).action == Action.GRANT, "grant");
++        add(ledger, Mutation.INDIVIDUAL, 2, 2, 1, 0);
++        check(ledger.entries().get(0).action == Action.REVOKE, "single revoke");
++        add(ledger, Mutation.REVOKE_ALL, 2, 2, 2, 0);
++        check(ledger.entries().get(0).action == Action.REVOKE_ALL, "bulk revoke");
++        add(ledger, Mutation.REMOVE, 2, 0, 1, 0);
++        check(ledger.entries().get(0).action == Action.REMOVE, "remove");
++        add(ledger, Mutation.MODE_CHANGED, 2, 2, 1, 2);
++        check(ledger.entries().get(0).action == Action.MODE_CHANGED, "effective mode change");
++        int count = ledger.entries().size();
++        add(ledger, Mutation.REVOKE_ALL, 2, 2, 0, 0);
++        add(ledger, Mutation.MODE_CHANGED, 2, 2, 1, 1);
++        add(ledger, Mutation.REMOVE, 0, 0, 0, 0);
++        add(ledger, Mutation.INDIVIDUAL, 0, 1, 0, 1);
++        add(ledger, Mutation.INSTALL_OR_REPLACE, 0, 0, 0, 0);
++        add(ledger, Mutation.INDIVIDUAL, 2, 2, 0, 3);
++        check(ledger.entries().size() == count, "no-op and impossible outcomes not logged");
++        Object consent = ledger.captureConsent();
++        ledger.clear();
++        ledger.append(consent, Group.DRAFT, Mutation.REMOVE, 2, 0, 1, 0);
++        check(ledger.entries().isEmpty(), "clear purges and invalidates outstanding capture");
++        for (int i = 0; i < PermissionLedger.CAPACITY + 9; i++) {
++            elapsed.incrementAndGet();
++            add(ledger, Mutation.INSTALL_OR_REPLACE, 0, 2, 0, 0);
++        }
++        check(ledger.entries().size() == PermissionLedger.CAPACITY, "hard cap");
++        check(ledger.entries().get(PermissionLedger.CAPACITY - 1).ageMillis
++                == PermissionLedger.CAPACITY - 1, "retains newest");
++        elapsed.addAndGet(PermissionLedger.RETENTION_MILLIS - 1);
++        check(ledger.entries().size() == 1, "exact TTL boundary");
++        elapsed.incrementAndGet();
++        check(ledger.entries().isEmpty(), "expiry");
++        add(ledger, Mutation.INSTALL_OR_REPLACE, 0, 2, 0, 0);
++        elapsed.decrementAndGet();
++        check(ledger.entries().isEmpty(), "clock rollback clears records");
++        add(ledger, Mutation.INSTALL_OR_REPLACE, 0, 2, 0, 0);
++        List<Entry> snapshot = ledger.entries();
++        add(ledger, Mutation.INDIVIDUAL, 2, 2, 0, 1);
++        check(snapshot.size() == 1 && snapshot.get(0).action == Action.INSTALL, "detached UI snapshot");
++        try {
++            snapshot.clear();
++            throw new AssertionError("expected read-only list");
++        } catch (UnsupportedOperationException expected) { checks++; }
++        Object outstanding = ledger.captureConsent();
++        ledger.setEnabled(false);
++        check(ledger.entries().isEmpty(), "switch off purges");
++        ledger.setEnabled(true);
++        ledger.append(outstanding, Group.VISUAL, Mutation.INDIVIDUAL, 2, 2, 0, 1);
++        check(ledger.entries().isEmpty(), "old consent cannot capture across opt-out and re-opt-in");
++        System.out.println("SafeGram PermissionLedger: " + checks + " checks passed");
++    }
++}
+--- /dev/null
++++ b/Tools/safegram/permission-ledger-test/check.sh
+@@ -0,0 +1,11 @@
++#!/usr/bin/env bash
++# SPDX-License-Identifier: GPL-3.0-or-later
++set -eu
++here=$(cd "$(dirname "$0")" && pwd)
++root=$(cd "$here/../../.." && pwd)
++src="$root/TMessagesProj/src/main/java/io/safegram/plugins"
++out=$(mktemp -d)
++trap 'rm -rf -- "$out"' EXIT
++if command -v javac >/dev/null; then compiler=(javac); else compiler=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
++"${compiler[@]}" -encoding UTF-8 -d "$out" "$src/PermissionLedger.java" "$here/PermissionLedgerTest.java"
++java -cp "$out" io.safegram.plugins.PermissionLedgerTest
+--- /dev/null
++++ b/Tools/safegram-tests/AccessibilityPreviewStyleTest.kt
+@@ -0,0 +1,54 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package com.exteragram.messenger.preferences.appearance
++
++import kotlin.math.abs
++import kotlin.random.Random
++
++/**
++ * Android-free regression suite. From the reconstructed source tree:
++ * kotlinc TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AccessibilityPreviewStyle.kt \
++ *     Tools/safegram-tests/AccessibilityPreviewStyleTest.kt -include-runtime -d /tmp/safegram-preview-tests.jar
++ * java -jar /tmp/safegram-preview-tests.jar
++ */
++fun main() {
++    val style = AccessibilityPreviewStyle
++    val thin = style.type(false)
++    val expanded = style.type(true)
++    check(expanded.sizeSp > thin.sizeSp)
++    check(expanded.extraLineDp > thin.extraLineDp)
++    check(expanded.letterSpacingEm > thin.letterSpacingEm)
++
++    for (platformEnabled in listOf(false, true)) {
++        for (touchExploration in listOf(false, true)) {
++            check(style.mayAnimate(platformEnabled, touchExploration) == (platformEnabled && !touchExploration))
++        }
++    }
++
++    val gray6 = 0xFF777777.toInt()
++    val gray8 = 0xFF888888.toInt()
++    check(abs(style.contrast(0xFF000000.toInt(), 0xFFFFFFFF.toInt()) - 21.0) < 1e-9)
++    check(style.contrast(gray6, gray8) < 1.4)
++    check(style.ink(gray6, gray6) != gray6)
++    check(style.ink(0xFFFFFFFF.toInt(), 0xFF0000FF.toInt()) == 0xFF0000FF.toInt())
++
++    var combinations = 0
++    fun checkThemes(back: Int, accent: Int, ink: Int) {
++        for (strong in listOf(false, true)) {
++            val colors = style.palette(back, accent, ink, strong)
++            val floor = if (strong) 7.0 else 4.5
++            check(style.contrast(colors.outgoingInk, colors.outgoing) >= floor)
++            check(style.contrast(colors.incomingInk, colors.incoming) >= floor)
++            check(style.contrast(colors.labelInk, colors.surface) >= floor)
++            check((colors.outline != null) == strong)
++            colors.outline?.let { check(style.contrast(it, colors.surface) >= floor) }
++            check(listOf(colors.surface, colors.outgoing, colors.incoming, colors.labelInk).all { it ushr 24 == 255 })
++            combinations++
++        }
++    }
++    for (level in 0..255) {
++        checkThemes(level * 0x010101, 0xDD99AA55.toInt(), gray6)
++    }
++    val random = Random(903)
++    repeat(1000) { checkThemes(random.nextInt(), random.nextInt(), random.nextInt()) }
++    println("PASS: ${combinations} contrast modes, text spacing, opacity and all platform/accessibility motion combinations")
++}
+--- /dev/null
++++ b/Tools/safegram-tests/SafeGramCapabilityExplorerTest.java
+@@ -0,0 +1,87 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++import io.safegram.plugins.SafeAbilityPolicy;
++import io.safegram.plugins.SafeDraftTools;
++import io.safegram.plugins.SafeHookPolicy;
++import io.safegram.plugins.SafeVisualCapabilities;
++import io.safegram.plugins.explorer.SafeGramCapabilityExplorer;
++import io.safegram.plugins.explorer.SafeGramCapabilityExplorer.Category;
++import io.safegram.plugins.explorer.SafeGramCapabilityExplorer.Effect;
++import io.safegram.plugins.explorer.SafeGramCapabilityExplorer.Entry;
++import java.nio.charset.StandardCharsets;
++import java.util.HashSet;
++import java.util.List;
++import java.util.Locale;
++import java.util.Set;
++
++public final class SafeGramCapabilityExplorerTest {
++    private static int assertions;
++
++    public static void main(String[] args) {
++        Locale before = Locale.getDefault();
++        try {
++            Locale.setDefault(Locale.forLanguageTag("tr"));
++            exercise(true);
++            exercise(false);
++        } finally {
++            Locale.setDefault(before);
++        }
++        System.out.println("Capability Explorer: " + assertions + " assertions passed");
++    }
++
++    private static void exercise(boolean ru) {
++        var catalog = SafeGramCapabilityExplorer.create(ru, hook -> hook == SafeHookPolicy.Event.CHATS
++                ? (ru ? "Ёмкий экран" : "Conversation list") : hook.name());
++        List<Entry> all = catalog.search(Category.ALL, "");
++        require(all.size() == SafeHookPolicy.Event.values().length + SafeDraftTools.Action.values().length +
++                SafeVisualCapabilities.entries().size(), "no missing actions or diagnostics entries");
++        require(catalog.search(Category.DRAFT, "").size() == SafeDraftTools.Action.values().length + 1,
++                "draft includes old trim entry");
++        require(catalog.search(Category.SCREEN, "").size() == SafeHookPolicy.Event.values().length - 1,
++                "only screen entries in screen filter");
++        require(catalog.search(Category.VISUAL, "").size() == SafeVisualCapabilities.entries().size(),
++                "all local appearance options");
++        require(catalog.search(Category.ALL, null).equals(all), "null is unfiltered");
++        require(catalog.search(Category.ALL, "  \u00a0\r\n\t").equals(all), "whitespace is unfiltered");
++        require(catalog.search(Category.ALL, "!!!! 🤖").isEmpty(), "punctuation is not a wildcard");
++        require(catalog.search(Category.ALL, "zzzz zz impossible").isEmpty(), "no junk matches");
++        require(catalog.search(Category.SCREEN, "normaliz line endings").isEmpty(), "respects category");
++        require(catalog.search(Category.ALL, "line endings NORMALIZ").stream().anyMatch(e ->
++                e.key.equals("line_endings")), "English from both locales, AND and no order dependence");
++        require(catalog.search(Category.ALL, "ДВОЙНОЙ ДЕФИС").stream().anyMatch(e ->
++                e.key.equals("typographic_dash")), "Russian from both locales");
++        require(catalog.search(Category.ALL, ru ? "емкий" : "conversation").stream().anyMatch(e ->
++                e.key.equals("open_chats")), "localized screen title and Cyrillic fold");
++        require(catalog.search(Category.ALL, "ＴＡＳＫ progress").stream().anyMatch(e ->
++                e.key.equals("task_progress")), "normalizes compatibility forms");
++        require(catalog.search(Category.ALL, "chat_header_style").stream().anyMatch(e ->
++                e.key.equals("chat_header_style")), "supports a literal underscore ID");
++        String large = "x".repeat(SafeGramCapabilityExplorer.MAX_QUERY - 1) + "🌎later";
++        require(SafeGramCapabilityExplorer.boundedQuery(large).endsWith("x"), "query cannot split surrogate pair");
++        require(catalog.byRowId(-1) == null && catalog.byRowId(all.size()) == null, "bounds-checked row lookup");
++        Set<String> keys = new HashSet<>();
++        for (Entry entry : all) {
++            require(catalog.byRowId(entry.rowId) == entry, "identity preserved on lookup");
++            require(keys.add(entry.format + ":" + entry.key), "unique key per format");
++            require(!entry.name.isBlank(), "named capability");
++            require(catalog.search(entry.category, entry.key).contains(entry), "find exact key: " + entry.key);
++            byte[] declaration = (entry.format + "\n" + entry.key + "=" + entry.setting + "\n")
++                    .getBytes(StandardCharsets.US_ASCII);
++            if (entry.effect == Effect.SCREEN_HINT || entry.effect == Effect.DRAFT_TRIM) {
++                require(SafeHookPolicy.isReview(SafeHookPolicy.review(declaration)), "accepted hook syntax");
++            } else {
++                var expected = entry.category == Category.VISUAL ? SafeAbilityPolicy.Group.VISUAL :
++                        SafeAbilityPolicy.Group.DRAFT;
++                require(SafeAbilityPolicy.group(SafeAbilityPolicy.review(declaration)) == expected,
++                        "accepted local pack syntax " + entry.key);
++            }
++            if (entry.effect == Effect.APPEARANCE) {
++                require(entry.values.equals(SafeVisualCapabilities.find(entry.key).choices()), "correct values");
++            }
++        }
++    }
++
++    private static void require(boolean ok, String failure) {
++        assertions++;
++        if (!ok) throw new AssertionError(failure);
++    }
++}
+--- /dev/null
++++ b/Tools/safegram-tests/SafeGramRecipeEditorStateTest.kt
+@@ -0,0 +1,37 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe
++
++import io.safegram.plugins.SafeRecipeCodec
++import io.safegram.plugins.SafeRecipeCodec.Code
++import io.safegram.plugins.SafeRecipeCodec.Format
++import io.safegram.plugins.recipe.SafeGramRecipeEditorState as Editor
++
++fun main() {
++    for (format in Format.values()) {
++        val source = SafeRecipeCodec.template(format)
++        val checked = Editor.evaluate(source)
++        check(checked.valid)
++        check(checked.errors.isEmpty())
++        check(checked.length == source.length && checked.max == format.maxChars)
++        check(checked.canonical == source)
++        check(checked.firstErrorOffset == null)
++    }
++    val header = Format.HOOKS_V1.header
++    val duplicate = Editor.evaluate("$header\r\nopen_chats=hint\r\nopen_chats=off\r\n")
++    check(!duplicate.valid && duplicate.canonical == null)
++    check(duplicate.errors.single { it.code == Code.DUPLICATE_KEY }.firstLine == 2)
++    check(duplicate.firstErrorOffset == "$header\r\nopen_chats=hint\r\n".length)
++    val bad = Editor.evaluate("$header\n" + List(45) { "unknown_$it=hint\n" }.joinToString(""))
++    check(!bad.valid && bad.errors.size == Editor.MAX_VISIBLE_ERRORS && bad.overflow > 0 && bad.truncated)
++    check(bad.firstErrorOffset == header.length + 1)
++    val global = Editor.evaluate("x".repeat(Editor.MAX_INPUT_CHARS))
++    check(global.overAbsoluteLimit && global.canonical == null && global.firstErrorOffset == null)
++    check(global.max == SafeRecipeCodec.MAX_CHARS)
++    val noSource = Editor.evaluate("")
++    check(noSource.errors.single().code == Code.EMPTY && !noSource.valid)
++    check(Editor.fitsEdit(8, 5, Editor.MAX_INPUT_CHARS - 3))
++    check(!Editor.fitsEdit(8, 5, Editor.MAX_INPUT_CHARS - 2))
++    check(!Editor.fitsEdit(8, 0, Int.MAX_VALUE))
++    check(Editor.fitsEdit(Editor.MAX_INPUT_CHARS, 1, 0))
++    println("recipe editor: 6 format previews, CRLF jump, error bounds and 4 edit-size cases")
++}
+--- /dev/null
++++ b/Tools/safegram-tests/check-safegram-recipe-editor.sh
+@@ -0,0 +1,18 @@
++#!/usr/bin/env bash
++# SPDX-License-Identifier: GPL-3.0-or-later
++# Run against reconstructed SafeGram with Java 21 and kotlinc on PATH.
++set -euo pipefail
++
++here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
++root="$(cd "$here/../.." && pwd)"
++java_root="$root/TMessagesProj/src/main/java/io/safegram/plugins"
++out="$(mktemp -d)"
++trap 'rm -rf "$out"' EXIT
++
++java -m jdk.compiler/com.sun.tools.javac.Main -encoding UTF-8 -d "$out" \
++    "$java_root/SafeAbilityPolicy.java" "$java_root/SafeDraftTools.java" \
++    "$java_root/SafeHookPolicy.java" "$java_root/SafeVisualCapabilities.java" \
++    "$java_root/SafeVisualPolicy.java" "$java_root/SafeRecipeCodec.java"
++kotlinc -classpath "$out" -include-runtime -d "$out/editor-check.jar" \
++    "$java_root/recipe/SafeGramRecipeEditorState.kt" "$here/SafeGramRecipeEditorStateTest.kt"
++java -cp "$out:$out/editor-check.jar" io.safegram.plugins.recipe.SafeGramRecipeEditorStateTestKt
