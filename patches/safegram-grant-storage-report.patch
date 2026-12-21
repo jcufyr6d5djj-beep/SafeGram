@@ -1,0 +1,700 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeAbilityGrants.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeAbilityGrants.java
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeAbilityGrants.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeAbilityGrants.java
+@@ -144,6 +144,12 @@
+         return result;
+     }
+ 
++    static synchronized SafeGrantStorageReport reportStorage(Context context, Group group) {
++        if (group != Group.DRAFT && group != Group.VISUAL) return SafeGrantStorageReport.unavailable();
++        try { return SafeGrantStorageReport.abilities(prefs(context, group).getAll(), group); }
++        catch (RuntimeException unavailable) { return SafeGrantStorageReport.unavailable(); }
++    }
++
+     public static long configured(Context context, Group group) {
+         return readMask(context, group, "configured");
+     }
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java
+@@ -34,6 +34,11 @@
+ 
+     public static long configured(Context context) {
+         return readMask(context, "configured") & SafeHookPolicy.ALL;
++    }
++
++    static synchronized SafeGrantStorageReport reportStorage(Context context) {
++        try { return SafeGrantStorageReport.hooks(prefs(context).getAll()); }
++        catch (RuntimeException unavailable) { return SafeGrantStorageReport.unavailable(); }
+     }
+ 
+     public static synchronized long enabled(Context context) {
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafePackPrivacyReview.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafePackPrivacyReview.java
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafePackPrivacyReview.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafePackPrivacyReview.java
+@@ -16,7 +16,8 @@
+     public static final long MAX_AGE_MILLIS = 30_000L;
+ 
+     public enum Status {
+-        NOT_CONFIGURED, DISABLED, PAUSED, PARTIALLY_ACTIVE, ACTIVE, STALE, UNAVAILABLE, INCONSISTENT
++        NOT_CONFIGURED, DISABLED, PAUSED, PARTIALLY_ACTIVE, ACTIVE, STALE, UNAVAILABLE, INCONSISTENT,
++        UNKNOWN_IDS, CORRUPT_STORAGE
+     }
+ 
+     public enum Effect {
+@@ -34,23 +35,33 @@
+         private final Pack pack;
+         private final long configured, enabled, observedElapsed;
+         private final boolean explicitlyPaused;
++        private final Status unreadable;
+ 
+-        private Snapshot(Pack pack, long configured, long enabled, long elapsedMillis, boolean explicitlyPaused) {
++        private Snapshot(Pack pack, long configured, long enabled, long elapsedMillis,
++                         boolean explicitlyPaused, Status unreadable) {
+             this.pack = Objects.requireNonNull(pack, "declarative pack");
+             this.configured = configured;
+             this.enabled = enabled;
+             this.observedElapsed = elapsedMillis;
+             this.explicitlyPaused = explicitlyPaused;
++            this.unreadable = unreadable;
++        }
++
++        static Snapshot unreadable(Pack pack, Status reason, long elapsedMillis) {
++            if (reason != Status.UNKNOWN_IDS && reason != Status.CORRUPT_STORAGE
++                    && reason != Status.INCONSISTENT && reason != Status.UNAVAILABLE)
++                throw new IllegalArgumentException("unreadable snapshot");
++            return new Snapshot(pack, 0, 0, elapsedMillis, false, reason);
+         }
+ 
+         /** enabled must be the host's effective permission mask, not an editable selection. */
+         public static Snapshot of(Pack pack, long configured, long enabled, long elapsedMillis) {
+-            return new Snapshot(pack, configured, enabled, elapsedMillis, false);
++            return new Snapshot(pack, configured, enabled, elapsedMillis, false, null);
+         }
+ 
+         /** Use only for a host-confirmed pause that has made all of the group's grants ineffective. */
+         public static Snapshot paused(Pack pack, long configured, long elapsedMillis) {
+-            return new Snapshot(pack, configured, 0, elapsedMillis, true);
++            return new Snapshot(pack, configured, 0, elapsedMillis, true, null);
+         }
+     }
+ 
+@@ -114,6 +125,9 @@
+             return new PackReport(expected, state == null ? Status.UNAVAILABLE : Status.INCONSISTENT,
+                     Collections.emptyList(), -1, -1, 0);
+         }
++        if (state.unreadable != null) {
++            return new PackReport(expected, state.unreadable, Collections.emptyList(), -1, -1, 0);
++        }
+         long supported = SafePermissionReadiness.supportedMask(expected);
+         long knownConfigured = state.configured & supported;
+         int configured = Long.bitCount(knownConfigured);
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafePermissionReadiness.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafePermissionReadiness.java
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafePermissionReadiness.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafePermissionReadiness.java
+@@ -17,7 +17,7 @@
+  */
+ public final class SafePermissionReadiness {
+     public enum Pack { SCREENS, DRAFTS, VISUAL }
+-    public enum Quality { COMPLETE, UNAVAILABLE, INCONSISTENT }
++    public enum Quality { COMPLETE, UNAVAILABLE, INCONSISTENT, UNKNOWN_IDS, CORRUPT_STORAGE }
+     public enum Status { ACTIVE, DISABLED, UNCONFIGURED, UNAVAILABLE }
+ 
+     public static final class Capability {
+@@ -35,21 +35,28 @@
+     public static final class State {
+         private final Pack pack;
+         private final long configured, enabled;
++        private final Quality unreadable;
+ 
+-        private State(Pack pack, long configured, long enabled) {
++        private State(Pack pack, long configured, long enabled, Quality unreadable) {
+             this.pack = pack;
+             this.configured = configured;
+             this.enabled = enabled;
++            this.unreadable = unreadable;
++        }
++
++        static State unreadable(Pack pack, Quality reason) {
++            if (reason == null || reason == Quality.COMPLETE) throw new IllegalArgumentException("unreadable state");
++            return new State(Objects.requireNonNull(pack, "declarative pack"), 0, 0, reason);
+         }
+ 
+         /** Pass null instead of fabricating a zero mask when a host read is unavailable. */
+         public static State of(long configured, long enabled) {
+-            return new State(null, configured, enabled);
++            return new State(null, configured, enabled, null);
+         }
+ 
+         /** Prefer the typed factory when the caller has more than one loaded pack. */
+         public static State of(Pack pack, long configured, long enabled) {
+-            return new State(Objects.requireNonNull(pack, "declarative pack"), configured, enabled);
++            return new State(Objects.requireNonNull(pack, "declarative pack"), configured, enabled, null);
+         }
+     }
+ 
+@@ -133,6 +140,7 @@
+     private static Quality quality(Pack pack, long supported, State snapshot) {
+         if (snapshot == null) return Quality.UNAVAILABLE;
+         if (snapshot.pack != null && snapshot.pack != pack) return Quality.INCONSISTENT;
++        if (snapshot.unreadable != null) return snapshot.unreadable;
+         if (((snapshot.configured | snapshot.enabled) & ~supported) != 0
+                 || (snapshot.enabled & ~snapshot.configured) != 0) return Quality.INCONSISTENT;
+         return Quality.COMPLETE;
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/diagnostics/SafeGramSupportActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/diagnostics/SafeGramSupportActivity.kt
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/diagnostics/SafeGramSupportActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/diagnostics/SafeGramSupportActivity.kt
+@@ -22,10 +22,8 @@
+ import com.exteragram.messenger.preferences.BasePreferencesActivity
+ import io.safegram.SafeGramStrings
+ import io.safegram.SafeGramStrings.text as string
+-import io.safegram.plugins.SafeAbilityGrants
+-import io.safegram.plugins.SafeAbilityPolicy.Group
+-import io.safegram.plugins.SafeHookPolicy
+-import io.safegram.plugins.SafeHookUi
++import io.safegram.plugins.SafeGrantReporting
++import io.safegram.plugins.SafePermissionReadiness.Pack
+ import io.safegram.plugins.SafePermissionHistory
+ import io.safegram.plugins.diagnostics.SafeGramSupportSummary.Capabilities
+ import java.util.ArrayList
+@@ -110,7 +108,15 @@
+ 
+     private fun capabilityLine(title: Int, values: Capabilities): String {
+         val label = string(title)
+-        if (values.supported < 0) return SafeGramStrings.format(R.string.SafeGramSupportGroupUnavailable, label)
++        if (values.supported < 0) {
++            val reason = when (values.status) {
++                SafeGramSupportSummary.Status.UNKNOWN_IDS -> R.string.SafeGramGrantStorageUnknownValues
++                SafeGramSupportSummary.Status.CORRUPT_STORAGE -> R.string.SafeGramGrantStorageCorrupt
++                SafeGramSupportSummary.Status.INCONSISTENT -> R.string.SafeGramGrantStorageInconsistent
++                else -> return SafeGramStrings.format(R.string.SafeGramSupportGroupUnavailable, label)
++            }
++            return SafeGramStrings.format(R.string.SafeGramSupportGroupStorageIssue, label, string(reason))
++        }
+         return SafeGramStrings.format(R.string.SafeGramSupportGroupCounts, label, values.supported,
+             values.requested, values.enabled)
+     }
+@@ -184,20 +190,9 @@
+ 
+         fun snapshot(activity: Activity): SafeGramSupportSummary {
+             val context = activity.applicationContext
+-            val hooks = counts(SafeHookPolicy.Event.values().size, SafeHookUi.configured(context),
+-                SafeHookUi.enabled(context))
+             return SafeGramSupportSummary.create(BuildVars.BUILD_VERSION_STRING, BuildVars.BUILD_VERSION.toLong(),
+-                hooks, pack(context, Group.DRAFT), pack(context, Group.VISUAL), SafePermissionHistory.isEnabled())
+-        }
+-
+-        fun pack(context: Context, group: Group): Capabilities {
+-            val state = SafeAbilityGrants.snapshot(context, group)
+-            return counts(group.count(), state.requested, state.enabled)
+-        }
+-
+-        fun counts(supported: Int, requested: Long, enabled: Long): Capabilities {
+-            if (enabled and requested.inv() != 0L) return Capabilities.of(-1, -1, -1)
+-            return Capabilities.of(supported, java.lang.Long.bitCount(requested), java.lang.Long.bitCount(enabled))
++                SafeGrantReporting.support(context, Pack.SCREENS), SafeGrantReporting.support(context, Pack.DRAFTS),
++                SafeGrantReporting.support(context, Pack.VISUAL), SafePermissionHistory.isEnabled())
+         }
+     }
+ }
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/diagnostics/SafeGramSupportSummary.java b/TMessagesProj/src/main/java/io/safegram/plugins/diagnostics/SafeGramSupportSummary.java
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/diagnostics/SafeGramSupportSummary.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/diagnostics/SafeGramSupportSummary.java
+@@ -19,6 +19,9 @@
+ 
+     public enum Status {
+         UNAVAILABLE("unavailable"),
++        UNKNOWN_IDS("unknown_ids"),
++        CORRUPT_STORAGE("corrupt_storage"),
++        INCONSISTENT("inconsistent"),
+         NOT_INSTALLED("not_installed"),
+         NO_ENABLED_CAPABILITIES("no_enabled_capabilities"),
+         PARTIALLY_ENABLED("partially_enabled"),
+@@ -39,6 +42,12 @@
+             this.requested = requested;
+             this.enabled = enabled;
+             this.status = status;
++        }
++
++        public static Capabilities unreadable(Status reason) {
++            if (reason == Status.UNKNOWN_IDS || reason == Status.CORRUPT_STORAGE || reason == Status.INCONSISTENT)
++                return new Capabilities(-1, -1, -1, reason);
++            return UNKNOWN_COUNTS;
+         }
+ 
+         /**
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/privacy/SafeGramPackPrivacyActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/privacy/SafeGramPackPrivacyActivity.kt
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/privacy/SafeGramPackPrivacyActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/privacy/SafeGramPackPrivacyActivity.kt
+@@ -9,14 +9,12 @@
+ import io.safegram.SafeGramStrings.isRussian
+ import io.safegram.SafeGramStrings.text
+ import io.safegram.plugins.SafeAbilityGrants
+-import io.safegram.plugins.SafeAbilityPolicy.Group
+ import io.safegram.plugins.SafeHookPolicy
+-import io.safegram.plugins.SafeHookUi
++import io.safegram.plugins.SafeGrantReporting
+ import io.safegram.plugins.SafePackPrivacyReview.Boundary
+ import io.safegram.plugins.SafePackPrivacyReview.Effect
+ import io.safegram.plugins.SafePackPrivacyReview.PackReport
+ import io.safegram.plugins.SafePackPrivacyReview.RowStatus
+-import io.safegram.plugins.SafePackPrivacyReview.Snapshot
+ import io.safegram.plugins.SafePackPrivacyReview.Status
+ import io.safegram.plugins.SafePermissionReadiness.Pack
+ import io.safegram.plugins.recipe.SafeGramRecipeShelfScreen
+@@ -67,15 +65,9 @@
+         val context = parentActivity?.applicationContext ?: return
+         val now = SystemClock.elapsedRealtime()
+         frame = SafeGramPackPrivacyFrame(now,
+-            observe { Snapshot.of(Pack.SCREENS, SafeHookUi.configured(context), SafeHookUi.enabled(context), now) },
+-            observe {
+-                val pack = SafeAbilityGrants.snapshot(context, Group.DRAFT)
+-                Snapshot.of(Pack.DRAFTS, pack.requested, pack.enabled, now)
+-            },
+-            observe {
+-                val pack = SafeAbilityGrants.snapshot(context, Group.VISUAL)
+-                Snapshot.of(Pack.VISUAL, pack.requested, pack.enabled, now)
+-            },
++            SafeGrantReporting.privacy(context, Pack.SCREENS, now),
++            SafeGrantReporting.privacy(context, Pack.DRAFTS, now),
++            SafeGrantReporting.privacy(context, Pack.VISUAL, now),
+         )
+         // There is no explicit paused flag in these readers. Enabled == 0 is never treated as pause.
+         developer = observe { SafeAbilityGrants.developerMode(context) }
+@@ -194,6 +186,8 @@
+         Status.STALE -> R.string.SafeGramPackPrivacyStale
+         Status.UNAVAILABLE -> R.string.SafeGramPackPrivacyUnavailable
+         Status.INCONSISTENT -> R.string.SafeGramPackPrivacyInconsistent
++        Status.UNKNOWN_IDS -> R.string.SafeGramGrantStorageUnknownValues
++        Status.CORRUPT_STORAGE -> R.string.SafeGramGrantStorageCorrupt
+     }
+ 
+     private fun rowState(status: RowStatus): Int = when (status) {
+diff --git a/Tools/safegram/draft-confirmation-test/check.sh b/Tools/safegram/draft-confirmation-test/check.sh
+--- a/Tools/safegram/draft-confirmation-test/check.sh
++++ b/Tools/safegram/draft-confirmation-test/check.sh
+@@ -27,7 +27,7 @@
+ PY
+ if command -v javac >/dev/null; then compiler=(javac); else compiler=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
+ "${compiler[@]}" -encoding UTF-8 -d "$out" $(find "$out/stubs" -name '*.java' | sort) \
+-    "$src/"{SafeHookUi,SafeHookPolicy,SafeAbilityGrants,SafeAbilityPolicy,SafeDraftTools,SafeVisualCapabilities,PermissionLedger,SafePermissionHistory,SafeDraftConfirmation}.java \
++    "$src/"{SafeHookUi,SafeHookPolicy,SafeGrantStorageReport,SafeAbilityGrants,SafeAbilityPolicy,SafeDraftTools,SafeVisualCapabilities,PermissionLedger,SafePermissionHistory,SafeDraftConfirmation}.java \
+     "$here/"{SafeDraftConfirmationTest,DraftGrantGenerationTest}.java
+ java -cp "$out" io.safegram.plugins.SafeDraftConfirmationTest
+ java -cp "$out" io.safegram.plugins.DraftGrantGenerationTest
+diff --git a/Tools/safegram/grant-test/android/content/Context.java b/Tools/safegram/grant-test/android/content/Context.java
+--- a/Tools/safegram/grant-test/android/content/Context.java
++++ b/Tools/safegram/grant-test/android/content/Context.java
+@@ -5,7 +5,7 @@
+ import java.util.HashMap;
+ import java.util.Map;
+ 
+-public final class Context {
++public class Context {
+     public static final int MODE_PRIVATE = 0;
+     private final Map<String, SharedPreferences> files = new HashMap<>();
+     public Context getApplicationContext() { return this; }
+diff --git a/Tools/safegram/grant-test/android/content/SharedPreferences.java b/Tools/safegram/grant-test/android/content/SharedPreferences.java
+--- a/Tools/safegram/grant-test/android/content/SharedPreferences.java
++++ b/Tools/safegram/grant-test/android/content/SharedPreferences.java
+@@ -16,9 +16,14 @@
+     public Set<String> getStringSet(String key, Set<String> fallback) {
+         return (Set<String>) data.getOrDefault(key, fallback);
+     }
++    public long getLong(String key, long fallback) { return (Long) data.getOrDefault(key, fallback); }
++    public int getInt(String key, int fallback) { return (Integer) data.getOrDefault(key, fallback); }
++    public Map<String,?> getAll() { return new HashMap<>(data); }
+     public Editor edit() { return new Editor(); }
+     public final class Editor {
+         private final Map<String, Object> changes = new HashMap<>();
++        public Editor putLong(String key, long v) { changes.put(key, v); return this; }
++        public Editor putInt(String key, int v) { changes.put(key, v); return this; }
+         public Editor putBoolean(String key, boolean value) { changes.put(key, value); return this; }
+         public Editor putStringSet(String key, Set<String> value) {
+             changes.put(key, new HashSet<>(value)); return this;
+diff --git a/Tools/safegram/grant-test/check.sh b/Tools/safegram/grant-test/check.sh
+--- a/Tools/safegram/grant-test/check.sh
++++ b/Tools/safegram/grant-test/check.sh
+@@ -11,6 +11,6 @@
+     "$here/android/content/Context.java" "$here/android/content/SharedPreferences.java" \
+     "$src/SafeAbilityPolicy.java" "$src/SafeDraftTools.java" "$src/SafeVisualCapabilities.java" \
+     "$here/android/os/SystemClock.java" "$src/PermissionLedger.java" "$src/SafePermissionHistory.java" \
+-    "$src/SafeAbilityGrants.java" "$here/PackSnapshotTest.java" "$here/PermissionHistoryIntegrationTest.java"
++    "$src/SafeGrantStorageReport.java" "$src/SafeHookPolicy.java" "$src/SafeAbilityGrants.java" "$here/PackSnapshotTest.java" "$here/PermissionHistoryIntegrationTest.java"
+ java -cp "$out" io.safegram.plugins.PackSnapshotTest
+ java -cp "$out" io.safegram.plugins.PermissionHistoryIntegrationTest
+diff --git a/Tools/safegram/hook-generation-test/check.sh b/Tools/safegram/hook-generation-test/check.sh
+--- a/Tools/safegram/hook-generation-test/check.sh
++++ b/Tools/safegram/hook-generation-test/check.sh
+@@ -9,5 +9,6 @@
+ python3 "$here/stubs.py" "$src/SafeHookUi.java" "$out/stubs"
+ if command -v javac >/dev/null; then compiler=(javac); else compiler=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
+ "${compiler[@]}" -encoding UTF-8 -d "$out" $(find "$out/stubs" -name '*.java' | sort) \
+-    "$src/SafeHookPolicy.java" "$src/SafeHookUi.java" "$here/SafeHookSnapshotTest.java"
++    "$src/"{SafeHookPolicy,SafeHookUi,SafeGrantStorageReport,SafeAbilityPolicy,SafeDraftTools,SafeVisualCapabilities}.java \
++    "$here/SafeHookSnapshotTest.java"
+ java -cp "$out" io.safegram.plugins.SafeHookSnapshotTest
+diff --git a/Tools/safegram/hook-generation-test/stubs.py b/Tools/safegram/hook-generation-test/stubs.py
+--- a/Tools/safegram/hook-generation-test/stubs.py
++++ b/Tools/safegram/hook-generation-test/stubs.py
+@@ -24,6 +24,7 @@
+     private final java.util.Map<String,Object> values = new java.util.HashMap<>();
+     public long getLong(String key,long defaultValue) { return (Long) values.getOrDefault(key, defaultValue); }
+     public int getInt(String key,int defaultValue) { return (Integer) values.getOrDefault(key, defaultValue); }
++    public java.util.Map<String,?> getAll() { return new java.util.HashMap<>(values); }
+     public Editor edit() { return new Editor(); }
+     public class Editor {
+         private final java.util.Map<String,Object> writes = new java.util.HashMap<>();
+diff --git a/Tools/safegram/grant-storage-report-test/SafeGrantStorageReportTest.java b/Tools/safegram/grant-storage-report-test/SafeGrantStorageReportTest.java
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/grant-storage-report-test/SafeGrantStorageReportTest.java
+@@ -0,0 +1,121 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++import io.safegram.plugins.SafeAbilityPolicy.Group;
++import io.safegram.plugins.SafeGrantStorageReport.Health;
++import io.safegram.plugins.SafePermissionReadiness.Pack;
++import io.safegram.plugins.SafePermissionReadiness.Quality;
++import io.safegram.plugins.diagnostics.SafeGramSupportSummary;
++import io.safegram.plugins.diagnostics.SafeGramSupportSummary.Capabilities;
++import java.util.HashMap;
++import java.util.Map;
++import java.util.Set;
++import java.util.stream.Collectors;
++import java.util.stream.IntStream;
++
++public final class SafeGrantStorageReportTest {
++    private static int checks;
++
++    private static void check(boolean ok, String message) {
++        checks++;
++        if (!ok) throw new AssertionError(message);
++    }
++
++    private static void readIssue(Context app, Pack kind, Quality quality, SafePackPrivacyReview.Status disclosure,
++                                  SafeGramSupportSummary.Status support) {
++        long mask = SafePermissionReadiness.supportedMask(kind);
++        var report = SafePermissionReadiness.inspect(kind, mask, SafeGrantReporting.readiness(app, kind));
++        check(report.quality == quality && report.unavailableCount == Long.bitCount(mask)
++                && report.activeCount == 0 && report.unconfiguredCount == 0, "matrix preserves uncertainty");
++        var privacy = SafeGrantReporting.privacy(app, kind, 100);
++        var issue = SafePackPrivacyReview.review(kind == Pack.SCREENS ? privacy : null,
++                kind == Pack.DRAFTS ? privacy : null, kind == Pack.VISUAL ? privacy : null, 101).packs.get(kind.ordinal());
++        check(issue.status == disclosure && issue.configuredCount == -1 && issue.effectiveCount == -1
++                && issue.unsupportedCount == 0 && issue.rows.isEmpty(), "privacy shows no fabricated grant or unknown ID");
++        Capabilities counts = SafeGrantReporting.support(app, kind);
++        check(counts.status == support && counts.supported == -1 && counts.requested == -1 && counts.enabled == -1,
++                "support report has no fabricated count");
++    }
++
++    public static void main(String[] ignored) {
++        Context app = new Context();
++        for (Pack pack : Pack.values()) {
++            Capabilities absent = SafeGrantReporting.support(app, pack);
++            check(absent.status == SafeGramSupportSummary.Status.NOT_INSTALLED && absent.requested == 0
++                    && absent.enabled == 0 && absent.supported > 0, "genuinely empty");
++        }
++        SharedPreferences draft = app.getSharedPreferences("safegram_draft_tools_v1", Context.MODE_PRIVATE);
++        draft.edit().putStringSet("configured", Set.of("trim")).putStringSet("enabled", Set.of("trim")).apply();
++        Capabilities valid = SafeGrantReporting.support(app, Pack.DRAFTS);
++        check(valid.requested == 1 && valid.enabled == 1 && valid.status == SafeGramSupportSummary.Status.ALL_ENABLED,
++                "set-backed grant is read consistently");
++        draft.edit().putStringSet("enabled", Set.of("normalize_nfc")).apply();
++        readIssue(app, Pack.DRAFTS, Quality.INCONSISTENT,
++                SafePackPrivacyReview.Status.INCONSISTENT, SafeGramSupportSummary.Status.INCONSISTENT);
++        check(SafeAbilityGrants.enabled(app, Group.DRAFT) == 0, "execution still intersects requested and enabled");
++        draft.edit().putStringSet("configured", Set.of("trim", "future_private_capability"))
++                .putStringSet("enabled", Set.of()).apply();
++        readIssue(app, Pack.DRAFTS, Quality.UNKNOWN_IDS,
++                SafePackPrivacyReview.Status.UNKNOWN_IDS, SafeGramSupportSummary.Status.UNKNOWN_IDS);
++        draft.edit().putStringSet("configured", Set.of("trim", "person@example.invalid")).apply();
++        readIssue(app, Pack.DRAFTS, Quality.CORRUPT_STORAGE,
++                SafePackPrivacyReview.Status.CORRUPT_STORAGE, SafeGramSupportSummary.Status.CORRUPT_STORAGE);
++        draft.edit().putLong("configured", 1).apply();
++        readIssue(app, Pack.DRAFTS, Quality.CORRUPT_STORAGE,
++                SafePackPrivacyReview.Status.CORRUPT_STORAGE, SafeGramSupportSummary.Status.CORRUPT_STORAGE);
++        check(SafeAbilityGrants.enabled(app, Group.DRAFT) == 0, "malformed configured data still fail-closes execution");
++        draft.edit().remove("configured").remove("enabled").apply();
++        check(SafeGrantReporting.support(app, Pack.DRAFTS).status == SafeGramSupportSummary.Status.NOT_INSTALLED,
++                "absence restored after clearing fields");
++
++        SharedPreferences screens = app.getSharedPreferences("safegram_hooks", Context.MODE_PRIVATE);
++        screens.edit().putLong("configured", SafeHookPolicy.Event.FOLDER_INVITE.bit)
++                .putLong("enabled", SafeHookPolicy.Event.FOLDER_INVITE.bit).apply();
++        check(SafeGrantReporting.support(app, Pack.SCREENS).enabled == 1, "64-bit hook grant retained");
++        screens.edit().putInt("configured", 3).putInt("enabled", 1).apply();
++        check(SafeGrantReporting.support(app, Pack.SCREENS).requested == 2
++                && SafeGrantReporting.support(app, Pack.SCREENS).enabled == 1, "valid legacy int mask supported");
++        screens.edit().putInt("configured", 1 << 15).apply();
++        readIssue(app, Pack.SCREENS, Quality.UNKNOWN_IDS,
++                SafePackPrivacyReview.Status.UNKNOWN_IDS, SafeGramSupportSummary.Status.UNKNOWN_IDS);
++        screens.edit().putLong("configured", Long.MIN_VALUE).apply();
++        readIssue(app, Pack.SCREENS, Quality.UNKNOWN_IDS,
++                SafePackPrivacyReview.Status.UNKNOWN_IDS, SafeGramSupportSummary.Status.UNKNOWN_IDS);
++        screens.edit().putBoolean("enabled", true).apply();
++        readIssue(app, Pack.SCREENS, Quality.CORRUPT_STORAGE,
++                SafePackPrivacyReview.Status.CORRUPT_STORAGE, SafeGramSupportSummary.Status.CORRUPT_STORAGE);
++
++        Map<String, Object> explicitNull = new HashMap<>();
++        explicitNull.put("configured", null);
++        check(SafeGrantStorageReport.hooks(explicitNull).health == Health.CORRUPT_STORAGE,
++                "explicit null is not absent");
++        check(SafeGrantStorageReport.abilities(Map.of("configured", Set.of(123)), Group.VISUAL).health
++                == Health.CORRUPT_STORAGE, "mixed field element type rejected");
++        Set<String> tooMany = IntStream.range(0, 66).mapToObj(i -> "future_" + i).collect(Collectors.toSet());
++        check(SafeGrantStorageReport.abilities(Map.of("configured", tooMany), Group.VISUAL).health
++                == Health.CORRUPT_STORAGE, "bound on count of raw stored entries");
++        check(SafeGrantStorageReport.abilities(Map.of("configured", Set.of("a".repeat(65))), Group.VISUAL).health
++                == Health.CORRUPT_STORAGE, "bound on stored ID length");
++        check(SafeGrantStorageReport.abilities(Map.of("configured", Set.of("trim")), Group.RUNTIME).health
++                == Health.UNAVAILABLE, "permission reports do not read the runtime group");
++        readIssue(null, Pack.VISUAL, Quality.UNAVAILABLE,
++                SafePackPrivacyReview.Status.UNAVAILABLE, SafeGramSupportSummary.Status.UNAVAILABLE);
++
++        readIssue(new Context() {
++            @Override public SharedPreferences getSharedPreferences(String name, int mode) { throw new SecurityException(); }
++        }, Pack.VISUAL, Quality.UNAVAILABLE,
++                SafePackPrivacyReview.Status.UNAVAILABLE, SafeGramSupportSummary.Status.UNAVAILABLE);
++
++        SafeGramSupportSummary summary = SafeGramSupportSummary.create("0.1.6-safegram", 73095,
++                SafeGrantReporting.support(app, Pack.SCREENS), SafeGrantReporting.support(app, Pack.DRAFTS),
++                Capabilities.unreadable(SafeGramSupportSummary.Status.UNKNOWN_IDS), false);
++        String wire = summary.format();
++        check(wire.contains("pack.screen.status=corrupt_storage") && wire.contains("pack.screen.enabled=unknown")
++                && wire.contains("pack.draft.status=not_installed") && wire.contains("pack.visual.status=unknown_ids")
++                && !wire.contains("person@") && !wire.contains("future_private_capability"), "wire allowlist and statuses");
++        check(summary.format().length() <= 512, "diagnostic report size bound");
++        System.out.println("SafeGram strict grant storage diagnostics: " + checks + " checks passed");
++    }
++}
+diff --git a/Tools/safegram/grant-storage-report-test/check.sh b/Tools/safegram/grant-storage-report-test/check.sh
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/grant-storage-report-test/check.sh
+@@ -0,0 +1,15 @@
++#!/usr/bin/env bash
++# SPDX-License-Identifier: GPL-3.0-or-later
++set -eu
++here=$(cd "$(dirname "$0")" && pwd)
++root=$(cd "$here/../../.." && pwd)
++src="$root/TMessagesProj/src/main/java/io/safegram/plugins"
++out=$(mktemp -d)
++trap 'rm -rf -- "$out"' EXIT
++python3 "$here/../hook-generation-test/stubs.py" "$src/SafeHookUi.java" "$out/stubs"
++cp "$here/../grant-test/android/content/"*.java "$out/stubs/android/content/"
++if command -v javac >/dev/null; then compiler=(javac); else compiler=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
++"${compiler[@]}" -encoding UTF-8 -d "$out" $(find "$out/stubs" -name '*.java' | sort) \
++    "$src/"{SafeHookUi,SafeHookPolicy,SafeGrantStorageReport,SafeGrantReporting,SafeAbilityGrants,SafeAbilityPolicy,SafeDraftTools,SafeVisualCapabilities,PermissionLedger,SafePermissionHistory,SafePackPrivacyReview,SafePermissionReadiness}.java \
++    "$src/diagnostics/SafeGramSupportSummary.java" "$here/SafeGrantStorageReportTest.java"
++java -cp "$out" io.safegram.plugins.SafeGrantStorageReportTest
+diff --git a/TMessagesProj/src/main/res/values/safegram_grant_storage.xml b/TMessagesProj/src/main/res/values/safegram_grant_storage.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_grant_storage.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramGrantStorageUnknownValues">Some saved permission entries are not recognized. Current grants cannot be confirmed.</string>
++    <string name="SafeGramGrantStorageCorrupt">Permission settings could not be read in the expected format. This does not mean the pack is absent.</string>
++    <string name="SafeGramGrantStorageInconsistent">Saved permission entries disagree. Current grants cannot be confirmed.</string>
++    <string name="SafeGramSupportGroupStorageIssue">%1$s: %2$s</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_grant_storage.xml b/TMessagesProj/src/main/res/values-ru/safegram_grant_storage.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_grant_storage.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramGrantStorageUnknownValues">Часть сохранённых разрешений не распознана. Действующие разрешения не подтверждены.</string>
++    <string name="SafeGramGrantStorageCorrupt">Настройки разрешений не удалось прочитать в ожидаемом формате. Это не означает, что набор отсутствует.</string>
++    <string name="SafeGramGrantStorageInconsistent">Сохранённые настройки разрешений противоречат друг другу. Действующие разрешения не подтверждены.</string>
++    <string name="SafeGramSupportGroupStorageIssue">%1$s: %2$s</string>
++</resources>
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeGrantReporting.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeGrantReporting.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeGrantReporting.java
+@@ -0,0 +1,64 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import android.content.Context;
++import io.safegram.plugins.SafeAbilityPolicy.Group;
++import io.safegram.plugins.SafePermissionReadiness.Pack;
++import io.safegram.plugins.SafePermissionReadiness.Quality;
++import io.safegram.plugins.SafePermissionReadiness.State;
++import io.safegram.plugins.diagnostics.SafeGramSupportSummary.Capabilities;
++import io.safegram.plugins.diagnostics.SafeGramSupportSummary.Status;
++
++/** Read-only adapter for the three local grant reports. This never writes or authorizes a plugin. */
++public final class SafeGrantReporting {
++    private SafeGrantReporting() {}
++
++    public static State readiness(Context context, Pack pack) {
++        SafeGrantStorageReport read = read(context, pack);
++        switch (read.health) {
++            case VALID: return State.of(pack, read.configured, read.enabled);
++            case UNKNOWN_IDS: return State.unreadable(pack, Quality.UNKNOWN_IDS);
++            case CORRUPT_STORAGE: return State.unreadable(pack, Quality.CORRUPT_STORAGE);
++            case INCONSISTENT: return State.unreadable(pack, Quality.INCONSISTENT);
++            default: return State.unreadable(pack, Quality.UNAVAILABLE);
++        }
++    }
++
++    public static SafePackPrivacyReview.Snapshot privacy(Context context, Pack pack, long elapsedMillis) {
++        SafeGrantStorageReport read = read(context, pack);
++        switch (read.health) {
++            case VALID: return SafePackPrivacyReview.Snapshot.of(pack, read.configured, read.enabled, elapsedMillis);
++            case UNKNOWN_IDS: return unreadable(pack, SafePackPrivacyReview.Status.UNKNOWN_IDS, elapsedMillis);
++            case CORRUPT_STORAGE: return unreadable(pack, SafePackPrivacyReview.Status.CORRUPT_STORAGE, elapsedMillis);
++            case INCONSISTENT: return unreadable(pack, SafePackPrivacyReview.Status.INCONSISTENT, elapsedMillis);
++            default: return unreadable(pack, SafePackPrivacyReview.Status.UNAVAILABLE, elapsedMillis);
++        }
++    }
++
++    private static SafePackPrivacyReview.Snapshot unreadable(Pack pack, SafePackPrivacyReview.Status status,
++                                                              long elapsedMillis) {
++        return SafePackPrivacyReview.Snapshot.unreadable(pack, status, elapsedMillis);
++    }
++
++    public static Capabilities support(Context context, Pack pack) {
++        SafeGrantStorageReport read = read(context, pack);
++        switch (read.health) {
++            case VALID: return Capabilities.of(SafePermissionReadiness.choices(pack).size(),
++                    Long.bitCount(read.configured), Long.bitCount(read.enabled));
++            case UNKNOWN_IDS: return Capabilities.unreadable(Status.UNKNOWN_IDS);
++            case CORRUPT_STORAGE: return Capabilities.unreadable(Status.CORRUPT_STORAGE);
++            case INCONSISTENT: return Capabilities.unreadable(Status.INCONSISTENT);
++            default: return Capabilities.unreadable(Status.UNAVAILABLE);
++        }
++    }
++
++    private static SafeGrantStorageReport read(Context context, Pack pack) {
++        if (context == null) return SafeGrantStorageReport.unavailable();
++        switch (pack) {
++            case SCREENS: return SafeHookUi.reportStorage(context);
++            case DRAFTS: return SafeAbilityGrants.reportStorage(context, Group.DRAFT);
++            case VISUAL: return SafeAbilityGrants.reportStorage(context, Group.VISUAL);
++            default: throw new AssertionError("not a declarative pack");
++        }
++    }
++}
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeGrantStorageReport.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeGrantStorageReport.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeGrantStorageReport.java
+@@ -0,0 +1,109 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import io.safegram.plugins.SafeAbilityPolicy.Group;
++import java.util.HashMap;
++import java.util.Map;
++import java.util.Set;
++
++/**
++ * Read-only validation of the two grant fields from one preference snapshot. Bad values are
++ * reduced to a fixed status; no unknown IDs, raw masks or other preferences escape this parser.
++ */
++final class SafeGrantStorageReport {
++    enum Health { VALID, UNKNOWN_IDS, CORRUPT_STORAGE, INCONSISTENT, UNAVAILABLE }
++
++    private static final String CONFIGURED = "configured";
++    private static final String ENABLED = "enabled";
++    private static final int MAX_IDS = 64;
++    private static final long LEGACY_HOOK_MASK = 0xfffL;
++
++    final Health health;
++    final long configured, enabled;
++
++    private SafeGrantStorageReport(Health health, long configured, long enabled) {
++        this.health = health;
++        this.configured = configured;
++        this.enabled = enabled;
++    }
++
++    static SafeGrantStorageReport unavailable() { return issue(Health.UNAVAILABLE); }
++
++    private static SafeGrantStorageReport issue(Health health) {
++        return new SafeGrantStorageReport(health, 0, 0);
++    }
++
++    static SafeGrantStorageReport hooks(Map<String, ?> fields) {
++        if (fields == null) return unavailable();
++        return combine(hookField(fields, CONFIGURED), hookField(fields, ENABLED));
++    }
++
++    static SafeGrantStorageReport abilities(Map<String, ?> fields, Group group) {
++        if (fields == null || (group != Group.DRAFT && group != Group.VISUAL)) return unavailable();
++        Map<String, Long> catalog = new HashMap<>();
++        for (int i = 0; i < group.count(); i++) catalog.put(group.key(i), 1L << i);
++        return combine(setField(fields, CONFIGURED, catalog), setField(fields, ENABLED, catalog));
++    }
++
++    private static SafeGrantStorageReport combine(Field configured, Field enabled) {
++        if (configured.health == Health.CORRUPT_STORAGE || enabled.health == Health.CORRUPT_STORAGE)
++            return issue(Health.CORRUPT_STORAGE);
++        if (configured.health == Health.UNKNOWN_IDS || enabled.health == Health.UNKNOWN_IDS)
++            return issue(Health.UNKNOWN_IDS);
++        if ((enabled.mask & ~configured.mask) != 0) return issue(Health.INCONSISTENT);
++        return new SafeGrantStorageReport(Health.VALID, configured.mask, enabled.mask);
++    }
++
++    private static Field hookField(Map<String, ?> fields, String key) {
++        Object value = fields.get(key);
++        if (value == null && !fields.containsKey(key)) return Field.EMPTY;
++        long mask;
++        if (value instanceof Long) mask = (Long) value;
++        else if (value instanceof Integer) {
++            mask = (Integer) value;
++            if ((mask & ~LEGACY_HOOK_MASK) != 0) return Field.UNKNOWN;
++        } else return Field.CORRUPT;
++        return (mask & ~SafeHookPolicy.ALL) == 0 ? new Field(Health.VALID, mask) : Field.UNKNOWN;
++    }
++
++    private static Field setField(Map<String, ?> fields, String key, Map<String, Long> catalog) {
++        Object value = fields.get(key);
++        if (value == null && !fields.containsKey(key)) return Field.EMPTY;
++        if (!(value instanceof Set<?>)) return Field.CORRUPT;
++        Set<?> ids = (Set<?>) value;
++        if (ids.size() > MAX_IDS) return Field.CORRUPT;
++        long mask = 0;
++        int count = 0;
++        boolean unknown = false;
++        for (Object current : ids) {
++            if (++count > MAX_IDS || !(current instanceof String) || !stableId((String) current))
++                return Field.CORRUPT;
++            Long bit = catalog.get(current);
++            if (bit == null) unknown = true;
++            else mask |= bit;
++        }
++        return unknown ? Field.UNKNOWN : new Field(Health.VALID, mask);
++    }
++
++    private static boolean stableId(String value) {
++        if (value.isEmpty() || value.length() > 64 || value.charAt(0) < 'a' || value.charAt(0) > 'z') return false;
++        for (int i = 1; i < value.length(); i++) {
++            char c = value.charAt(i);
++            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
++        }
++        return true;
++    }
++
++    private static final class Field {
++        static final Field EMPTY = new Field(Health.VALID, 0);
++        static final Field UNKNOWN = new Field(Health.UNKNOWN_IDS, 0);
++        static final Field CORRUPT = new Field(Health.CORRUPT_STORAGE, 0);
++        final Health health;
++        final long mask;
++
++        Field(Health health, long mask) {
++            this.health = health;
++            this.mask = mask;
++        }
++    }
++}
