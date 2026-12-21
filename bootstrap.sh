@@ -65,11 +65,31 @@ git -C "$dest" apply --check "$kit/patches/safegram-music-sleep-timer.patch"
 git -C "$dest" apply "$kit/patches/safegram-music-sleep-timer.patch"
 git -C "$dest" apply --check "$kit/patches/safegram-runtime-consent.patch"
 git -C "$dest" apply "$kit/patches/safegram-runtime-consent.patch"
-# Only the typed wire contract is shared with the optional companion APK.
-protocol=io/safegram/runner/Protocol.java
-test ! -e "$dest/TMessagesProj/src/main/java/$protocol"
-mkdir -p "$dest/TMessagesProj/src/main/java/io/safegram/runner"
-cp "$kit/runner/src/main/java/$protocol" "$dest/TMessagesProj/src/main/java/$protocol"
+git -C "$dest" apply --check "$kit/patches/safegram-plugin-runtime.patch"
+git -C "$dest" apply "$kit/patches/safegram-plugin-runtime.patch"
+
+# Install the workers and the bundled checks before mirroring the Full settings UI.
+# Never copy tests, examples, third-party programs, or local Gradle outputs into the APK.
+install_source() {
+    local path="$dest/TMessagesProj/$2"
+    [[ ! -e "$path" && ! -L "$path" ]] || { echo "Duplicate runtime source $path" >&2; exit 2; }
+    install -Dm644 "$kit/$1" "$path"
+}
+for unit in IsolatedPython PluginLauncher PluginProgram PluginWorker; do
+    path="java/io/safegram/plugins/$unit.java"
+    install_source "runtime/$path" "src/main/$path"
+done
+for unit in IPluginWorker IPluginOutput; do
+    path="aidl/io/safegram/plugins/$unit.aidl"
+    install_source "runtime/$path" "src/main/$path"
+done
+for unit in CheckService Diagnostics ProfileCheck Protocol; do
+    path="java/io/safegram/runner/$unit.java"
+    install_source "runner/src/main/$path" "src/main/$path"
+done
+install_source runtime/jni/safegram_python.cpp jni/safegram_python.cpp
+install_source runtime/python/safegram_entry.py src/main/python/safegram_entry.py
+install_source runner/src/main/python/profile_check.py src/main/python/profile_check.py
 grep -Fq 'public static final boolean SUPPORTS_FPNV = false;' "$dest/TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java"
 rm -f -- "$dest/TMessagesProj/google-services.json"
 # Built-in Kotlin can discover the existing full Java tree even after AGP is

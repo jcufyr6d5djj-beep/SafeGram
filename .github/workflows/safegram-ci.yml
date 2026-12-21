@@ -1,7 +1,7 @@
 name: SafeGram checks and ARM64 build
 on:
   push:
-    branches: [main]
+    branches: [main, safegram/plugin-runtime]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -35,6 +35,13 @@ jobs:
             Tools/safegram/{InteractionPolicyTest,SleepTimerStateTest}.java
           "$JAVA_HOME_17_X64/bin/java" -ea -cp "$RUNNER_TEMP/safegram-check" io.safegram.InteractionPolicyTest
           "$JAVA_HOME_17_X64/bin/java" -ea -cp "$RUNNER_TEMP/safegram-check" io.safegram.player.SleepTimerStateTest
+      - name: Test one-shot plugin access, Python, the DEX example and IPC
+        shell: bash
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          bash runtime/tests/check.sh SafeGram-src
+          bash runtime/tests/test_bridge.sh
   apk:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Build sealed SafeGram ARM64 test APK'))
     needs: check

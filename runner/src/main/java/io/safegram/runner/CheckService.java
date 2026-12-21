@@ -15,7 +15,7 @@ import android.os.RemoteException;
 import com.chaquo.python.Python;
 import com.chaquo.python.android.AndroidPlatform;
 
-/** A separate application UID. Only handlers built into this APK can run. */
+/** Bundled checks only. The client registers this service privately in its own APK. */
 public final class CheckService extends Service {
     private final HandlerThread worker = new HandlerThread("SafeGram checks");
     private Messenger endpoint;
