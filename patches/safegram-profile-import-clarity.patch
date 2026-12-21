@@ -1,0 +1,198 @@
+--- a/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceProfileCodec.java
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceProfileCodec.java
+@@ -32,11 +32,7 @@
+     public static byte[] encode(List<AppearanceProfile> profiles) {
+         if (profiles == null || profiles.isEmpty() || profiles.size() > MAX_PROFILES) throw bad("count");
+         Set<String> names = new HashSet<>();
+-        boolean layoutIncluded = false;
+-        for (AppearanceProfile p : profiles) {
+-            if (p == null) throw bad("profile");
+-            layoutIncluded |= p.style.sectionRadiusDp != null || p.style.settingsDensity != null;
+-        }
++        boolean layoutIncluded = includesLayout(profiles);
+         StringBuilder output = new StringBuilder(layoutIncluded ? HEADER : LEGACY_HEADER).append('\n');
+         for (AppearanceProfile p : profiles) {
+             if (p == null || !names.add(AppearanceProfile.key(p.name))) throw bad("duplicate name");
+@@ -58,6 +54,14 @@
+         return bytes;
+     }
+ 
++    /** Whether the shelf needs the newer wire format rather than a legacy-compatible export. */
++    static boolean includesLayout(List<AppearanceProfile> profiles) {
++        for (AppearanceProfile profile : profiles) {
++            if (profile != null && (profile.style.sectionRadiusDp != null || profile.style.settingsDensity != null)) return true;
++        }
++        return false;
++    }
++
+     public static List<AppearanceProfile> read(InputStream input) throws IOException {
+         byte[] buf = new byte[512];
+         ByteArrayOutputStream collector = new ByteArrayOutputStream();
+--- a/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceProfileStore.java
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceProfileStore.java
+@@ -24,6 +24,7 @@
+     public static final class ImportPreview {
+         private final AppearanceProfileStore owner;
+         private final List<AppearanceProfile> original;
++        private final Map<String, AppearanceProfile> originalByName;
+         public final List<AppearanceProfile> incoming;
+         public final List<AppearanceProfile> newProfiles;
+         public final List<AppearanceProfile> conflicts;
+@@ -34,12 +35,12 @@
+             this.owner = owner;
+             this.original = original;
+             this.incoming = incoming;
+-            Map<String, AppearanceProfile> existing = index(original);
++            originalByName = Collections.unmodifiableMap(index(original));
+             ArrayList<AppearanceProfile> added = new ArrayList<>();
+             ArrayList<AppearanceProfile> collisions = new ArrayList<>();
+             ArrayList<AppearanceProfile> same = new ArrayList<>();
+             for (AppearanceProfile p : incoming) {
+-                AppearanceProfile found = existing.get(AppearanceProfile.key(p.name));
++                AppearanceProfile found = previous(p);
+                 if (found == null) added.add(p);
+                 else if (found.equals(p)) same.add(p);
+                 else collisions.add(p);
+@@ -49,6 +50,11 @@
+             unchanged = Collections.unmodifiableList(same);
+         }
+ 
++        /** Exact previously saved profile behind a name collision; never the device's live settings. */
++        public AppearanceProfile previous(AppearanceProfile candidate) {
++            return originalByName.get(AppearanceProfile.key(candidate.name));
++        }
++
+         public boolean exceedsLimit() {
+             return original.size() + newProfiles.size() > AppearanceProfileCodec.MAX_PROFILES;
+         }
+--- a/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceProfilesActivity.java
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceProfilesActivity.java
+@@ -30,6 +30,7 @@
+ import java.io.OutputStream;
+ import java.util.ArrayList;
+ import java.util.List;
++import java.util.Objects;
+ 
+ /** Local profile shelf. A saved or imported profile does not become active automatically. */
+ public final class AppearanceProfilesActivity extends BaseFragment {
+@@ -165,7 +166,9 @@
+ 
+     private void confirmExport(List<AppearanceProfile> snapshot) {
+         showDialog(dialog().setTitle(text(R.string.sg_profiles_export))
+-            .setMessage(text(R.string.sg_profile_layout_export))
++            .setMessage(text(R.string.sg_profile_layout_export) + "\n\n" + text(
++                AppearanceProfileCodec.includesLayout(snapshot) ? R.string.sg_profile_layout_export_v2
++                    : R.string.sg_profile_layout_export_v1))
+             .setNegativeButton(text(R.string.sg_folders_cancel), null)
+             .setPositiveButton(text(R.string.sg_profiles_choose_file),
+                 (d, w) -> openPicker(WRITE_BACKUP, AppearanceProfileCodec.encode(snapshot))).create());
+@@ -242,10 +245,20 @@
+             return;
+         }
+         StringBuilder message = new StringBuilder(text(R.string.sg_profiles_import_detail));
+-        for (AppearanceProfile p : preview.incoming) {
+-            final String category = text(preview.conflicts.contains(p) ? R.string.sg_profiles_conflict
+-                : preview.newProfiles.contains(p) ? R.string.sg_profiles_new : R.string.sg_profiles_unchanged);
+-            message.append("\n\n").append(p.name).append(" · ").append(category).append('\n').append(detail(p.style, null));
++        for (AppearanceProfile profile : preview.incoming) {
++            AppearanceProfile previous = preview.previous(profile);
++            final String category = text(previous == null ? R.string.sg_profiles_new
++                : previous.equals(profile) ? R.string.sg_profiles_unchanged : R.string.sg_profiles_conflict);
++            message.append("\n\n").append(profile.name).append(" · ").append(category);
++            if (!profile.equals(previous)) {
++                if (previous != null && !profile.name.equals(previous.name)) {
++                    message.append('\n').append(SafeGramStrings.format(R.string.sg_profiles_field,
++                        text(R.string.sg_profiles_name_hint),
++                        SafeGramStrings.format(R.string.sg_profiles_change, previous.name, profile.name)));
++                }
++                String changed = detail(profile.style, previous == null ? null : previous.style);
++                if (!changed.isEmpty()) message.append('\n').append(changed);
++            }
+         }
+         AlertDialog.Builder choices = dialog().setTitle(text(R.string.sg_profiles_review_import))
+             .setMessage(message).setNegativeButton(text(R.string.sg_folders_cancel), null);
+@@ -278,22 +291,32 @@
+         append(lines, R.string.sg_profiles_hide_nav, state(chosen.hideNavigationLabels), current == null ? 0 : state(current.hideNavigationLabels));
+         append(lines, R.string.sg_profiles_header, state(chosen.modernChatHeader), current == null ? 0 : state(current.modernChatHeader));
+         append(lines, R.string.sg_profiles_nav, state(chosen.modernBottomNavigation), current == null ? 0 : state(current.modernBottomNavigation));
+-        if (chosen.sectionRadiusDp != null && (current == null || !chosen.sectionRadiusDp.equals(current.sectionRadiusDp))) {
+-            lines.add(SafeGramStrings.format(R.string.sg_profiles_field, text(R.string.sg_profile_layout_radius),
+-                SafeGramStrings.format(R.string.sg_profile_layout_dp, chosen.sectionRadiusDp)));
+-        }
+-        if (chosen.settingsDensity != null && (current == null || chosen.settingsDensity != current.settingsDensity)) {
+-            lines.add(SafeGramStrings.format(R.string.sg_profiles_field, text(R.string.sg_settings_layout_spacing),
+-                text(chosen.settingsDensity == LayoutDensity.COMPACT ? R.string.sg_settings_layout_compact
+-                    : R.string.sg_settings_layout_comfortable)));
+-        }
++        appendValues(lines, R.string.sg_profile_layout_radius,
++            current == null ? null : radius(current.sectionRadiusDp), radius(chosen.sectionRadiusDp));
++        appendValues(lines, R.string.sg_settings_layout_spacing,
++            current == null ? null : density(current.settingsDensity), density(chosen.settingsDensity));
+         return String.join("\n", lines);
+     }
+ 
+     private void append(List<String> lines, int field, int chosen, int current) {
+-        if (chosen == current) return;
+-        lines.add(SafeGramStrings.format(R.string.sg_profiles_field, text(field),
+-            current == 0 ? text(chosen) : SafeGramStrings.format(R.string.sg_profiles_change, text(current), text(chosen))));
++        appendValues(lines, field, current == 0 ? null : text(current), text(chosen));
++    }
++
++    private void appendValues(List<String> lines, int field, String oldValue, String newValue) {
++        if (Objects.equals(oldValue, newValue)) return;
++        lines.add(SafeGramStrings.format(R.string.sg_profiles_field, text(field), oldValue == null
++            ? newValue : SafeGramStrings.format(R.string.sg_profiles_change, oldValue, newValue)));
++    }
++
++    private String radius(Integer dp) {
++        return dp == null ? text(R.string.sg_profile_layout_keep)
++            : SafeGramStrings.format(R.string.sg_profile_layout_dp, dp);
++    }
++
++    private String density(LayoutDensity spacing) {
++        if (spacing == null) return text(R.string.sg_profile_layout_keep);
++        return text(spacing == LayoutDensity.COMPACT ? R.string.sg_settings_layout_compact
++            : R.string.sg_settings_layout_comfortable);
+     }
+ 
+     private int label(FolderStyleDraft.Labels labels) {
+--- a/TMessagesProj/src/main/res/values-ru/safegram_profile_layout.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_profile_layout.xml
+@@ -11,4 +11,7 @@
+     <string name="sg_profile_layout_sample_folders">Папки чатов</string>
+     <string name="sg_profile_layout_sample_chat">Настройки чатов</string>
+     <string name="sg_profile_layout_export">В файл попадут названия профилей и их визуальные настройки. Сообщения и данные аккаунта не экспортируются.</string>
++    <string name="sg_profile_layout_keep">При применении оставить как есть</string>
++    <string name="sg_profile_layout_export_v1">Формат 1: в этих профилях нет значений скругления и плотности.</string>
++    <string name="sg_profile_layout_export_v2">Формат 2: в копию входят скругление или плотность. Старые версии SafeGram могут её не открыть.</string>
+ </resources>
+--- a/TMessagesProj/src/main/res/values/safegram_profile_layout.xml
++++ b/TMessagesProj/src/main/res/values/safegram_profile_layout.xml
+@@ -11,4 +11,7 @@
+     <string name="sg_profile_layout_sample_folders">Chat folders</string>
+     <string name="sg_profile_layout_sample_chat">Chat settings</string>
+     <string name="sg_profile_layout_export">The file contains profile names and their selected visual settings. It does not include messages or account data.</string>
++    <string name="sg_profile_layout_keep">Keep the current setting when applied</string>
++    <string name="sg_profile_layout_export_v1">Format 1: no corner radius or spacing values are saved in these profiles.</string>
++    <string name="sg_profile_layout_export_v2">Format 2 includes corner radius or spacing. Older SafeGram versions may not open it.</string>
+ </resources>
+--- a/Tools/safegram/AppearanceProfileTest.java
++++ b/Tools/safegram/AppearanceProfileTest.java
+@@ -63,6 +63,17 @@
+         check(store.remove(workEdit) == Result.SAVED);
+         check(store.remove(personal) == Result.SAVED);
+         check(data.text == null);
++        check(preview.previous(workEdit).equals(work) && preview.previous(personal) == null);
++        var modernProfile = new AppearanceProfile("Работа", ONE.withLayout(24, AppearanceProfile.LayoutDensity.COMFORTABLE));
++        check(store.add(modernProfile) == Result.SAVED);
++        var legacyOverModern = store.previewImport(new ByteArrayInputStream(AppearanceProfileCodec.encode(List.of(work))));
++        check(legacyOverModern.conflicts.equals(List.of(work)) && legacyOverModern.previous(work).equals(modernProfile));
++        check(legacyOverModern.previous(work).style.sectionRadiusDp == 24 && work.style.sectionRadiusDp == null);
++        check(store.confirmImport(legacyOverModern, NameConflict.KEEP_EXISTING) == Result.UNCHANGED);
++        check(store.list().equals(List.of(modernProfile)));
++        check(store.confirmImport(legacyOverModern, NameConflict.REPLACE_EXISTING) == Result.SAVED);
++        check(data.text.startsWith("safegram-appearance-v1\n") && store.list().equals(List.of(work)));
++        check(store.remove(work) == Result.SAVED);
+         for (int i = 0; i < AppearanceProfileCodec.MAX_PROFILES; ++i) {
+             check(store.add(new AppearanceProfile("Style " + i, TWO)) == Result.SAVED);
+         }

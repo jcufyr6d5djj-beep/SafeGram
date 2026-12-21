@@ -1,0 +1,183 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Adapters/DialogsSearchAdapter.java b/TMessagesProj/src/main/java/org/telegram/ui/Adapters/DialogsSearchAdapter.java
+index 1f8c036..d367156 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Adapters/DialogsSearchAdapter.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Adapters/DialogsSearchAdapter.java
+@@ -16,15 +16,16 @@ import android.text.SpannableStringBuilder;
+ import android.text.Spanned;
+ import android.text.TextUtils;
+ import android.util.Pair;
+-import android.util.TypedValue;
+ import android.view.Gravity;
+ import android.view.MotionEvent;
+ import android.view.View;
+ import android.view.ViewGroup;
++import android.widget.Button;
+ import android.widget.LinearLayout;
+ import android.widget.TextView;
+ 
+ import androidx.collection.LongSparseArray;
++import androidx.core.view.ViewCompat;
+ import androidx.recyclerview.widget.DefaultItemAnimator;
+ import androidx.recyclerview.widget.LinearLayoutManager;
+ import androidx.recyclerview.widget.RecyclerView;
+@@ -681,9 +682,6 @@ public class DialogsSearchAdapter extends RecyclerListView.SelectionAdapter {
+                         globalSearchCollapsed = true;
+                         phoneCollapsed = true;
+                         forceLoadingMessages = false;
+-                        if (messagesEmptyLayout != null) {
+-                            messagesEmptyLayout.setQuery(lastMessagesSearchString);
+-                        }
+                         notifyDataSetChanged();
+                     }
+                 }
+@@ -1676,8 +1674,6 @@ public class DialogsSearchAdapter extends RecyclerListView.SelectionAdapter {
+         return type != 1 && type != 4 && type != VIEW_TYPE_EMPTY_RESULT;
+     }
+ 
+-    private EmptyLayout messagesEmptyLayout;
+-
+     @Override
+     public RecyclerView.ViewHolder onCreateViewHolder(ViewGroup parent, int viewType) {
+         View view;
+@@ -1757,7 +1753,7 @@ public class DialogsSearchAdapter extends RecyclerListView.SelectionAdapter {
+                 view = new ProfileSearchCell(mContext);
+                 break;
+             case VIEW_TYPE_EMPTY_RESULT:
+-                view = messagesEmptyLayout = new EmptyLayout(mContext, resourcesProvider, () -> {
++                view = new EmptyLayout(mContext, resourcesProvider, () -> {
+                     currentMessagesFilter = Filter.All;
+                     searchResultMessages.clear();
+                     if (messagesSectionPosition >= 0 && messagesSectionPosition < getItemCount()) {
+@@ -1765,7 +1761,6 @@ public class DialogsSearchAdapter extends RecyclerListView.SelectionAdapter {
+                     }
+                     loadMoreSearchMessages();
+                 });
+-                messagesEmptyLayout.setQuery(lastMessagesSearchString);
+                 break;
+             case VIEW_TYPE_ADD_BY_PHONE:
+             default:
+@@ -2243,6 +2238,10 @@ public class DialogsSearchAdapter extends RecyclerListView.SelectionAdapter {
+                 cell.setText(LocaleController.formatString("AddContactByPhone", R.string.AddContactByPhone, PhoneFormat.getInstance().format("+" + str)), false);
+                 break;
+             }
++            case VIEW_TYPE_EMPTY_RESULT: {
++                ((EmptyLayout) holder.itemView).setFilter(currentMessagesFilter);
++                break;
++            }
+             case VIEW_TYPE_INVITE_CONTACT_CELL: {
+                 ProfileSearchCell profileSearchCell = (ProfileSearchCell) holder.itemView;
+                 ContactsController.Contact contact = (ContactsController.Contact) getItem(position);
+@@ -2483,47 +2482,87 @@ public class DialogsSearchAdapter extends RecyclerListView.SelectionAdapter {
+     }
+ 
+     private static class EmptyLayout extends LinearLayout {
++        private final TextView filterView;
+ 
+-        private TextView textView;
+-        public EmptyLayout(Context context, Theme.ResourcesProvider resourcesProvider, Runnable onClickAll) {
++        EmptyLayout(Context context, Theme.ResourcesProvider resourcesProvider, Runnable onClickAll) {
+             super(context);
++            setOrientation(VERTICAL);
++            setGravity(Gravity.CENTER_HORIZONTAL);
++            // Do not combine the heading, description and only action into one accessibility node.
++            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
++            setPaddingRelative(dp(18), dp(18), dp(18), dp(24));
+ 
+-            setOrientation(LinearLayout.VERTICAL);
+-
+-            BackupImageView imageView = new BackupImageView(context);
+-            imageView.setImageDrawable(new RLottieDrawable(R.raw.utyan_empty, dp(120), dp(120)));
+-            addView(imageView, LayoutHelper.createLinear(120, 120, Gravity.CENTER_HORIZONTAL, 0, 27, 0, 0));
++            if (getResources().getConfiguration().fontScale < 1.6f) {
++                BackupImageView imageView = new BackupImageView(context);
++                imageView.setImageDrawable(new RLottieDrawable(R.raw.utyan_empty, dp(76), dp(76)));
++                imageView.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
++                addView(imageView, LayoutHelper.createLinear(76, 76, Gravity.CENTER_HORIZONTAL));
++            }
+ 
+             TextView titleView = new TextView(context);
+-            titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17);
++            titleView.setTextSize(19);
+             ThemeBind.textColor(titleView, Theme.key_windowBackgroundWhiteBlackText, resourcesProvider);
+             titleView.setTypeface(AndroidUtilities.bold());
+             titleView.setText(LocaleController.getString(R.string.SearchMessagesFilterEmptyTitle));
+-            titleView.setGravity(Gravity.CENTER);
+-            addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 0, 8, 0, 9));
+-
+-            textView = new TextView(context);
+-            textView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+-            ThemeBind.textColor(textView, Theme.key_windowBackgroundWhiteBlackText, resourcesProvider);
+-            textView.setText(LocaleController.formatString(R.string.SearchMessagesFilterEmptyText, ""));
+-            textView.setGravity(Gravity.CENTER);
+-            addView(textView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 0, 0, 0, 14));
+-
+-            TextView button = new TextView(context);
+-            button.setPadding(dp(12), dp(4), dp(12), dp(4));
+-            button.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
++            ViewCompat.setAccessibilityHeading(titleView, true);
++            wrapText(titleView);
++            addLine(titleView, 8);
++
++            filterView = new TextView(context);
++            filterView.setTextSize(15);
++            ThemeBind.textColor(filterView, Theme.key_windowBackgroundWhiteBlackText, resourcesProvider);
++            wrapText(filterView);
++            addLine(filterView, 8);
++
++            // The actual query is already visible in the search field. A fixed description also
++            // avoids reading long search text twice (and displaying stale or null queries).
++            TextView detailView = new TextView(context);
++            detailView.setTextSize(15);
++            ThemeBind.textColor(detailView, Theme.key_windowBackgroundWhiteBlackText, resourcesProvider);
++            detailView.setText(LocaleController.getString(R.string.SearchEmptyViewFilteredSubtitle2));
++            wrapText(detailView);
++            addLine(detailView, 6);
++
++            Button button = new Button(context);
++            button.setAllCaps(false);
++            button.setTextSize(15);
+             button.setText(LocaleController.getString(R.string.SearchMessagesFilterEmptySearchAll));
+-            ThemeBind.textColor(button, Theme.key_featuredStickers_addButton, resourcesProvider);
+-            ThemeBind.selectorBackground(button, Theme.createSimpleSelectorRoundRectDrawable(6, 0, Theme.multAlpha(Theme.getColor(Theme.key_featuredStickers_addButton, resourcesProvider), .15f)), null, ThemeBind.multAlpha(Theme.key_featuredStickers_addButton, .15f), resourcesProvider);
++            button.setMinHeight(dp(48));
++            button.setMinimumHeight(dp(48));
++            button.setStateListAnimator(null);
++            button.setBackgroundTintList(null);
++            button.setFocusable(true);
++            wrapText(button);
++            final int key = Theme.key_windowBackgroundWhiteBlackText;
++            final int ink = Theme.getColor(key, resourcesProvider);
++            ThemeBind.textColor(button, key, resourcesProvider);
++            ThemeBind.selectorBackground(button, Theme.createSimpleSelectorRoundRectDrawable(
++                14, Theme.multAlpha(ink, .075f), Theme.multAlpha(ink, .13f)),
++                ThemeBind.multAlpha(key, .075f), ThemeBind.multAlpha(key, .13f), resourcesProvider);
++            button.setPaddingRelative(dp(12), dp(10), dp(12), dp(10));
+             button.setOnClickListener(v -> onClickAll.run());
+-            addView(button, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 0, 0, 0, 38));
++            addLine(button, 14);
+         }
+ 
+-        public void setQuery(String query) {
+-            textView.setText(LocaleController.formatString(R.string.SearchMessagesFilterEmptyText, query));
++        private static void wrapText(TextView view) {
++            view.setGravity(Gravity.CENTER);
++            view.setSingleLine(false);
++            view.setHorizontallyScrolling(false);
++            view.setMaxLines(Integer.MAX_VALUE);
++            view.setEllipsize(null);
++            view.setIncludeFontPadding(true);
++        }
+ 
++        private void addLine(View view, int spaceAbove) {
++            LayoutParams params = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
++            params.topMargin = dp(spaceAbove);
++            addView(view, params);
+         }
+ 
++        void setFilter(Filter filter) {
++            filterView.setVisibility(filter == Filter.All ? GONE : VISIBLE);
++            filterView.setText(filter == Filter.All ? null : LocaleController.getString(filter.strFromResId));
++        }
+     }
+ 
+     private int globalSearchPosition() {

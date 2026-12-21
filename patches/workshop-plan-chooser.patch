@@ -1,0 +1,126 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramTextWorkshopActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramTextWorkshopActivity.kt
+index 10c73dc..9a94c4d 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramTextWorkshopActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramTextWorkshopActivity.kt
+@@ -191,37 +191,60 @@ class SafeGramTextWorkshopActivity : BaseFragment() {
+     }
+ 
+     private fun chooseAction() {
+-        val activity = parentActivity ?: return
+-        val snapshot = model.snapshot()
+-        val options = SafeDraftWorkbench.supportedActions()
+-        showDialog(AlertDialog.Builder(activity, resourceProvider)
+-            .setTitle(text(R.string.SafeGramWorkshopAdd))
+-            .setItems(options.map { actionName(it) }.toTypedArray()) { _, index ->
+-                if (active() && model.snapshot().revision == snapshot.revision) {
+-                    options.getOrNull(index)?.let { editPlan(model.add(it)) }
+-                }
+-            }.setNegativeButton(text(R.string.SafeGramWorkshopClose), null).create())
++        val revision = model.snapshot().revision
++        showPlanOptions(
++            title = text(R.string.SafeGramWorkshopAdd),
++            revision = revision,
++            options = SafeDraftWorkbench.supportedActions().map { action ->
++                actionName(action) to { model.add(action) }
++            }
++        )
+     }
+ 
+     private fun showStepOptions(index: Int, action: Action) {
+-        val activity = parentActivity ?: return
+         val snapshot = model.snapshot()
+         if (snapshot.actions.getOrNull(index) != action) return
+-        val revision = snapshot.revision
+-        val options = ArrayList<Pair<Int, () -> Boolean>>(3)
+-        if (index > 0) options.add(R.string.SafeGramWorkshopUp to { model.move(index, index - 1) })
+-        if (index < snapshot.actions.lastIndex) options.add(R.string.SafeGramWorkshopDown to { model.move(index, index + 1) })
+-        options.add(R.string.SafeGramWorkshopRemove to { model.remove(index) })
+-        showDialog(AlertDialog.Builder(activity, resourceProvider)
+-            .setTitle(numbered(index, action))
+-            .setMessage(actionDetail(action))
+-            .setItems(options.map { text(it.first) }.toTypedArray()) { _, picked ->
+-                if (active() && model.snapshot().revision == revision) {
+-                    options.getOrNull(picked)?.let { editPlan(it.second()) }
+-                }
+-            }.setNegativeButton(text(R.string.SafeGramWorkshopClose), null).create())
++        val options = ArrayList<Pair<String, () -> Boolean>>(3)
++        if (index > 0) options.add(text(R.string.SafeGramWorkshopUp) to { model.move(index, index - 1) })
++        if (index < snapshot.actions.lastIndex) {
++            options.add(text(R.string.SafeGramWorkshopDown) to { model.move(index, index + 1) })
++        }
++        options.add(text(R.string.SafeGramWorkshopRemove) to { model.remove(index) })
++        showPlanOptions(numbered(index, action), snapshot.revision, options, actionDetail(action))
+     }
+ 
++    private fun showPlanOptions(
++        title: String,
++        revision: Long,
++        options: List<Pair<String, () -> Boolean>>,
++        description: String? = null
++    ) {
++        val activity = parentActivity ?: return
++        val screen = fragmentView ?: return
++        if (!planOptionHostActive() || visibleDialog?.isShowing == true) return
++        // AlertDialog already scrolls its custom content. Its stock item rows are fixed,
++        // one-line DIP text; wrapping SP buttons preserve long action names and font scale.
++        val choices = column(activity).apply { setPaddingRelative(dp(12f), 0, dp(12f), dp(4f)) }
++        lateinit var dialog: AlertDialog
++        var consumed = false
++        options.forEach { (caption, edit) ->
++            choices.addView(button(activity, caption, inDialog = true) {
++                if (consumed || !dialog.isShowing || visibleDialog !== dialog || fragmentView !== screen ||
++                    !planOptionHostActive()) return@button
++                consumed = true
++                dialog.dismiss()
++                if (model.snapshot().revision == revision) editPlan(edit())
++            })
++        }
++        val builder = AlertDialog.Builder(activity, resourceProvider).setTitle(title).setView(choices)
++        if (description != null) builder.setMessage(description)
++        dialog = builder.setNegativeButton(text(R.string.SafeGramWorkshopClose), null).create()
++        showDialog(dialog)
++    }
++
++    private fun planOptionHostActive() =
++        active() && isLastFragment() && !isFinishing() && !isRemovingFromStack
++
+     private fun openSavedSequences() {
+         if (!active() || Build.VERSION.SDK_INT < 26) return
+         val actions = model.snapshot().actions
+@@ -417,21 +440,31 @@ class SafeGramTextWorkshopActivity : BaseFragment() {
+         ViewCompat.setAccessibilityHeading(this, true)
+     }
+ 
+-    private fun button(context: Context, title: String, primary: Boolean = false, action: () -> Unit) =
++    private fun button(
++        context: Context,
++        title: String,
++        primary: Boolean = false,
++        inDialog: Boolean = false,
++        action: () -> Unit
++    ) =
+         Button(context).apply {
+             text = title
+             isAllCaps = false
+             setSingleLine(false)
+             minHeight = dp(48f)
+             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+-            setTextColor(ink())
++            setTextColor(if (inDialog) getThemedColor(Theme.key_dialogTextBlack) else ink())
+             gravity = Gravity.START or Gravity.CENTER_VERTICAL
+             setPaddingRelative(dp(12f), dp(8f), dp(12f), dp(8f))
+-            val fill = if (primary) getThemedColor(Theme.key_windowBackgroundGray)
+-                else getThemedColor(Theme.key_windowBackgroundWhite)
++            val fill = getThemedColor(when {
++                inDialog -> Theme.key_dialogBackground
++                primary -> Theme.key_windowBackgroundGray
++                else -> Theme.key_windowBackgroundWhite
++            })
+             val shape = rounded(12f, fill)
+             if (primary) shape.setStroke(dp(1f), getThemedColor(Theme.key_windowBackgroundWhiteBlueText))
+-            background = RippleDrawable(ColorStateList.valueOf(getThemedColor(Theme.key_listSelector)), shape, null)
++            val ripple = getThemedColor(if (inDialog) Theme.key_dialogButtonSelector else Theme.key_listSelector)
++            background = RippleDrawable(ColorStateList.valueOf(ripple), shape, null)
+             layoutParams = width().apply { topMargin = dp(4f) }
+             setOnClickListener { action() }
+         }

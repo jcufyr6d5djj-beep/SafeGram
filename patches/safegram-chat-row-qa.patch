@@ -1,0 +1,442 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java
+@@ -632,6 +632,7 @@
+     private int buttonLeft;
+     private int typingLeft;
+     private StaticLayout messageLayout;
++    private int previewBadgeEdge = DialogPreviewGeometry.NO_BADGE;
+     private StaticLayout typingLayout;
+ 
+     private int buttonTop;
+@@ -2851,6 +2852,29 @@
+             }
+         }
+ 
++        // Use the actual drawn edge: the legacy reserve plus a thumbnail can reach behind the badge.
++        final boolean rtl = LocaleController.isRTL;
++        previewBadgeEdge = DialogPreviewGeometry.NO_BADGE;
++        if (drawError) {
++            includePreviewBadge(errorLeft, dp(BADGE_SIZE), rtl);
++        } else {
++            if (countString != null && drawCount2) {
++                includePreviewBadge(countLeft, countWidth + dp(BADGE_TEXT_PADDING * 2), rtl);
++            }
++            if (mentionString != null) {
++                includePreviewBadge(mentionLeft, mentionLayout == null ? dp(BADGE_SIZE) : mentionWidth + dp(BADGE_TEXT_PADDING * 2), rtl);
++            }
++            if (drawReactionMention) {
++                includePreviewBadge(reactionMentionLeft, dp(BADGE_SIZE), rtl);
++            }
++            if (drawPollVotesMention) {
++                includePreviewBadge(pollVotesMentionLeft, dp(BADGE_SIZE), rtl);
++            }
++            if (drawGramTransfer) {
++                includePreviewBadge(gramTransferLeft, dp(28), rtl);
++            }
++        }
++
+         if (checkMessage) {
+             if (messageString == null) {
+                 messageString = "";
+@@ -2872,7 +2896,17 @@
+                 }
+             }
+         }
+-        messageWidth = Math.max(dp(12), messageWidth);
++        final int basePreviewWidth = Math.max(dp(12), messageWidth);
++        final int previewWidth = previewWidth(messageLeft, basePreviewWidth, rtl);
++        messageNameLeft = typingLeft = buttonLeft = previewLeft(messageLeft, rtl);
++        final boolean wrapsPreview = (useForceThreeLines || SharedConfig.useThreeLinesLayout) && !hasTags();
++        final boolean isArchivedNamesPreview = wrapsPreview && currentDialogFolderId != 0 && currentDialogFolderDialogsCount > 1;
++        final int thumbnailWidth = thumbsCount > 0
++                ? (wrapsPreview ? (messageNameString != null && !isArchivedNamesPreview ? dp(5) : 0) : dp(thumbsCount * (thumbSize + 2) - 2 + 5))
++                : 0;
++        final int messageOrigin = rtl && !wrapsPreview && !isForumCell() ? messageLeft - thumbnailWidth : messageLeft;
++        messageWidth = previewWidth(messageOrigin, basePreviewWidth + thumbnailWidth, rtl);
++        messageLeft = previewLeft(messageOrigin, rtl);
+         buttonTop = dp(useForceThreeLines || SharedConfig.useThreeLinesLayout ? 58 : 62);
+         if ((!(useForceThreeLines || SharedConfig.useThreeLinesLayout) || isForumCell()) && hasTags()) {
+             buttonTop -= dp(isForumCell() ? 10 : 12);
+@@ -2891,7 +2925,7 @@
+                         messageNameString = s;
+                     }
+                 }
+-                messageNameLayout = StaticLayoutEx.createStaticLayout(messageNameString, Theme.dialogs_messageNamePaint, messageWidth, Layout.Alignment.ALIGN_NORMAL, 1.0f, 0, false, TextUtils.TruncateAt.END, messageWidth, 1);
++                messageNameLayout = previewWidth == 0 ? null : StaticLayoutEx.createStaticLayout(messageNameString, Theme.dialogs_messageNamePaint, previewWidth, Layout.Alignment.ALIGN_NORMAL, 1.0f, 0, false, TextUtils.TruncateAt.END, previewWidth, 1);
+             } catch (Exception e) {
+                 FileLog.e(e);
+             }
+@@ -2921,13 +2955,15 @@
+ 
+         try {
+             buttonCreated = false;
+-            if (!TextUtils.isEmpty(buttonString)) {
++            buttonLayout = null;
++            final int buttonWidth = Math.min(previewWidth, basePreviewWidth - dp(20));
++            if (buttonWidth > 0 && !TextUtils.isEmpty(buttonString)) {
+                 buttonString = Emoji.replaceEmoji(buttonString, currentMessagePaint.getFontMetricsInt(), false);
+                 if (!LocaleController.isRTL) {
+                     buttonString = TextUtils.concat("\u200E", buttonString);
+                 }
+-                CharSequence buttonStringFinal = TextUtils.ellipsize(buttonString, currentMessagePaint, messageWidth - dp(26), TextUtils.TruncateAt.END);
+-                buttonLayout = new StaticLayout(buttonStringFinal, currentMessagePaint, messageWidth - dp(20), Layout.Alignment.ALIGN_NORMAL, 1.0f, 0.0f, false);
++                CharSequence buttonStringFinal = TextUtils.ellipsize(buttonString, currentMessagePaint, Math.max(0, Math.min(buttonWidth, basePreviewWidth - dp(26))), TextUtils.TruncateAt.END);
++                buttonLayout = new StaticLayout(buttonStringFinal, currentMessagePaint, buttonWidth, Layout.Alignment.ALIGN_NORMAL, 1.0f, 0.0f, false);
+                 spoilersPool2.addAll(spoilers2);
+                 spoilers2.clear();
+                 SpoilerEffect.addSpoilers(this, buttonLayout, spoilersPool2, spoilers2);
+@@ -2940,12 +2976,14 @@
+         animatedEmojiStack3 = AnimatedEmojiSpan.update(AnimatedEmojiDrawable.CACHE_TYPE_MESSAGES, this, animatedEmojiStack3, buttonLayout);
+ 
+         try {
+-            if (!TextUtils.isEmpty(typingString)) {
+-                if ((useForceThreeLines || SharedConfig.useThreeLinesLayout) && !hasTags()) {
+-                    typingLayout = StaticLayoutEx.createStaticLayout(typingString, Theme.dialogs_messagePrintingPaint[paintIndex], messageWidth, Layout.Alignment.ALIGN_NORMAL, 1.0f, dp(1), false, TextUtils.TruncateAt.END, messageWidth, typingString != null ? 1 : 2);
++            if (previewWidth == 0) {
++                typingLayout = null;
++            } else if (!TextUtils.isEmpty(typingString)) {
++                if (wrapsPreview) {
++                    typingLayout = StaticLayoutEx.createStaticLayout(typingString, Theme.dialogs_messagePrintingPaint[paintIndex], previewWidth, Layout.Alignment.ALIGN_NORMAL, 1.0f, dp(1), false, TextUtils.TruncateAt.END, previewWidth, 1);
+                 } else {
+-                    typingString = TextUtils.ellipsize(typingString, currentMessagePaint, messageWidth - dp(12), TextUtils.TruncateAt.END);
+-                    typingLayout = new StaticLayout(typingString, Theme.dialogs_messagePrintingPaint[paintIndex], messageWidth, Layout.Alignment.ALIGN_NORMAL, 1.0f, 0.0f, false);
++                    typingString = TextUtils.ellipsize(typingString, currentMessagePaint, Math.max(0, Math.min(previewWidth, basePreviewWidth - dp(12))), TextUtils.TruncateAt.END);
++                    typingLayout = new StaticLayout(typingString, Theme.dialogs_messagePrintingPaint[paintIndex], previewWidth, Layout.Alignment.ALIGN_NORMAL, 1.0f, 0.0f, false);
+                 }
+             }
+         } catch (Exception e) {
+@@ -2967,15 +3005,16 @@
+                     }
+                 }
+             }
+-            if ((useForceThreeLines || SharedConfig.useThreeLinesLayout) && !hasTags() && currentDialogFolderId != 0 && currentDialogFolderDialogsCount > 1) {
++            if (isArchivedNamesPreview) {
+                 messageStringFinal = messageNameString;
+                 messageNameString = null;
+                 currentMessagePaint = Theme.dialogs_messagePaint[paintIndex];
+             } else if (!useForceThreeLines && !SharedConfig.useThreeLinesLayout || hasTags() || messageNameString != null || ChatObject.isMonoForum(chat) && ChatObject.canManageMonoForum(currentAccount, chat)) {
+                 if (!isForumCell() && messageString instanceof Spanned && ((Spanned) messageString).getSpans(0, messageString.length(), FixedWidthSpan.class).length <= 0) {
+-                    messageStringFinal = TextUtils.ellipsize(messageString, currentMessagePaint, messageWidth - dp(12 + (thumbsCount * (thumbSize + 2) - 2) + 5), TextUtils.TruncateAt.END);
++                    final int width = Math.min(messageWidth, basePreviewWidth - dp(12 + (thumbsCount * (thumbSize + 2) - 2) + 5));
++                    messageStringFinal = TextUtils.ellipsize(messageString, currentMessagePaint, Math.max(0, width), TextUtils.TruncateAt.END);
+                 } else {
+-                    messageStringFinal = TextUtils.ellipsize(messageString, currentMessagePaint, messageWidth - dp(12), TextUtils.TruncateAt.END);
++                    messageStringFinal = TextUtils.ellipsize(messageString, currentMessagePaint, Math.max(0, Math.min(messageWidth, basePreviewWidth - dp(12))), TextUtils.TruncateAt.END);
+                 }
+             } else {
+                 messageStringFinal = messageString;
+@@ -2988,23 +3027,18 @@
+             }
+ 
+             Layout.Alignment align = isForum && LocaleController.isRTL ? Layout.Alignment.ALIGN_OPPOSITE : Layout.Alignment.ALIGN_NORMAL;
+-            if ((useForceThreeLines || SharedConfig.useThreeLinesLayout) && !hasTags()) {
+-                if (thumbsCount > 0 && messageNameString != null) {
+-                    messageWidth += dp(5);
+-                }
++            if (messageWidth == 0) {
++                messageLayout = null;
++            } else if (wrapsPreview) {
+                 messageLayout = StaticLayoutEx.createStaticLayout(messageStringFinal, currentMessagePaint, messageWidth, align, 1.0f, dp(1), false, TextUtils.TruncateAt.END, messageWidth, messageNameString != null ? 1 : 2);
+             } else {
+-                if (thumbsCount > 0) {
+-                    messageWidth += dp((thumbsCount * (thumbSize + 2) - 2) + 5);
+-                    if (LocaleController.isRTL && !isForumCell()) {
+-                        messageLeft -= dp((thumbsCount * (thumbSize + 2) - 2) + 5);
+-                    }
+-                }
+                 messageLayout = new StaticLayout(messageStringFinal, currentMessagePaint, messageWidth, align, 1.0f, 0.0f, false);
+             }
+             spoilersPool.addAll(spoilers);
+             spoilers.clear();
+-            SpoilerEffect.addSpoilers(this, messageLayout, -2, -2, spoilersPool, spoilers);
++            if (messageLayout != null) {
++                SpoilerEffect.addSpoilers(this, messageLayout, -2, -2, spoilersPool, spoilers);
++            }
+         } catch (Exception e) {
+             messageLayout = null;
+             FileLog.e(e);
+@@ -3076,7 +3110,7 @@
+                         left = typingLayout.getLineLeft(a);
+                         if (left == 0) {
+                             widthpx = Math.ceil(typingLayout.getLineWidth(a));
+-                            w = Math.min(w, (int) (messageWidth - widthpx));
++                            w = Math.min(w, (int) (typingLayout.getWidth() - widthpx));
+                         } else {
+                             w = 0;
+                             break;
+@@ -3091,8 +3125,8 @@
+                 left = messageNameLayout.getLineLeft(0);
+                 if (left == 0) {
+                     widthpx = Math.ceil(messageNameLayout.getLineWidth(0));
+-                    if (widthpx < messageWidth) {
+-                        messageNameLeft += (messageWidth - widthpx);
++                    if (widthpx < messageNameLayout.getWidth()) {
++                        messageNameLeft += (messageNameLayout.getWidth() - widthpx);
+                     }
+                 }
+             }
+@@ -4514,6 +4548,7 @@
+                     Theme.dialogs_messageNamePaint.setColor(Theme.dialogs_messageNamePaint.linkColor = Theme.getColor(Theme.key_chats_nameMessage_threeLines, resourcesProvider));
+                 }
+                 canvas.save();
++                clipPreviewAtBadge(canvas);
+                 canvas.translate(messageNameLeft, messageNameTop);
+                 try {
+                     SpoilerEffect.layoutDrawMaybe(messageNameLayout, canvas);
+@@ -4547,6 +4582,7 @@
+                 }
+                 if (updateHelper.typingProgres != 1f) {
+                     canvas.save();
++                    clipPreviewAtBadge(canvas);
+                     canvas.translate(messageLeft, top);
+                     int oldAlpha = messageLayout.getPaint().getAlpha();
+                     messageLayout.getPaint().setAlpha((int) (oldAlpha * (1f - updateHelper.typingProgres)));
+@@ -4583,6 +4619,7 @@
+                 if ((!(useForceThreeLines || SharedConfig.useThreeLinesLayout) || isForumCell()) && hasTags()) {
+                     top -= dp(isForumCell() ? 10 : 11);
+                 }
++                clipPreviewAtBadge(canvas);
+                 canvas.translate(typingLeft, top);
+                 if (typingLayout != null && updateHelper.typingProgres > 0) {
+                     int oldAlpha = typingLayout.getPaint().getAlpha();
+@@ -4642,7 +4679,7 @@
+                     canvasButton.setColor(ColorUtils.setAlphaComponent(currentMessagePaint.getColor(), Theme.isCurrentThemeDark() ? 36 : 26));
+                     if (!buttonCreated) {
+                         canvasButton.rewind();
+-                        if (topMessageTopicEndIndex != topMessageTopicStartIndex && topMessageTopicEndIndex > 0) {
++                        if (messageLayout != null && topMessageTopicEndIndex != topMessageTopicStartIndex && topMessageTopicEndIndex > 0) {
+                             float top = messageTop;
+                             if ((!(useForceThreeLines || SharedConfig.useThreeLinesLayout) || isForumCell()) && hasTags()) {
+                                 top -= dp(isForumCell() ? 10 : 11);
+@@ -4667,6 +4704,7 @@
+                 }
+ 
+ 
++                clipPreviewAtBadge(canvas);
+                 canvas.translate(buttonLeft, buttonTop);
+                 if (!spoilers2.isEmpty()) {
+                     try {
+@@ -4876,10 +4914,7 @@
+                         canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, paint);
+                         Theme.dialogs_countTextPaint2.setAlpha((int) ((1.0f - reorderIconProgress) * 255));
+ 
+-                        canvas.save();
+-                        canvas.translate(mentionLeft + dp(BADGE_TEXT_PADDING), countTop + dp(4));
+-                        mentionLayout.draw(canvas);
+-                        canvas.restore();
++                        drawBadgeLabel(canvas, mentionLayout, rect, 0);
+                     } else {
+                         final Drawable drawable = Theme.dialogs_mentionDrawable;
+ 
+@@ -5567,6 +5602,40 @@
+         return needInvalidate;
+     }
+ 
++    private static void drawBadgeLabel(Canvas canvas, StaticLayout label, RectF pill, float offsetY) {
++        canvas.save();
++        canvas.clipRect(pill);
++        canvas.translate(
++                DialogPreviewGeometry.centeredOrigin(pill.left, pill.width(), label.getWidth()),
++                DialogPreviewGeometry.centeredOrigin(pill.top, pill.height(), label.getHeight()) + offsetY);
++        label.draw(canvas);
++        canvas.restore();
++    }
++
++    private void includePreviewBadge(int left, int width, boolean rtl) {
++        previewBadgeEdge = DialogPreviewGeometry.nearestEdge(previewBadgeEdge, left, width, rtl);
++    }
++
++    private int previewLeft(int left, boolean rtl) {
++        return DialogPreviewGeometry.fitLeft(left, previewBadgeEdge, dp(3), rtl);
++    }
++
++    private int previewWidth(int left, int width, boolean rtl) {
++        return DialogPreviewGeometry.fitWidth(left, width, previewBadgeEdge, dp(3), rtl);
++    }
++
++    private void clipPreviewAtBadge(Canvas canvas) {
++        if (previewBadgeEdge == DialogPreviewGeometry.NO_BADGE) {
++            return;
++        }
++        // Replacement spans and emoji draw themselves; don't let their overhang reach the pill.
++        if (LocaleController.isRTL) {
++            canvas.clipRect(previewBadgeEdge + dp(3), 0, getWidth(), getHeight());
++        } else {
++            canvas.clipRect(0, 0, previewBadgeEdge - dp(3), getHeight());
++        }
++    }
++
+     private void drawCounter(Canvas canvas, boolean drawCounterMuted, int countTop, int countLeftLocal, int countLeftOld, float globalScale, boolean outline) {
+         final boolean drawBubble = isForumCell() || isFolderCell();
+         if (drawCount && drawCount2 || countChangeProgress != 1f) {
+@@ -5642,10 +5711,7 @@
+                     }
+                 }
+                 if (drawLayout != null) {
+-                    canvas.save();
+-                    canvas.translate(countLeftLocal + dp(BADGE_TEXT_PADDING), countTop + dpf2(3));
+-                    drawLayout.draw(canvas);
+-                    canvas.restore();
++                    drawBadgeLabel(canvas, drawLayout, rect, 0);
+                 }
+ 
+                 canvas.restoreToCount(restoreToCount);
+@@ -5694,32 +5760,20 @@
+                     }
+                 }
+                 if (countAnimationStableLayout != null) {
+-                    canvas.save();
+-                    canvas.translate(countLeft + dpf2(BADGE_TEXT_PADDING),  countTop + dpf2(3f));
+-                    countAnimationStableLayout.draw(canvas);
+-                    canvas.restore();
++                    drawBadgeLabel(canvas, countAnimationStableLayout, rect, 0);
+                 }
+ 
+                 int textAlpha = Theme.dialogs_countTextPaint2.getAlpha();
+                 Theme.dialogs_countTextPaint2.setAlpha((int) (textAlpha * progressHalf));
+                 if (countAnimationInLayout != null) {
+-                    canvas.save();
+-                    canvas.translate(countLeft + dpf2(BADGE_TEXT_PADDING),  (countAnimationIncrement ? dp(BADGE_GAP) : -dp(BADGE_GAP)) * (1f - progressHalf) + countTop + dpf2(3f));
+-                    countAnimationInLayout.draw(canvas);
+-                    canvas.restore();
++                    drawBadgeLabel(canvas, countAnimationInLayout, rect, (countAnimationIncrement ? dp(BADGE_GAP) : -dp(BADGE_GAP)) * (1f - progressHalf));
+                 } else if (countLayout != null) {
+-                    canvas.save();
+-                    canvas.translate(countLeft + dpf2(BADGE_TEXT_PADDING),  (countAnimationIncrement ? dp(BADGE_GAP) : -dp(BADGE_GAP)) * (1f - progressHalf) + countTop + dpf2(3f));
+-                    countLayout.draw(canvas);
+-                    canvas.restore();
++                    drawBadgeLabel(canvas, countLayout, rect, (countAnimationIncrement ? dp(BADGE_GAP) : -dp(BADGE_GAP)) * (1f - progressHalf));
+                 }
+ 
+                 if (countOldLayout != null) {
+                     Theme.dialogs_countTextPaint2.setAlpha((int) (textAlpha * (1f - progressHalf)));
+-                    canvas.save();
+-                    canvas.translate(countLeft + dpf2(BADGE_TEXT_PADDING), (countAnimationIncrement ? -dp(BADGE_GAP) : dp(BADGE_GAP)) * progressHalf + countTop + dpf2(3f));
+-                    countOldLayout.draw(canvas);
+-                    canvas.restore();
++                    drawBadgeLabel(canvas, countOldLayout, rect, (countAnimationIncrement ? -dp(BADGE_GAP) : dp(BADGE_GAP)) * progressHalf);
+                 }
+                 Theme.dialogs_countTextPaint2.setAlpha(textAlpha);
+                 canvas.restore();
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogPreviewGeometry.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogPreviewGeometry.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogPreviewGeometry.java
+@@ -0,0 +1,34 @@
++package org.telegram.ui.Cells;
++
++/** Pixel geometry for preview text sharing a row with trailing status pills. */
++final class DialogPreviewGeometry {
++    static final int NO_BADGE = Integer.MIN_VALUE;
++
++    private DialogPreviewGeometry() {}
++
++    static int nearestEdge(int current, int badgeLeft, int badgeWidth, boolean rtl) {
++        int edge = rtl ? badgeLeft + badgeWidth : badgeLeft;
++        if (current == NO_BADGE) {
++            return edge;
++        }
++        return rtl ? Math.max(current, edge) : Math.min(current, edge);
++    }
++
++    static int fitLeft(int left, int edge, int gap, boolean rtl) {
++        return rtl && edge != NO_BADGE ? Math.max(left, edge + gap) : left;
++    }
++
++    static int fitWidth(int left, int preferredWidth, int edge, int gap, boolean rtl) {
++        if (edge == NO_BADGE) {
++            return Math.max(0, preferredWidth);
++        }
++        int available = rtl
++                ? left + preferredWidth - fitLeft(left, edge, gap, true)
++                : Math.min(preferredWidth, edge - gap - left);
++        return Math.max(0, available);
++    }
++
++    static float centeredOrigin(float start, float available, float content) {
++        return start + (available - content) / 2f;
++    }
++}
+diff --git a/Tools/safegram-tests/DialogPreviewGeometryTest.java b/Tools/safegram-tests/DialogPreviewGeometryTest.java
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram-tests/DialogPreviewGeometryTest.java
+@@ -0,0 +1,77 @@
++package org.telegram.ui.Cells;
++
++public final class DialogPreviewGeometryTest {
++    private static int checks;
++
++    public static void main(String[] args) {
++        int absent = DialogPreviewGeometry.NO_BADGE;
++        // Exact reproducer from DialogCell's 320dp/1x 3-line thumbnail preview.
++        int edge = DialogPreviewGeometry.nearestEdge(absent, 283, 21, false);
++        check(78 + 207 > edge);
++        eq(280, 78 + DialogPreviewGeometry.fitWidth(78, 207, edge, 3, false));
++
++        for (float density : new float[]{1, 1.25f, 1.5f, 2, 2.625f, 3, 3.5f, 4}) {
++            for (int viewport : new int[]{240, 320, 360, 411, 720}) {
++                for (float fontScale : new float[]{.85f, 1, 1.15f, 1.3f, 1.5f, 2}) {
++                    int gap = dp(density, 3);
++                    int viewportPx = dp(density, viewport);
++                    int startPadding = dp(density, 76);
++                    // Vary measured status width (including wide localized glyphs and enlarged text).
++                    // The app's current paint sizing policy is unchanged by this geometry.
++                    for (int count : new int[]{0, 1, 2, 4, 8, 10}) {
++                        for (int badgeCount = 0; badgeCount <= 5; badgeCount++) {
++                            int ltrEdge = absent, rtlEdge = absent;
++                            int used = dp(density, 15.666f);
++                            for (int badge = 0; badge < badgeCount; badge++) {
++                                int size = dp(density, badge == 0 ? Math.max(20.666f, count * (7 * fontScale) + 12.666f) : badge == 4 ? 28 : 20.666f);
++                                ltrEdge = DialogPreviewGeometry.nearestEdge(ltrEdge, viewportPx - used - size, size, false);
++                                rtlEdge = DialogPreviewGeometry.nearestEdge(rtlEdge, used, size, true);
++                                used += size + dp(density, 4);
++                            }
++                            int desired = dp(density, 215);
++                            int rtlStart = viewportPx - startPadding - desired;
++                            int ltrWidth = DialogPreviewGeometry.fitWidth(startPadding, desired, ltrEdge, gap, false);
++                            int rtlWidth = DialogPreviewGeometry.fitWidth(rtlStart, desired, rtlEdge, gap, true);
++                            eq(ltrWidth, rtlWidth);
++                            eq(startPadding, DialogPreviewGeometry.fitLeft(startPadding, ltrEdge, gap, false));
++                            check(ltrWidth >= 0 && ltrWidth <= desired);
++                            if (badgeCount == 0) {
++                                eq(desired, ltrWidth);
++                                eq(rtlStart, DialogPreviewGeometry.fitLeft(rtlStart, rtlEdge, gap, true));
++                            } else if (ltrWidth > 0) {
++                                check(startPadding + ltrWidth + gap <= ltrEdge);
++                                check(DialogPreviewGeometry.fitLeft(rtlStart, rtlEdge, gap, true) >= rtlEdge + gap);
++                                check(ltrWidth == desired || startPadding + ltrWidth + gap == ltrEdge);
++                            }
++                        }
++                    }
++                }
++            }
++        }
++        eq(0, DialogPreviewGeometry.fitWidth(100, -10, absent, 3, false));
++        eq(0, DialogPreviewGeometry.fitWidth(100, -10, absent, 3, true));
++        eq(0, DialogPreviewGeometry.fitWidth(100, 20, 80, 3, false));
++        eq(0, DialogPreviewGeometry.fitWidth(100, 20, 120, 3, true));
++        for (int height : new int[]{15, 21, 42, 49}) {
++            for (int label : new int[]{10, 13, 17, 21, 28, 34}) {
++                float t = DialogPreviewGeometry.centeredOrigin(100, height, label);
++                check(t + label / 2f == 100 + height / 2f);
++            }
++        }
++        System.out.println(checks + " chat-preview and badge geometry checks passed");
++    }
++
++    private static int dp(float density, float value) {
++        return (int) Math.ceil(density * value);
++    }
++
++    private static void eq(int expected, int actual) {
++        if (expected != actual) throw new AssertionError("Expected " + expected + ", got " + actual);
++        checks++;
++    }
++
++    private static void check(boolean value) {
++        if (!value) throw new AssertionError("Invalid layout geometry");
++        checks++;
++    }
++}
