@@ -29,6 +29,12 @@ jobs:
           for suite in VisualPolicyTest SafeDraftToolsTest SafeVisualCapabilitiesTest; do
             "$JAVA_HOME_17_X64/bin/java" -ea -cp "$RUNNER_TEMP/safegram-check" "io.safegram.plugins.$suite"
           done
+          "$JAVA_HOME_17_X64/bin/javac" -d "$RUNNER_TEMP/safegram-check" \
+            TMessagesProj/src/main/java/io/safegram/SafeGramInteractionPolicy.java \
+            TMessagesProj/src/main/java/io/safegram/player/SleepTimerState.java \
+            Tools/safegram/{InteractionPolicyTest,SleepTimerStateTest}.java
+          "$JAVA_HOME_17_X64/bin/java" -ea -cp "$RUNNER_TEMP/safegram-check" io.safegram.InteractionPolicyTest
+          "$JAVA_HOME_17_X64/bin/java" -ea -cp "$RUNNER_TEMP/safegram-check" io.safegram.player.SleepTimerStateTest
   apk:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Build sealed SafeGram ARM64 test APK'))
     needs: check

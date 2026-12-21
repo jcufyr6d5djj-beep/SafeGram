@@ -1,0 +1,282 @@
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/player/MusicPlayerSheet.java
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/player/MusicPlayerSheet.java
+@@ -119,6 +119,9 @@
+ import org.telegram.ui.Components.SpeedIconDrawable;
+ import org.telegram.ui.LaunchActivity;
+ import org.telegram.ui.Stories.recorder.HintView2;
++
++import io.safegram.SafeGramStrings;
++import io.safegram.player.MusicSleepTimer;
+ 
+ import java.io.File;
+ import java.util.ArrayList;
+@@ -1218,6 +1221,9 @@
+                 o.getLast().setRightIcon(R.drawable.msg_arrowright);
+             }
+         }
++        if (MusicSleepTimer.canStart(currentAccount) || MusicSleepTimer.selectedMinutes(currentAccount) != 0) {
++            addSleepTimer(o);
++        }
+         o.add(R.drawable.msg_settings, getString(R.string.PlayerSettings), () -> {
+             o.dismiss();
+             openSettings();
+@@ -1230,6 +1236,36 @@
+         o.setOnTopOfScrim();
+         o.translate(0, -getMenuPadding().top);
+         o.show();
++    }
++
++    private void addSleepTimer(ItemOptions menu) {
++        final ItemOptions choices = menu.makeSwipeback();
++        final int selected = MusicSleepTimer.selectedMinutes(currentAccount);
++        final int remaining = MusicSleepTimer.remainingMinutes(currentAccount);
++        choices.add(R.drawable.ic_ab_back, SafeGramStrings.text(R.string.SafeGramSleepTimer), menu::closeSwipeback);
++        choices.addGap();
++        for (int minutes : new int[] {15, 30, 60}) {
++            choices.addChecked(selected == minutes,
++                    SafeGramStrings.format(R.string.SafeGramSleepTimerMinutes, minutes), () -> {
++                menu.dismiss();
++                final boolean applied = MusicSleepTimer.start(currentAccount, minutes);
++                bulletins().createSimpleBulletin(R.raw.info, applied
++                        ? SafeGramStrings.format(R.string.SafeGramSleepTimerSet, minutes)
++                        : SafeGramStrings.text(R.string.SafeGramSleepTimerPlayLocal)).show();
++            });
++        }
++        choices.addChecked(selected == 0, SafeGramStrings.text(R.string.SafeGramSleepTimerOff), () -> {
++            menu.dismiss();
++            if (MusicSleepTimer.cancel(currentAccount)) {
++                bulletins().createSimpleBulletin(R.raw.info, SafeGramStrings.text(R.string.SafeGramSleepTimerCanceled)).show();
++            }
++        });
++        menu.add(R.drawable.msg_stories_timer, remaining > 0
++                ? SafeGramStrings.format(R.string.SafeGramSleepTimerRemaining, remaining)
++                : SafeGramStrings.text(R.string.SafeGramSleepTimer), () -> menu.openSwipeback(choices));
++        if (menu.getLast() != null) {
++            menu.getLast().setRightIcon(R.drawable.msg_arrowright);
++        }
+     }
+ 
+     private ItemOptions buildDetailsOptions(ItemOptions o, MessageObject messageObject) {
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/player/SleepTimerState.java
+@@ -0,0 +1,50 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.player;
++
++/** Process-local, monotonic timer state. The Android adapter owns all playback decisions. */
++final class SleepTimerState {
++    static final long MINUTE_MS = 60_000L;
++
++    static final class Ticket {
++        final int account;
++        final long userId;
++        final int minutes;
++        final long deadlineMs;
++
++        private Ticket(int account, long userId, int minutes, long deadlineMs) {
++            this.account = account;
++            this.userId = userId;
++            this.minutes = minutes;
++            this.deadlineMs = deadlineMs;
++        }
++    }
++
++    private Ticket active;
++
++    Ticket arm(int account, long userId, int minutes, long nowMs) {
++        if (account < 0 || userId <= 0 || (minutes != 15 && minutes != 30 && minutes != 60)
++                || nowMs < 0 || nowMs > Long.MAX_VALUE - minutes * MINUTE_MS) return null;
++        active = new Ticket(account, userId, minutes, nowMs + minutes * MINUTE_MS);
++        return active;
++    }
++
++    Ticket forOwner(int account, long userId) {
++        return active != null && active.account == account && active.userId == userId ? active : null;
++    }
++
++    boolean cancel(int account, long userId) {
++        if (forOwner(account, userId) == null) return false;
++        active = null;
++        return true;
++    }
++
++    long remainingMs(Ticket ticket, long nowMs) {
++        return ticket != null && active == ticket ? Math.max(0L, ticket.deadlineMs - nowMs) : 0L;
++    }
++
++    boolean claimAtDeadline(Ticket ticket, long nowMs) {
++        if (ticket == null || active != ticket || nowMs < ticket.deadlineMs) return false;
++        active = null;
++        return true;
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/player/MusicSleepTimer.java
+@@ -0,0 +1,94 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.player;
++
++import android.os.Handler;
++import android.os.Looper;
++import android.os.SystemClock;
++import org.telegram.messenger.MediaController;
++import org.telegram.messenger.MessageObject;
++import org.telegram.messenger.UserConfig;
++import org.telegram.messenger.voip.VoIPService;
++import org.telegram.ui.CastSync;
++
++/** Explicit, process-local timer for only the active account's local music player. */
++public final class MusicSleepTimer {
++    private static final SleepTimerState STATE = new SleepTimerState();
++    private static final Handler MAIN = new Handler(Looper.getMainLooper());
++    private static Runnable pending;
++
++    private MusicSleepTimer() {}
++
++    private static long currentOwner(int account) {
++        return account == UserConfig.selectedAccount && UserConfig.isValidAccount(account)
++                ? UserConfig.getInstance(account).getClientUserId() : 0L;
++    }
++
++    private static boolean isMainThread() {
++        return Looper.myLooper() == Looper.getMainLooper();
++    }
++
++    private static MessageObject eligibleMusic(MediaController player, int account) {
++        final MessageObject current = player.getPlayingMessageObject();
++        return current != null && current.currentAccount == account && current.isMusic()
++                && !current.isVoice() && !current.isRoundVideo() && !current.isVideo()
++                && player.isPlayingMessage(current) && !player.isMessagePaused()
++                && VoIPService.getSharedInstance() == null && !CastSync.isActive() ? current : null;
++    }
++
++    public static boolean canStart(int account) {
++        return isMainThread() && currentOwner(account) > 0L
++                && eligibleMusic(MediaController.getInstance(), account) != null;
++    }
++
++    public static int remainingMinutes(int account) {
++        if (!isMainThread()) return 0;
++        final SleepTimerState.Ticket ticket = STATE.forOwner(account, currentOwner(account));
++        return (int) ((STATE.remainingMs(ticket, SystemClock.elapsedRealtime()) + SleepTimerState.MINUTE_MS - 1)
++                / SleepTimerState.MINUTE_MS);
++    }
++
++    public static int selectedMinutes(int account) {
++        if (remainingMinutes(account) == 0) return 0;
++        final SleepTimerState.Ticket ticket = STATE.forOwner(account, currentOwner(account));
++        return ticket == null ? 0 : ticket.minutes;
++    }
++
++    public static boolean start(int account, int minutes) {
++        if (!canStart(account)) return false;
++        final long now = SystemClock.elapsedRealtime();
++        final SleepTimerState.Ticket ticket = STATE.arm(account, currentOwner(account), minutes, now);
++        if (ticket == null) return false;
++        clearCallback();
++        pending = new Runnable() {
++            @Override public void run() {
++                if (pending != this) return;
++                final long now = SystemClock.elapsedRealtime();
++                final long remaining = STATE.remainingMs(ticket, now);
++                if (remaining > 0) {
++                    MAIN.postDelayed(this, remaining);
++                    return;
++                }
++                pending = null;
++                if (!STATE.claimAtDeadline(ticket, now) || currentOwner(ticket.account) != ticket.userId) return;
++                final MediaController player = MediaController.getInstance();
++                final MessageObject current = eligibleMusic(player, ticket.account);
++                // Immediate pause, not a fade callback that could affect a later player.
++                if (current != null) player.pauseMessage(current, false);
++            }
++        };
++        MAIN.postDelayed(pending, STATE.remainingMs(ticket, now));
++        return true;
++    }
++
++    public static boolean cancel(int account) {
++        if (!isMainThread() || !STATE.cancel(account, currentOwner(account))) return false;
++        clearCallback();
++        return true;
++    }
++
++    private static void clearCallback() {
++        if (pending == null) return;
++        MAIN.removeCallbacks(pending);
++        pending = null;
++    }
++}
+--- /dev/null
++++ b/Tools/safegram/SleepTimerStateTest.java
+@@ -0,0 +1,44 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.player;
++
++public final class SleepTimerStateTest {
++    private static int checks;
++    private static void check(boolean pass) {
++        checks++;
++        if (!pass) throw new AssertionError("Check " + checks);
++    }
++
++    public static void main(String[] args) {
++        final SleepTimerState state = new SleepTimerState();
++        final long now = 123L;
++        final long user = 7L;
++        check(state.arm(-1, user, 15, now) == null);
++        check(state.arm(0, -1, 15, now) == null);
++        check(state.arm(0, 0, 15, now) == null);
++        check(state.arm(0, user, 0, now) == null);
++        check(state.arm(0, user, 16, now) == null);
++        check(state.arm(0, user, 60, -1) == null);
++        check(state.arm(0, user, 60, Long.MAX_VALUE) == null);
++        final SleepTimerState.Ticket first = state.arm(0, user, 15, now);
++        check(first != null);
++        check(first.deadlineMs == now + 15 * SleepTimerState.MINUTE_MS);
++        check(state.remainingMs(first, now) == 15 * SleepTimerState.MINUTE_MS);
++        check(state.forOwner(1, user) == null);
++        check(state.forOwner(0, user + 1) == null);
++        check(!state.cancel(0, user + 1));
++        check(!state.claimAtDeadline(first, first.deadlineMs - 1));
++        check(state.remainingMs(first, first.deadlineMs - 1) == 1);
++        final SleepTimerState.Ticket second = state.arm(1, user + 1, 30, now);
++        check(state.remainingMs(first, now) == 0);
++        check(!state.claimAtDeadline(first, second.deadlineMs));
++        check(!state.cancel(0, user));
++        check(state.forOwner(1, user + 1) == second);
++        check(state.claimAtDeadline(second, second.deadlineMs));
++        check(!state.claimAtDeadline(second, second.deadlineMs));
++        final SleepTimerState.Ticket third = state.arm(1, user + 1, 60, now);
++        check(state.cancel(1, user + 1));
++        check(!state.claimAtDeadline(third, third.deadlineMs));
++        check(state.forOwner(1, user + 1) == null);
++        System.out.println("Music sleep timer: " + checks + " checks passed.");
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_sleep_timer.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramSleepTimer">Sleep timer</string>
++    <string name="SafeGramSleepTimerRemaining">Sleep timer · %1$d min</string>
++    <string name="SafeGramSleepTimerMinutes">%1$d min</string>
++    <string name="SafeGramSleepTimerOff">Off</string>
++    <string name="SafeGramSleepTimerSet">Music pauses in %1$d min</string>
++    <string name="SafeGramSleepTimerCanceled">Sleep timer off</string>
++    <string name="SafeGramSleepTimerPlayLocal">Start local music in this account first</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_sleep_timer.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramSleepTimer">Таймер сна</string>
++    <string name="SafeGramSleepTimerRemaining">Таймер сна · %1$d мин</string>
++    <string name="SafeGramSleepTimerMinutes">%1$d мин</string>
++    <string name="SafeGramSleepTimerOff">Выкл.</string>
++    <string name="SafeGramSleepTimerSet">Пауза через %1$d мин</string>
++    <string name="SafeGramSleepTimerCanceled">Таймер сна выключен</string>
++    <string name="SafeGramSleepTimerPlayLocal">Сначала включите музыку на этом устройстве в текущем аккаунте</string>
++</resources>
