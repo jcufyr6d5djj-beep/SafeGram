@@ -1,0 +1,145 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/SharedDocumentCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/SharedDocumentCell.java
+index ebbaf22..7dcff65 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/SharedDocumentCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/SharedDocumentCell.java
+@@ -103,6 +103,7 @@ public class SharedDocumentCell extends FrameLayout implements Theme.Colorable,
+     private final Theme.ResourcesProvider resourcesProvider;
+     FlickerLoadingView globalGradientView;
+     private long downloadedSize;
++    private String observedDownloadName;
+     boolean showReorderIcon;
+     float showReorderIconProgress;
+ 
+@@ -403,10 +404,6 @@ public class SharedDocumentCell extends FrameLayout implements Theme.Colorable,
+         message = messageObject;
+         loaded = false;
+         loading = false;
+-        if (!animated) {
+-            downloadedSize = 0;
+-        }
+-
+         TLRPC.Document document = messageObject.getDocument();
+         if (document != null) {
+             int idx;
+@@ -481,8 +478,6 @@ public class SharedDocumentCell extends FrameLayout implements Theme.Colorable,
+                     thumbImageView.setImage(ImageLocation.getForDocument(bigthumb, document), "40_40", ImageLocation.getForDocument(thumb, document), "40_40_b", null, 0, 1, messageObject);
+                 }
+             }
+-            updateDateView();
+-
+             if (messageObject.hasHighlightedWords() && !TextUtils.isEmpty(message.messageOwner.message)) {
+                 String str = message.messageOwner.message.replace("\n", " ").replaceAll(" +", " ").trim();
+                 caption = AndroidUtilities.highlightText(str, message.highlightedWords, resourcesProvider);
+@@ -520,12 +515,12 @@ public class SharedDocumentCell extends FrameLayout implements Theme.Colorable,
+             return;
+         }
+         long date = (long) message.messageOwner.date * 1000;
+-        String fileSize = null;
+-        if (downloadedSize == 0) {
+-            fileSize = AndroidUtilities.formatFileSize(message.getDocument().size);
+-        } else {
+-            fileSize = String.format(Locale.ENGLISH, "%s / %s", AndroidUtilities.formatFileSize(downloadedSize), AndroidUtilities.formatFileSize(message.getDocument().size));
+-        }
++        final long documentSize = message.getDocument().size;
++        final long displayedSize = Math.min(downloadedSize, documentSize);
++        final String totalSizeText = AndroidUtilities.formatFileSize(documentSize);
++        final String fileSize = displayedSize > 0
++                ? String.format(Locale.ENGLISH, "%s / %s", AndroidUtilities.formatFileSize(displayedSize), totalSizeText)
++                : totalSizeText;
+         if (viewType == VIEW_TYPE_GLOBAL_SEARCH) {
+             CharSequence fromName = FilteredSearchView.createFromInfoString(message, true, 2, dateTextView.getPaint());
+ 
+@@ -548,6 +543,9 @@ public class SharedDocumentCell extends FrameLayout implements Theme.Colorable,
+             transition.setInterpolator(CubicBezierInterpolator.DEFAULT);
+             TransitionManager.beginDelayedTransition(this, transition);
+         }
++        // Rebuild the byte counter from the current row, even when its holder is reused.
++        observedDownloadName = null;
++        downloadedSize = 0;
+         if (message != null && message.messageOwner.media != null) {
+             loaded = false;
+             if (message.attachPathExists || message.mediaExists || !drawDownloadIcon) {
+@@ -569,6 +567,7 @@ public class SharedDocumentCell extends FrameLayout implements Theme.Colorable,
+                 DownloadController.getInstance(currentAccount).removeLoadingFileObserver(this);
+             } else {
+                 String fileName = FileLoader.getAttachFileName(message.getDocument());
++                observedDownloadName = fileName;
+                 DownloadController.getInstance(currentAccount).addLoadingFileObserver(fileName, message, this);
+                 loading = FileLoader.getInstance(currentAccount).isLoadingFile(fileName);
+                 statusImageView.setVisibility(VISIBLE);
+@@ -592,11 +591,8 @@ public class SharedDocumentCell extends FrameLayout implements Theme.Colorable,
+                     } else {
+                         progressView.setVisibility(VISIBLE);
+                     }
+-                    Float progress = ImageLoader.getInstance().getFileProgress(fileName);
+-                    if (progress == null) {
+-                        progress = 0.0f;
+-                    }
+-                    progressView.setProgress(progress, false);
++                    long[] progress = ImageLoader.getInstance().getFileProgressSizes(fileName);
++                    updateDownloadReadout(progress == null ? 0 : progress[0], progress == null ? 0 : progress[1], false);
+                 } else {
+                     if (animated) {
+                         progressView.hide();
+@@ -623,6 +619,16 @@ public class SharedDocumentCell extends FrameLayout implements Theme.Colorable,
+             }
+             DownloadController.getInstance(currentAccount).removeLoadingFileObserver(this);
+         }
++        updateDateView();
++    }
++
++    private boolean isObservedDownload(String name) {
++        return !TextUtils.isEmpty(name) && TextUtils.equals(observedDownloadName, name);
++    }
++
++    private void updateDownloadReadout(long bytes, long totalBytes, boolean animated) {
++        downloadedSize = bytes > 0 && totalBytes > 0 ? Math.min(bytes, totalBytes) : 0;
++        progressView.setProgress(downloadedSize > 0 ? downloadedSize / (float) totalBytes : 0f, animated);
+     }
+ 
+     public MessageObject getMessage() {
+@@ -689,30 +695,35 @@ public class SharedDocumentCell extends FrameLayout implements Theme.Colorable,
+ 
+     @Override
+     public void onFailedDownload(String name, boolean canceled) {
+-        updateFileExistIcon(true);
+-        downloadedSize = 0;
+-        updateDateView();
++        if (isObservedDownload(name)) {
++            updateFileExistIcon(true);
++        }
+     }
+ 
+     @Override
+     public void onSuccessDownload(String name) {
++        if (!isObservedDownload(name)) {
++            return;
++        }
+         progressView.setProgress(1f, true);
+         if (message != null && SvgDocumentPreview.setThumbnail(thumbImageView.getImageReceiver(), message, null, null, message.strippedThumb)) {
+             thumbImageView.setVisibility(VISIBLE);
+         }
+         updateFileExistIcon(true);
+-        downloadedSize = 0;
+-        updateDateView();
+     }
+ 
+     @Override
+     public void onProgressDownload(String fileName, long downloadedSize, long totalSize) {
+-        if (progressView.getVisibility() != VISIBLE) {
++        if (!isObservedDownload(fileName)) {
++            return;
++        }
++        if (!loading || progressView.getVisibility() != VISIBLE) {
+             updateFileExistIcon(true);
+         }
+-        this.downloadedSize = downloadedSize;
+-        updateDateView();
+-        progressView.setProgress(Math.min(1f, downloadedSize / (float) totalSize), true);
++        if (loading && isObservedDownload(fileName)) {
++            updateDownloadReadout(downloadedSize, totalSize, true);
++            updateDateView();
++        }
+     }
+ 
+     @Override

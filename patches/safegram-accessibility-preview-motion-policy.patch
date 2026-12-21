@@ -1,0 +1,244 @@
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/components/AppearanceMotion.kt b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/components/AppearanceMotion.kt
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/components/AppearanceMotion.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/components/AppearanceMotion.kt
+@@ -9,14 +9,29 @@
+ import android.view.accessibility.AccessibilityManager
+ 
+ internal object AppearanceMotion {
++    enum class Blocker { TOUCH_EXPLORATION, POWER_SAVE, ANDROID_ANIMATIONS, APP_ANIMATIONS }
++
++    fun blocker(animations: Boolean, touchExploration: Boolean, powerSave: Boolean, appAnimations: Boolean): Blocker? =
++        when {
++            touchExploration -> Blocker.TOUCH_EXPLORATION
++            powerSave -> Blocker.POWER_SAVE
++            !animations -> Blocker.ANDROID_ANIMATIONS
++            !appAnimations -> Blocker.APP_ANIMATIONS
++            else -> null
++        }
++
+     fun allowsPreviewMotion(animations: Boolean, touchExploration: Boolean, powerSave: Boolean) =
+-        animations && !touchExploration && !powerSave
++        blocker(animations, touchExploration, powerSave, appAnimations = true) == null
+ 
+-    @JvmStatic fun allowsPreviewMotion(context: Context): Boolean {
++    @JvmStatic fun allowsPreviewMotion(context: Context): Boolean =
++        blocker(context, appAnimations = true) == null
++
++    fun blocker(context: Context, appAnimations: Boolean): Blocker? {
+         val accessibility = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+         val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+         val animations = if (Build.VERSION.SDK_INT >= 26) ValueAnimator.areAnimatorsEnabled()
+         else Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0
+-        return allowsPreviewMotion(animations, accessibility?.isTouchExplorationEnabled == true, power?.isPowerSaveMode == true)
++        return blocker(animations, accessibility?.isTouchExplorationEnabled == true, power?.isPowerSaveMode == true,
++            appAnimations)
+     }
+ }
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AccessibilityPreviewActivity.kt b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AccessibilityPreviewActivity.kt
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AccessibilityPreviewActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AccessibilityPreviewActivity.kt
+@@ -10,22 +10,21 @@
+ import android.graphics.Typeface
+ import android.graphics.drawable.GradientDrawable
+ import android.graphics.drawable.RippleDrawable
+-import android.os.Build
+-import android.provider.Settings
+ import android.util.TypedValue
+ import android.view.Gravity
+ import android.view.View
+-import android.view.accessibility.AccessibilityManager
+ import android.widget.Button
+ import android.widget.LinearLayout
+ import android.widget.ScrollView
+ import android.widget.Switch
+ import android.widget.TextView
+ import androidx.core.view.ViewCompat
++import com.exteragram.messenger.preferences.appearance.components.AppearanceMotion
+ import io.safegram.SafeGramStrings.format as safeFormat
+ import io.safegram.SafeGramStrings.text as safeString
+ import org.telegram.messenger.AndroidUtilities
+ import org.telegram.messenger.R
++import org.telegram.messenger.SharedConfig
+ import org.telegram.ui.ActionBar.ActionBar
+ import org.telegram.ui.ActionBar.BaseFragment
+ import org.telegram.ui.ActionBar.Theme
+@@ -38,6 +37,7 @@
+     private var expanded = false
+     private var strongContrast = false
+     private var shift: ValueAnimator? = null
++    private var motionStatusView: TextView? = null
+ 
+     override fun createView(context: Context): View {
+         val title = safeString(R.string.safegram_accessibility_preview_title)
+@@ -114,6 +114,7 @@
+             visibility = View.GONE
+             ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
+         }
++        motionStatusView = motionStatus
+         content.addView(motionStatus, row(top = 8))
+ 
+         val root = object : ScrollView(context), Theme.Colorable {
+@@ -179,13 +180,11 @@
+             strongContrast = enabled
+             root.updateColors()
+         }
++        updateMotionStatus(motionStatus)
+         play.setOnClickListener {
+             shift?.cancel()
+-            if (!motionAllowed(context)) {
+-                motionStatus.visibility = View.VISIBLE
+-                motionStatus.text = safeString(R.string.safegram_accessibility_preview_motion_disabled)
+-            } else {
+-                motionStatus.visibility = View.GONE
++            shift = null
++            if (updateMotionStatus(motionStatus)) {
+                 // Move the bubble only. No focus moves, fades of text, layout shifts or repetition.
+                 shift = ValueAnimator.ofFloat(0f, -dp(4).toFloat(), 0f).apply {
+                     duration = 270
+@@ -205,6 +204,11 @@
+         return root
+     }
+ 
++    override fun onResume() {
++        super.onResume()
++        motionStatusView?.let { updateMotionStatus(it) }
++    }
++
+     override fun onPause() {
+         shift?.cancel()
+         shift = null
+@@ -214,17 +218,27 @@
+     override fun clearViews() {
+         shift?.cancel()
+         shift = null
++        motionStatusView = null
+         super.clearViews()
+     }
+ 
+-    private fun motionAllowed(context: Context): Boolean {
+-        val manager = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+-        val allowsMotion = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+-            ValueAnimator.areAnimatorsEnabled()
++    /** Refresh on return from Android settings and before each explicitly requested play. */
++    private fun updateMotionStatus(status: TextView): Boolean {
++        val reason = when (AppearanceMotion.blocker(status.context, SharedConfig.animationsEnabled())) {
++            AppearanceMotion.Blocker.TOUCH_EXPLORATION -> R.string.safegram_accessibility_preview_motion_touch
++            AppearanceMotion.Blocker.POWER_SAVE -> R.string.safegram_accessibility_preview_motion_power
++            AppearanceMotion.Blocker.ANDROID_ANIMATIONS -> R.string.safegram_accessibility_preview_motion_android
++            AppearanceMotion.Blocker.APP_ANIMATIONS -> R.string.safegram_accessibility_preview_motion_app
++            null -> null
++        }
++        if (reason == null) {
++            status.visibility = View.GONE
+         } else {
+-            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
+-        }
+-        return AccessibilityPreviewStyle.mayAnimate(allowsMotion, manager?.isTouchExplorationEnabled == true)
++            val caption = safeString(reason)
++            if (status.text != caption) status.text = caption
++            status.visibility = View.VISIBLE
++        }
++        return reason == null
+     }
+ 
+     private fun contrastModeLabel(mode: AccessibilityPreviewStyle.ContrastMode): Int = when (mode) {
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AccessibilityPreviewStyle.kt b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AccessibilityPreviewStyle.kt
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AccessibilityPreviewStyle.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AccessibilityPreviewStyle.kt
+@@ -81,9 +81,6 @@
+         return (max(aa, bb) + 0.05) / (min(aa, bb) + 0.05)
+     }
+ 
+-    fun mayAnimate(platformEnabled: Boolean, touchExplorationEnabled: Boolean): Boolean =
+-        platformEnabled && !touchExplorationEnabled
+-
+     private fun blend(from: Int, to: Int, fraction: Double): Int {
+         fun channel(shift: Int): Int {
+             val a = from ushr shift and 255
+diff --git a/TMessagesProj/src/main/res/values/safegram_accessibility_preview.xml b/TMessagesProj/src/main/res/values/safegram_accessibility_preview.xml
+--- a/TMessagesProj/src/main/res/values/safegram_accessibility_preview.xml
++++ b/TMessagesProj/src/main/res/values/safegram_accessibility_preview.xml
+@@ -12,7 +12,10 @@
+     <string name="safegram_accessibility_preview_motion">Motion</string>
+     <string name="safegram_accessibility_preview_motion_hint">Play a single movement on the last bubble. There’s no looping animation.</string>
+     <string name="safegram_accessibility_preview_play">Play sample motion</string>
+-    <string name="safegram_accessibility_preview_motion_disabled">The sample is still because Android animations are off or touch exploration is on.</string>
++    <string name="safegram_accessibility_preview_motion_touch">The sample is still because touch exploration is on.</string>
++    <string name="safegram_accessibility_preview_motion_power">The sample is still because Battery Saver is on.</string>
++    <string name="safegram_accessibility_preview_motion_android">The sample is still because animations are off in Android.</string>
++    <string name="safegram_accessibility_preview_motion_app">The sample is still because animations are off in SafeGram.</string>
+     <string name="safegram_accessibility_preview_contrast_heading">Sample contrast</string>
+     <string name="safegram_accessibility_preview_contrast_values">Chat title: %1$.2f:1\nIncoming message: %2$.2f:1\nOutgoing message: %3$.2f:1</string>
+     <string name="safegram_accessibility_preview_contrast_scope">Measured on this sample only. This does not test your app theme.</string>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_accessibility_preview.xml b/TMessagesProj/src/main/res/values-ru/safegram_accessibility_preview.xml
+--- a/TMessagesProj/src/main/res/values-ru/safegram_accessibility_preview.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_accessibility_preview.xml
+@@ -12,7 +12,10 @@
+     <string name="safegram_accessibility_preview_motion">Движение</string>
+     <string name="safegram_accessibility_preview_motion_hint">Последнее сообщение слегка приподнимется. Анимация не повторяется сама.</string>
+     <string name="safegram_accessibility_preview_play">Показать движение</string>
+-    <string name="safegram_accessibility_preview_motion_disabled">Пример остаётся неподвижным: анимации Android выключены или включено сенсорное исследование.</string>
++    <string name="safegram_accessibility_preview_motion_touch">Пример неподвижен: включено сенсорное исследование экрана.</string>
++    <string name="safegram_accessibility_preview_motion_power">Пример неподвижен: включено энергосбережение.</string>
++    <string name="safegram_accessibility_preview_motion_android">Пример неподвижен: анимации отключены в Android.</string>
++    <string name="safegram_accessibility_preview_motion_app">Пример неподвижен: анимации отключены в SafeGram.</string>
+     <string name="safegram_accessibility_preview_contrast_heading">Контраст примера</string>
+     <string name="safegram_accessibility_preview_contrast_values">Заголовок чата: %1$.2f:1\nВходящее сообщение: %2$.2f:1\nИсходящее сообщение: %3$.2f:1</string>
+     <string name="safegram_accessibility_preview_contrast_scope">Измерение относится только к примеру. Это не проверка темы приложения.</string>
+diff --git a/Tools/safegram-tests/AccessibilityPreviewStyleTest.kt b/Tools/safegram-tests/AccessibilityPreviewStyleTest.kt
+--- a/Tools/safegram-tests/AccessibilityPreviewStyleTest.kt
++++ b/Tools/safegram-tests/AccessibilityPreviewStyleTest.kt
+@@ -17,12 +17,6 @@
+     check(expanded.sizeSp > thin.sizeSp)
+     check(expanded.extraLineDp > thin.extraLineDp)
+     check(expanded.letterSpacingEm > thin.letterSpacingEm)
+-
+-    for (platformEnabled in listOf(false, true)) {
+-        for (touchExploration in listOf(false, true)) {
+-            check(style.mayAnimate(platformEnabled, touchExploration) == (platformEnabled && !touchExploration))
+-        }
+-    }
+ 
+     val gray6 = 0xFF777777.toInt()
+     val gray8 = 0xFF888888.toInt()
+@@ -50,5 +44,5 @@
+     }
+     val random = Random(903)
+     repeat(1000) { checkThemes(random.nextInt(), random.nextInt(), random.nextInt()) }
+-    println("PASS: ${combinations} contrast modes, text spacing, opacity and all platform/accessibility motion combinations")
++    println("PASS: ${combinations} contrast modes, text spacing, and opacity")
+ }
+diff --git a/Tools/safegram-tests/AppearanceMotionPolicyTest.kt b/Tools/safegram-tests/AppearanceMotionPolicyTest.kt
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram-tests/AppearanceMotionPolicyTest.kt
+@@ -0,0 +1,29 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package com.exteragram.messenger.preferences.appearance.components
++
++/**
++ * The policy-only test does not call Android services. From the reconstructed source tree:
++ * kotlinc -classpath "$ANDROID_SDK_ROOT/platforms/android-37/android.jar" \
++ *     TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/components/AppearanceMotion.kt \
++ *     Tools/safegram-tests/AppearanceMotionPolicyTest.kt -include-runtime -d /tmp/safegram-motion-tests.jar
++ * java -cp "/tmp/safegram-motion-tests.jar:$ANDROID_SDK_ROOT/platforms/android-37/android.jar" \
++ *     com.exteragram.messenger.preferences.appearance.components.AppearanceMotionPolicyTestKt
++ */
++fun main() {
++    for (mask in 0..15) {
++        val system = mask and 1 != 0
++        val touch = mask and 2 != 0
++        val battery = mask and 4 != 0
++        val app = mask and 8 != 0
++        val expected = when {
++            touch -> AppearanceMotion.Blocker.TOUCH_EXPLORATION
++            battery -> AppearanceMotion.Blocker.POWER_SAVE
++            !system -> AppearanceMotion.Blocker.ANDROID_ANIMATIONS
++            !app -> AppearanceMotion.Blocker.APP_ANIMATIONS
++            else -> null
++        }
++        check(AppearanceMotion.blocker(system, touch, battery, app) == expected)
++        check(AppearanceMotion.allowsPreviewMotion(system, touch, battery) == (system && !touch && !battery))
++    }
++    println("PASS: 16 motion policy combinations and unchanged default preview rules")
++}

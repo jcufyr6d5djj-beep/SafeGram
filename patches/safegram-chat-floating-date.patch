@@ -1,0 +1,106 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatActionCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatActionCell.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatActionCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatActionCell.java
+@@ -92,6 +92,7 @@
+ import org.telegram.messenger.UserObject;
+ import org.telegram.messenger.Utilities;
+ import org.telegram.messenger.browser.Browser;
++import org.telegram.messenger.time.FastDateFormat;
+ import org.telegram.messenger.utils.DrawableUtils;
+ import org.telegram.messenger.utils.tlutils.TlUtils;
+ import org.telegram.tgnet.ConnectionsManager;
+@@ -164,6 +165,7 @@
+ import java.util.Map;
+ import java.util.Objects;
+ import java.util.Stack;
++import java.util.TimeZone;
+ import java.util.concurrent.TimeUnit;
+ import java.util.concurrent.atomic.AtomicReference;
+ 
+@@ -411,6 +413,7 @@
+ 
+     private MessageObject currentMessageObject;
+     private int customDate;
++    private CustomDateLabelCache customDateLabelCache;
+     private CharSequence customText;
+     private GiftSheet.CardBackground cardBackground;
+ 
+@@ -591,7 +594,14 @@
+     }
+ 
+     public void setCustomDate(int date, boolean scheduled, boolean inLayout) {
+-        if (customDate == date || customDate / 3600 == date / 3600) {
++        // Keep the target for a date-pill tap current independently of its rendered label.
++        customDate = date;
++        if (customDateLabelCache == null) {
++            customDateLabelCache = new CustomDateLabelCache();
++        }
++        final LocaleController locale = LocaleController.getInstance();
++        if (!customDateLabelCache.update(date, scheduled, System.currentTimeMillis(), TimeZone.getDefault(),
++                locale.getCurrentLocale(), locale.getChatDate(), locale.getChatFullDate())) {
+             return;
+         }
+         CharSequence newText;
+@@ -604,13 +614,53 @@
+         } else {
+             newText = LocaleController.formatDateChat(date);
+         }
+-        customDate = date;
+         if (customText != null && TextUtils.equals(newText, customText)) {
+             return;
+         }
+         customText = newText;
+         accessibilityText = null;
+         updateTextInternal(inLayout);
++    }
++
++    private static final class CustomDateLabelCache {
++        private static final long DAY_MS = 86_400_000L;
++        private TimeZone zone;
++        private Locale locale;
++        private FastDateFormat shortFormatter, longFormatter;
++        private long day, today;
++        private boolean scheduled, untilOnline, shortDate;
++
++        boolean update(int date, boolean isScheduled, long now, TimeZone currentZone,
++                       Locale currentLocale, FastDateFormat currentShortFormatter, FastDateFormat currentLongFormatter) {
++            final long dateMillis = date * 1000L;
++            final long currentDay = localDay(dateMillis, currentZone);
++            final long currentToday = localDay(now, currentZone);
++            final boolean isUntilOnline = isScheduled && date == 0x7ffffffe;
++            // Mirrors the short/full split in LocaleController.formatDateChat().
++            final boolean isShortDate = Math.abs(now - dateMillis) < 365L * DAY_MS;
++            // Formatters can switch after the system timezone notification is processed.
++            if (currentDay == day && currentToday == today && currentZone.equals(zone)
++                    && Objects.equals(currentLocale, locale) && currentShortFormatter == shortFormatter
++                    && currentLongFormatter == longFormatter && isScheduled == scheduled
++                    && isUntilOnline == untilOnline && isShortDate == shortDate) {
++                return false;
++            }
++            day = currentDay;
++            today = currentToday;
++            zone = currentZone;
++            locale = currentLocale;
++            shortFormatter = currentShortFormatter;
++            longFormatter = currentLongFormatter;
++            scheduled = isScheduled;
++            untilOnline = isUntilOnline;
++            shortDate = isShortDate;
++            return true;
++        }
++
++        private static long localDay(long millis, TimeZone zone) {
++            final long localMillis = millis + zone.getOffset(millis);
++            return localMillis / DAY_MS - (localMillis % DAY_MS < 0 ? 1 : 0);
++        }
+     }
+ 
+     private void updateTextInternal(boolean inLayout) {
+@@ -630,6 +680,7 @@
+     }
+ 
+     public void setCustomText(CharSequence text) {
++        customDateLabelCache = null;
+         customText = text;
+         if (customText != null) {
+             updateTextInternal(false);

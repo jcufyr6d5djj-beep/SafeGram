@@ -1,0 +1,172 @@
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java
+@@ -61,6 +61,8 @@
+ import com.exteragram.messenger.appicons.AppIconPreviewLoader;
+ import com.exteragram.messenger.appicons.ui.AppIconsActivity;
+ 
++import io.safegram.SafeGramStrings;
++
+ import org.telegram.messenger.BuildVars;
+ import org.telegram.messenger.AndroidUtilities;
+ import org.telegram.messenger.ApplicationLoader;
+@@ -2044,23 +2046,29 @@
+     private static class InnerAccentView extends View {
+ 
+         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
++        private final Theme.ResourcesProvider resourcesProvider;
+         private ObjectAnimator checkAnimator;
+         private float checkedState;
+         private Theme.ThemeInfo currentTheme;
+         private Theme.ThemeAccent currentAccent;
+         private boolean checked;
++        private String accessibleLabel;
+ 
+-        InnerAccentView(Context context) {
++        InnerAccentView(Context context, Theme.ResourcesProvider resourcesProvider) {
+             super(context);
++            this.resourcesProvider = resourcesProvider;
+         }
+ 
+-        void setThemeAndColor(Theme.ThemeInfo themeInfo, Theme.ThemeAccent accent) {
++        void setThemeAndColor(Theme.ThemeInfo themeInfo, Theme.ThemeAccent accent, int ordinal) {
+             currentTheme = themeInfo;
+             currentAccent = accent;
++            accessibleLabel = SafeGramStrings.format(R.string.sg_accent_color_choice, ordinal,
++                    String.format(Locale.ROOT, "#%06X", accent.accentColor & 0xFFFFFF));
+             updateCheckedState(false);
+         }
+ 
+         void updateCheckedState(boolean animate) {
++            if (currentTheme == null || currentAccent == null) return;
+             checked = currentTheme.currentAccentId == currentAccent.id;
+ 
+             if (checkAnimator != null) {
+@@ -2100,23 +2108,41 @@
+ 
+         @Override
+         protected void onDraw(Canvas canvas) {
+-            float radius = dp(20);
+-
+-            float cx = 0.5f * getMeasuredWidth();
+-            float cy = 0.5f * getMeasuredHeight();
+-
+-            paint.setColor(currentAccent.accentColor);
+-            paint.setStyle(Paint.Style.STROKE);
+-            paint.setStrokeWidth(dp(3));
+-            paint.setAlpha(Math.round(255f * checkedState));
+-            canvas.drawCircle(cx, cy, radius - 0.5f * paint.getStrokeWidth(), paint);
++            if (currentAccent == null) return;
++            final float radius = dp(20);
++            final float cx = 0.5f * getMeasuredWidth();
++            final float cy = 0.5f * getMeasuredHeight();
++            final int surface = ColorUtils.compositeColors(
++                    Theme.getColor(Theme.key_windowBackgroundWhite, resourcesProvider),
++                    ColorUtils.setAlphaComponent(Theme.getColor(Theme.key_windowBackgroundGray, resourcesProvider), 255));
++            final int fill = ColorUtils.setAlphaComponent(currentAccent.accentColor, 255);
++            final boolean needsOutline = ColorUtils.calculateContrast(fill, surface) < 3.0;
++            final int outline = needsOutline ? contrastingInk(surface) : fill;
++
++            if (checkedState > 0f) {
++                paint.setColor(outline);
++                paint.setStyle(Paint.Style.STROKE);
++                paint.setStrokeWidth(dp(3));
++                paint.setAlpha(Math.round(255f * checkedState));
++                canvas.drawCircle(cx, cy, radius - 0.5f * paint.getStrokeWidth(), paint);
++            }
+ 
+-            paint.setAlpha(255);
++            final float fillRadius = radius - dp(5) * checkedState;
++            paint.setColor(fill);
+             paint.setStyle(Paint.Style.FILL);
+-            canvas.drawCircle(cx, cy, radius - dp(5) * checkedState, paint);
++            canvas.drawCircle(cx, cy, fillRadius, paint);
+ 
++            // A very pale or dark sample still has a visible boundary when it is not selected.
++            if (needsOutline && checkedState < 1f) {
++                paint.setColor(outline);
++                paint.setStyle(Paint.Style.STROKE);
++                paint.setStrokeWidth(dp(1));
++                paint.setAlpha(Math.round(255f * (1f - checkedState)));
++                canvas.drawCircle(cx, cy, fillRadius - 0.5f * paint.getStrokeWidth(), paint);
++                paint.setStyle(Paint.Style.FILL);
++            }
+             if (checkedState != 0) {
+-                paint.setColor(0xffffffff);
++                paint.setColor(contrastingInk(fill));
+                 paint.setAlpha(Math.round(255f * checkedState));
+                 canvas.drawCircle(cx, cy, dp(2), paint);
+                 canvas.drawCircle(cx - dp(7) * checkedState, cy, dp(2), paint);
+@@ -2129,10 +2155,15 @@
+             }
+         }
+ 
++        private static int contrastingInk(int background) {
++            return ColorUtils.calculateContrast(Color.BLACK, background) >=
++                    ColorUtils.calculateContrast(Color.WHITE, background) ? Color.BLACK : Color.WHITE;
++        }
++
+         @Override
+         public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
+             super.onInitializeAccessibilityNodeInfo(info);
+-            info.setText(getString("ColorPickerMainColor", R.string.ColorPickerMainColor));
++            info.setText(accessibleLabel);
+             info.setClassName(Button.class.getName());
+             info.setChecked(checked);
+             info.setCheckable(true);
+@@ -2192,7 +2223,7 @@
+         @Override
+         public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
+             super.onInitializeAccessibilityNodeInfo(info);
+-            info.setText(getString("ColorPickerMainColor", R.string.ColorPickerMainColor));
++            info.setText(SafeGramStrings.text(R.string.sg_accent_color_customize));
+             info.setClassName(Button.class.getName());
+             info.setEnabled(true);
+         }
+@@ -2262,7 +2293,7 @@
+         public RecyclerView.ViewHolder onCreateViewHolder(ViewGroup parent, int viewType) {
+             switch (viewType) {
+                 case VIEW_TYPE_ACCENT: {
+-                    return new RecyclerListView.Holder(new InnerAccentView(mContext));
++                    return new RecyclerListView.Holder(new InnerAccentView(mContext, getResourceProvider()));
+                 }
+                 case VIEW_TYPE_DIVIDER: {
+                     return new RecyclerListView.Holder(new AccentDividerView(mContext));
+@@ -2279,7 +2310,7 @@
+             switch (getItemViewType(position)) {
+                 case VIEW_TYPE_ACCENT: {
+                     InnerAccentView view = (InnerAccentView) holder.itemView;
+-                    view.setThemeAndColor(currentTheme, getAccent(position));
++                    view.setThemeAndColor(currentTheme, getAccent(position), getAccentIndex(position) + 1);
+                     break;
+                 }
+                 case VIEW_TYPE_CUSTOM: {
+@@ -2321,8 +2352,12 @@
+             return getItemCount() - 1;
+         }
+ 
++        private int getAccentIndex(int position) {
++            return position - (hasDivider() && position > monetAccentsCount ? 1 : 0);
++        }
++
+         private Theme.ThemeAccent getAccent(int position) {
+-            return themeAccents.get(position - (hasDivider() && position > monetAccentsCount ? 1 : 0));
++            return themeAccents.get(getAccentIndex(position));
+         }
+     }
+ 
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_theme_accents.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="sg_accent_color_choice">Accent color %1$d: %2$s</string>
++    <string name="sg_accent_color_customize">Customize accent color</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_theme_accents.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="sg_accent_color_choice">Цвет акцента №%1$d: %2$s</string>
++    <string name="sg_accent_color_customize">Настроить цвет акцента</string>
++</resources>
