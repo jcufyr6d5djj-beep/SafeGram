@@ -11,7 +11,7 @@ index 8a70428c..c0dc37fc 100644
 +TMessagesProj/google-services.json
 +TMessagesProj/config/*.jks
 diff --git a/TMessagesProj/build.gradle b/TMessagesProj/build.gradle
-index adf49adb..529d8643 100644
+index adf49adb..39bcd850 100644
 --- a/TMessagesProj/build.gradle
 +++ b/TMessagesProj/build.gradle
 @@ -2,11 +2,8 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
@@ -44,7 +44,7 @@ index adf49adb..529d8643 100644
  
  android {
      compileSdkVersion 37
-@@ -95,6 +90,16 @@ android {
+@@ -95,7 +90,23 @@ android {
          localProperties.load(project.rootProject.file('API_KEYS').newDataInputStream())
      }
  
@@ -58,10 +58,17 @@ index adf49adb..529d8643 100644
 +        throw new GradleException("SafeGram requires your own Telegram APP_ID and APP_HASH in the ignored root API_KEYS file.")
 +    }
 +
++    def channelId = (findProperty("safegramPluginChannelId") ?: "0").toString().trim()
++    if (!(channelId ==~ /0|[1-9][0-9]{0,17}/)) {
++        throw new GradleException("safegramPluginChannelId must be Telegram's positive numeric channel ID without the -100 prefix.")
++    }
++
      defaultConfig {
++        buildConfigField 'long', 'SAFEGRAM_PLUGIN_CHANNEL_ID', channelId + 'L'
          applicationId = APP_PACKAGE
          versionCode = Integer.parseInt(APP_VERSION_CODE)
-@@ -107,12 +112,12 @@ android {
+         minSdkVersion 24
+@@ -107,12 +118,12 @@ android {
          }
  
          // Obtain your own keys at: https://core.telegram.org/api/obtaining_api_id
@@ -77,7 +84,7 @@ index adf49adb..529d8643 100644
  
          vectorDrawables.generatedDensities = ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi']
          multiDexEnabled = true
-@@ -133,6 +138,11 @@ android {
+@@ -133,6 +144,11 @@ android {
      externalNativeBuild.cmake.path 'jni/CMakeLists.txt'
  
      sourceSets {
@@ -89,7 +96,7 @@ index adf49adb..529d8643 100644
          main {
              jniLibs.srcDirs = ['jni', 'jniLibs']
              res.srcDirs = ['src/main/res', 'src/main/res-appicons', 'src/main/res-solar', 'src/main/res-remix', 'src/main/res-tabs']
-@@ -158,7 +168,7 @@ android {
+@@ -158,7 +174,7 @@ android {
  
      signingConfigs {
          release {
@@ -98,7 +105,7 @@ index adf49adb..529d8643 100644
              storePassword localProperties.getProperty("SIGNING_KEY_STORE_PASSWORD")
              keyAlias localProperties.getProperty("SIGNING_KEY_ALIAS")
              keyPassword localProperties.getProperty("SIGNING_KEY_PASSWORD")
-@@ -179,7 +189,7 @@ android {
+@@ -179,7 +195,7 @@ android {
          debug {
              debuggable false
              jniDebuggable false
@@ -107,7 +114,7 @@ index adf49adb..529d8643 100644
              minifyEnabled false
              shrinkResources false
              multiDexEnabled true
-@@ -220,12 +230,11 @@ android {
+@@ -220,12 +236,11 @@ android {
  
          full {
              dimension "appType"
@@ -123,7 +130,7 @@ index adf49adb..529d8643 100644
                  }
              }
          }
-@@ -271,7 +280,7 @@ android {
+@@ -271,7 +286,7 @@ android {
  androidComponents {
      beforeVariants(selector().all()) { variant ->
          def names = variant.productFlavors.collect { it.second }
@@ -132,7 +139,7 @@ index adf49adb..529d8643 100644
              variant.enable = false
              return
          }
-@@ -284,6 +293,9 @@ androidComponents {
+@@ -284,6 +299,9 @@ androidComponents {
      }
  
      onVariants(selector().all()) { variant ->
@@ -142,7 +149,7 @@ index adf49adb..529d8643 100644
          def appTypeFlavorName = variant.productFlavors.find { it.first == "appType" }?.second
          def apiFlavorName = variant.productFlavors.find { it.first == "minApi" }?.second
          if (appTypeFlavorName == null || apiFlavorName == null) {
-@@ -297,13 +309,13 @@ androidComponents {
+@@ -297,13 +315,13 @@ androidComponents {
          def baseVersionCode = android.defaultConfig.versionCode
  
          variant.outputs.each { output ->
@@ -158,7 +165,7 @@ index adf49adb..529d8643 100644
  
  repositories {
      maven {
-@@ -377,10 +389,6 @@ dependencies {
+@@ -377,10 +395,6 @@ dependencies {
      implementation 'com.stripe:stripe-android:2.0.2'
      implementation 'com.android.billingclient:billing:8.0.0'
      implementation 'com.alphacephei:vosk-android:0.3.75'
@@ -169,7 +176,7 @@ index adf49adb..529d8643 100644
  
      implementation ('com.google.guava:guava:33.8.0-android') {
          exclude group: 'com.google.code.findbugs', module: 'jsr305'
-@@ -412,8 +420,6 @@ dependencies {
+@@ -412,8 +426,6 @@ dependencies {
      api project(":TMessagesProj_Modules:media3:media-lib-session")
      api project(':jlatexmath')
  
@@ -209,10 +216,10 @@ index e3e9a40b..ac89d0c8 100644
          android:theme="@style/Theme.TMessages.Start"
          android:name=".ApplicationLoader"
 diff --git a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
-index 55255b77..661b5fbb 100644
+index 55255b77..951ef62b 100644
 --- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
 +++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
-@@ -14,11 +14,148 @@
+@@ -14,11 +14,151 @@
  
  package com.exteragram.messenger.plugins.ui
  
@@ -318,7 +325,7 @@ index 55255b77..661b5fbb 100644
 +    }
 +
 +    companion object {
-+        @JvmStatic fun reviewVisualFile(fragment: BaseFragment, file: File) {
++        @JvmStatic fun reviewVisualFile(fragment: BaseFragment, file: File, fromPinnedChannel: Boolean) {
 +            val activity = fragment.parentActivity ?: return
 +            SafeVisualPluginClient.validate(activity, file) { review ->
 +                if (activity.isFinishing || fragment.parentActivity !== activity) return@validate
@@ -329,8 +336,11 @@ index 55255b77..661b5fbb 100644
 +                    return@validate
 +                }
 +                val lines = mutableListOf(
-+                    getString(if (SafeVisualPolicy.isReviewedCatalogPreset(review))
-+                        R.string.SafeGramCatalogBadge else R.string.SafeGramUnknownPlugin),
++                    getString(when {
++                        fromPinnedChannel -> R.string.SafeGramChannelBadge
++                        SafeVisualPolicy.isReviewedCatalogPreset(review) -> R.string.SafeGramCatalogBadge
++                        else -> R.string.SafeGramUnknownPlugin
++                    }),
 +                    getString(R.string.SafeGramPluginConfirm),
 +                    getString(if ((style and 1) != 0) R.string.SafeGramOutlineGlare else R.string.SafeGramOutlineSolid),
 +                    getString(if ((style and 2) != 0) R.string.SafeGramHeaderFade else R.string.SafeGramHeaderProgressive),
@@ -508,12 +518,51 @@ index 7dd2acaa..3dcacd49 100644
  <!--            </intent-filter>-->
  <!--        </activity>-->
 diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraFileHandler.kt b/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraFileHandler.kt
-index bc63e158..3b2c2878 100644
+index bc63e158..4bf9faa7 100644
 --- a/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraFileHandler.kt
 +++ b/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraFileHandler.kt
-@@ -57,15 +57,20 @@ object ExteraFileHandler {
+@@ -20,7 +20,11 @@ import com.exteragram.messenger.icons.IconManager
+ import com.exteragram.messenger.pillstack.custom.CustomPillIO
+ import com.exteragram.messenger.plugins.PluginsController
+ import com.exteragram.messenger.utils.chats.ChatUtils
++import org.telegram.messenger.BuildConfig
++import org.telegram.messenger.ChatObject
+ import org.telegram.messenger.MessageObject
++import org.telegram.messenger.MessagesController
++import io.safegram.plugins.SafePluginProvenance
+ import org.telegram.ui.Components.MediaActionDrawable
+ import org.telegram.ui.ActionBar.BaseFragment
+ import java.io.File
+@@ -35,6 +39,7 @@ object ExteraFileHandler {
+             PreferencesUtils.isBackupFile(name) -> MediaActionDrawable.ICON_SETTINGS
+             name.endsWith(".icons") -> MediaActionDrawable.ICON_STICKERS
+             CustomPillIO.isPillFile(name) -> MediaActionDrawable.ICON_PILL
++            io.safegram.plugins.SafeVisualPolicy.isVisualName(name) -> MediaActionDrawable.ICON_PLUGIN
+             file != null && PluginsController.isPlugin(file, fileMessage) -> MediaActionDrawable.ICON_PLUGIN
+             else -> PluginsController.getFileIconId(fileName)
+                 .takeIf { it != PluginsController.PLUGIN_FILE_ICON_NONE } ?: MediaActionDrawable.ICON_FILE
+@@ -56,16 +61,39 @@ object ExteraFileHandler {
+         return open(fragment, file, fileName, null, source)
      }
  
++    private fun isPinnedChannelPost(source: MessageObject?, file: File): Boolean {
++        val pinnedId = BuildConfig.SAFEGRAM_PLUGIN_CHANNEL_ID
++        if (pinnedId <= 0 || source == null) return false
++        val msg = source.messageOwner ?: return false
++        val peerId = msg.peer_id?.channel_id ?: return false
++        if (peerId != pinnedId || msg.id <= 0 || !msg.post || msg.fwd_from != null ||
++            !io.safegram.plugins.SafeVisualPolicy.isVisualName(source.documentName) ||
++            (source.document?.id ?: 0L) <= 0L
++        ) return false
++        val channel = MessagesController.getInstance(source.currentAccount).getChat(peerId) ?: return false
++        val matched = runCatching {
++            val officialPath = ChatUtils.getInstance().getPathToMessage(source)
++            !officialPath.isNullOrBlank() && file.canonicalFile == File(officialPath).canonicalFile
++        }.getOrDefault(false)
++        return SafePluginProvenance.isChannelDocument(pinnedId, peerId,
++            ChatObject.getPublicUsername(channel), true, channel.broadcast && !channel.megagroup, matched)
++    }
++
      private fun open(fragment: BaseFragment, file: File, fileName: String?, fileMessage: MessageObject?, source: MessageObject?): Boolean {
 -        val name = fileName?.lowercase(Locale.ROOT) ?: return false
 +        val name = (fileName ?: file.name).lowercase(Locale.ROOT)
@@ -530,10 +579,10 @@ index bc63e158..3b2c2878 100644
 +                org.telegram.ui.Components.BulletinFactory.of(fragment)
 +                    .createSimpleBulletin(R.raw.error, org.telegram.messenger.LocaleController.getString(R.string.SafeGramLegacyBlocked))
 +                    .show()
-+            }
-+            io.safegram.plugins.SafeVisualPolicy.isVisualName(name) -> {
-+                com.exteragram.messenger.plugins.ui.PluginsActivity.reviewVisualFile(fragment, file)
              }
++            io.safegram.plugins.SafeVisualPolicy.isVisualName(name) -> {
++                com.exteragram.messenger.plugins.ui.PluginsActivity.reviewVisualFile(fragment, file, isPinnedChannelPost(source, file))
++            }
 +            PreferencesUtils.getInstance().isBackup(file) -> BackupBottomSheet(fragment, file).showIfPossible()
              name.endsWith(".icons") -> IconManager.handleIconPack(fragment, path)
              CustomPillIO.isPillFile(name) -> CustomPillIO.handleFile(fragment, path)
@@ -688,7 +737,7 @@ index 8103cf1d..d7fea707 100644
          if (XiaomiUtilities.isMIUI()) {
 diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginInventory.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginInventory.java
 new file mode 100644
-index 00000000..1d280aa2
+index 00000000..72d5efc1
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginInventory.java
 @@ -0,0 +1,64 @@
@@ -744,7 +793,7 @@ index 00000000..1d280aa2
 +                } else {
 +                    String name = child.getFileName().toString().trim().toLowerCase(Locale.ROOT);
 +                    if (SafeVisualPolicy.isLegacyName(name) || name.endsWith(".jar")
-+                            || name.endsWith(".apk") || name.endsWith(".so") || name.endsWith(".pyo")) {
++                            || name.endsWith(".plugin") || name.endsWith(".apk") || name.endsWith(".so") || name.endsWith(".pyo")) {
 +                        result.executable++;
 +                    } else {
 +                        result.otherUntrusted++;
@@ -754,6 +803,27 @@ index 00000000..1d280aa2
 +        } catch (IOException | RuntimeException e) {
 +            result.incomplete = true;
 +        }
++    }
++}
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginProvenance.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginProvenance.java
+new file mode 100644
+index 00000000..e8fd329b
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginProvenance.java
+@@ -0,0 +1,15 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++/** Publication provenance never changes the parser result or the permission set. */
++public final class SafePluginProvenance {
++    public static final String EXPECTED_HANDLE = "SafeGramPlugin";
++
++    private SafePluginProvenance() {}
++
++    public static boolean isChannelDocument(long pinnedId, long peerId, String username,
++            boolean directPost, boolean broadcast, boolean attachmentMatches) {
++        return pinnedId > 0 && peerId == pinnedId && EXPECTED_HANDLE.equalsIgnoreCase(username)
++                && directPost && broadcast && attachmentMatches;
 +    }
 +}
 diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java
@@ -944,10 +1014,10 @@ index 00000000..d9ef7aed
 +}
 diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPolicy.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPolicy.java
 new file mode 100644
-index 00000000..77006932
+index 00000000..d529a4a5
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPolicy.java
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,90 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +package io.safegram.plugins;
 +
@@ -966,13 +1036,15 @@ index 00000000..77006932
 +    private SafeVisualPolicy() {}
 +
 +    public static boolean isVisualName(String name) {
-+        return name != null && name.trim().toLowerCase(java.util.Locale.ROOT).endsWith(".sgplugin");
++        if (name == null) return false;
++        String extension = name.trim().toLowerCase(java.util.Locale.ROOT);
++        return extension.endsWith(".sgplugin") || extension.endsWith(".plugin");
 +    }
 +
 +    public static boolean isLegacyName(String name) {
 +        if (name == null) return false;
 +        String n = name.trim().toLowerCase(java.util.Locale.ROOT);
-+        return n.endsWith(".plugin") || n.endsWith(".py") || n.endsWith(".pyc") || n.endsWith(".dex");
++        return n.endsWith(".py") || n.endsWith(".pyc") || n.endsWith(".dex");
 +    }
 +
 +    public static int parse(byte[] bytes) {
@@ -1192,16 +1264,16 @@ index 9107df3f..6328d515 100644
      <!-- Главное меню -->
 diff --git a/TMessagesProj/src/main/res/values-ru/safegram.xml b/TMessagesProj/src/main/res/values-ru/safegram.xml
 new file mode 100644
-index 00000000..44501883
+index 00000000..0d20d9d0
 --- /dev/null
 +++ b/TMessagesProj/src/main/res/values-ru/safegram.xml
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,35 @@
 +<resources>
 +    <string name="SafeGramBasedOn">На основе exteraGram</string>
 +    <string name="SafeGramPluginProtection">Плагины и защита</string>
 +    <string name="SafeGramPresentationOnly">Только оформление</string>
 +    <string name="SafeGramPluginBoundary">Изолированный процесс Android не получает доступ к сессии, микрофону, фото и видео. SafeGram не запускает исполняемые плагины и не даёт плагину установить APK.</string>
-+    <string name="SafeGramPluginHowTo">Открой документ .sgplugin в чате, просмотри изменения и нажми «Применить». Плагины Python и DEX не устанавливаются.</string>
++    <string name="SafeGramPluginHowTo">Открой документ .plugin или .sgplugin в чате, просмотри изменения и нажми «Применить». Плагины Python и DEX не устанавливаются.</string>
 +    <string name="SafeGramAndroidVersion">Плагины оформления требуют Android 9 или новее. На старых версиях нет перехода к исполняемым плагинам.</string>
 +    <string name="SafeGramLegacyBlocked">Исполняемый плагин заблокирован. Файл не установлен и не запущен.</string>
 +    <string name="SafeGramPluginRejected">Плагин отклонён: формат не подходит или изолированная проверка недоступна.</string>
@@ -1223,12 +1295,13 @@ index 00000000..44501883
 +    <string name="SafeGramAuditVisualInvalid">В сохранённых настройках оформления некорректная запись.</string>
 +    <string name="SafeGramAuditScope">Проверена папка плагинов этого приложения. Файлы не запускались и не удалялись. Нельзя определить, пострадало ли другое приложение или прежняя сессия.</string>
 +    <string name="SafeGramAuditPartial">Часть записей не удалось проверить. Они остаются заблокированными; ничего не запущено и не удалено.</string>
-+    <string name="SafeGramCatalogBadge">Встроенный проверенный пресет · @SafeGramPlugin</string>
++    <string name="SafeGramCatalogBadge">Встроенный проверенный пресет</string>
 +    <string name="SafeGramUnknownPlugin">Сторонний файл: формат проверен, автор не подтверждён.</string>
 +    <string name="SafeGramTitleCenter">Заголовок: по центру</string>
 +    <string name="SafeGramTitleStart">Заголовок: по краю</string>
 +    <string name="SafeGramSectionsRound">Группы настроек: крупные скругления</string>
 +    <string name="SafeGramSectionsCompact">Группы настроек: компактные скругления</string>
++    <string name="SafeGramChannelBadge">Проверенный файл · из канала @SafeGramPlugin</string>
 +</resources>
 diff --git a/TMessagesProj/src/main/res/values-v31/styles.xml b/TMessagesProj/src/main/res/values-v31/styles.xml
 index 3bb570d4..ecdac3e3 100644
@@ -1258,16 +1331,16 @@ index 3c57d0cd..950a9ee2 100644
      <!-- Main Menu -->
 diff --git a/TMessagesProj/src/main/res/values/safegram.xml b/TMessagesProj/src/main/res/values/safegram.xml
 new file mode 100644
-index 00000000..87b2793f
+index 00000000..36955aac
 --- /dev/null
 +++ b/TMessagesProj/src/main/res/values/safegram.xml
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,35 @@
 +<resources>
 +    <string name="SafeGramBasedOn">Based on exteraGram</string>
 +    <string name="SafeGramPluginProtection">Plugins and protection</string>
 +    <string name="SafeGramPresentationOnly">Appearance only</string>
 +    <string name="SafeGramPluginBoundary">The Android plugin process has no access to your session, microphone, photos or videos. SafeGram rejects executable plugins and does not allow a plugin to install an APK.</string>
-+    <string name="SafeGramPluginHowTo">Open a .sgplugin document in a chat, review its appearance changes, then tap Apply. Python and DEX plugins cannot be installed.</string>
++    <string name="SafeGramPluginHowTo">Open a .plugin or .sgplugin document in a chat, review its appearance changes, then tap Apply. Python and DEX plugins cannot be installed.</string>
 +    <string name="SafeGramAndroidVersion">Visual plugins require Android 9 or newer. Older Android versions never fall back to executable plugins.</string>
 +    <string name="SafeGramLegacyBlocked">Executable plugin blocked. The file was not installed or run.</string>
 +    <string name="SafeGramPluginRejected">Plugin rejected: invalid format or isolated check unavailable.</string>
@@ -1289,12 +1362,13 @@ index 00000000..87b2793f
 +    <string name="SafeGramAuditVisualInvalid">The saved visual settings contain an invalid record.</string>
 +    <string name="SafeGramAuditScope">Checked this app’s plugin folder. No files were run or deleted. This cannot tell whether another app or an earlier session was compromised.</string>
 +    <string name="SafeGramAuditPartial">Some entries could not be checked. They remain blocked; nothing was run or deleted.</string>
-+    <string name="SafeGramCatalogBadge">Built-in reviewed preset · @SafeGramPlugin</string>
++    <string name="SafeGramCatalogBadge">Built-in reviewed preset</string>
 +    <string name="SafeGramUnknownPlugin">External file: format checked, author not verified.</string>
 +    <string name="SafeGramTitleCenter">Title: centered</string>
 +    <string name="SafeGramTitleStart">Title: aligned to the start</string>
 +    <string name="SafeGramSectionsRound">Settings groups: rounded</string>
 +    <string name="SafeGramSectionsCompact">Settings groups: compact</string>
++    <string name="SafeGramChannelBadge">Verified file · from @SafeGramPlugin</string>
 +</resources>
 diff --git a/TMessagesProj/src/main/res/xml/provider_paths.xml b/TMessagesProj/src/main/res/xml/provider_paths.xml
 index 2fdcd2cc..f0b1c1f7 100644
@@ -1367,10 +1441,10 @@ index 00000000..00d7a7af
 +</manifest>
 diff --git a/Tools/safegram/VisualPolicyTest.java b/Tools/safegram/VisualPolicyTest.java
 new file mode 100644
-index 00000000..6e408138
+index 00000000..e1e82964
 --- /dev/null
 +++ b/Tools/safegram/VisualPolicyTest.java
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,68 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +package io.safegram.plugins;
 +import io.safegram.plugins.SafePluginInventory;
@@ -1411,6 +1485,14 @@ index 00000000..6e408138
 +        check(parse(official.replace("title=center", "title=start")) == 55, "beginning-aligned title");
 +        check(parse(official.replace("sections=round", "session=read")) < 0, "forbidden key");
 +        check(!SafeVisualPolicy.isApprovedReview(64) && !SafeVisualPolicy.isApprovedReview(126), "unknown reply tags");
++        check(SafeVisualPolicy.isVisualName("theme.PLUGIN"), "alias remains data-only");
++        check(SafePluginProvenance.isChannelDocument(12, 12, "safegramplugin", true, true, true), "direct pinned source");
++        check(!SafePluginProvenance.isChannelDocument(0, 12, "SafeGramPlugin", true, true, true), "unconfigured");
++        check(!SafePluginProvenance.isChannelDocument(13, 12, "SafeGramPlugin", true, true, true), "same handle different id");
++        check(!SafePluginProvenance.isChannelDocument(12, 12, "Copy", true, true, true), "wrong handle");
++        check(!SafePluginProvenance.isChannelDocument(12, 12, "SafeGramPlugin", false, true, true), "forward");
++        check(!SafePluginProvenance.isChannelDocument(12, 12, "SafeGramPlugin", true, false, true), "group");
++        check(!SafePluginProvenance.isChannelDocument(12, 12, "SafeGramPlugin", true, true, false), "different file");
 +        Path tmp = Files.createTempDirectory("safegram-test-");
 +        try {
 +            Path plugins = Files.createDirectory(tmp.resolve("plugins"));
