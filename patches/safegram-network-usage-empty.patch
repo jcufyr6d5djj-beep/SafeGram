@@ -1,0 +1,111 @@
+--- a/TMessagesProj/src/main/java/org/telegram/ui/DataUsage2Activity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/DataUsage2Activity.java
+@@ -4,6 +4,8 @@
+ 
+ import com.exteragram.messenger.utils.ui.GlassUiHelper;
+ 
++import io.safegram.SafeGramStrings;
++
+ import org.telegram.messenger.FileLog;
+ import android.content.Context;
+ import android.content.DialogInterface;
+@@ -281,7 +283,7 @@
+             setOnItemClickListener((view, position) -> {
+                 if (view instanceof Cell && position >= 0 && position < itemInners.size()) {
+                     ItemInner item = itemInners.get(position);
+-                    if (item != null) {
++                    if (item != null && canUseSection(item)) {
+                         if (item.index >= 0) {
+                             collapsed[item.index] = !collapsed[item.index];
+                             updateRows(true);
+@@ -292,7 +294,7 @@
+                 } else if (view instanceof TextCell) {
+                     AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
+                     builder.setTitle(LocaleController.getString(R.string.ResetStatisticsAlertTitle));
+-                    builder.setMessage(LocaleController.getString(R.string.ResetStatisticsAlert));
++                    builder.setMessage(SafeGramStrings.text(R.string.sg_network_usage_reset_scope));
+                     builder.setPositiveButton(LocaleController.getString(R.string.Reset), (dialogInterface, j) -> {
+                         removedSegments.clear();
+                         for (int i = 0; i < segments.length; ++i) {
+@@ -334,13 +336,14 @@
+             this.currentType = type;
+ 
+             removedSegments.clear();
+-            empty = getBytesCount(StatsController.TYPE_TOTAL) <= 0;
+             setup();
+             updateRows(false);
+         }
+ 
+         private void setup() {
+             totalSize = getBytesCount(StatsController.TYPE_TOTAL);
++            // Initial load, tab changes and a confirmed reset share the same display snapshot.
++            empty = totalSize <= 0;
+             totalSizeIn = getReceivedBytesCount(StatsController.TYPE_TOTAL);
+             totalSizeOut = getSentBytesCount(StatsController.TYPE_TOTAL);
+             if (segments == null) {
+@@ -359,13 +362,26 @@
+                         getReceivedItemsCount(stats[i]),
+                         getSentItemsCount(stats[i])
+                 );
+-                tempSizes[i] = size / (float) totalSize;
++                tempSizes[i] = empty ? 0f : size / (float) totalSize;
+             }
+             Arrays.sort(segments, (a, b) -> Long.compare(b.size, a.size));
+-            AndroidUtilities.roundPercents(tempSizes, tempPercents);
++            if (empty) {
++                Arrays.fill(tempPercents, 0);
++            } else {
++                AndroidUtilities.roundPercents(tempSizes, tempPercents);
++            }
+             Arrays.fill(collapsed, true);
+         }
+ 
++        private boolean canExpandSection(ItemInner item) {
++            return !item.pad && item.index >= 0 && segments != null
++                    && item.index < segments.length && segments[item.index].size > 0;
++        }
++
++        private boolean canUseSection(ItemInner item) {
++            return item.viewType == VIEW_TYPE_SECTION && (item.index == -2 || canExpandSection(item));
++        }
++
+         private ArrayList<ItemInner> oldItems = new ArrayList<>();
+         private ArrayList<ItemInner> itemInners = new ArrayList<>();
+ 
+@@ -711,7 +727,8 @@
+                 } else if (viewType == VIEW_TYPE_SECTION) {
+                     Cell cell = (Cell) holder.itemView;
+                     cell.set(item.imageColorTop, item.imageColorBottom, item.imageResId, item.text, item.valueText, position + 1 < getItemCount() && itemInners.get(position + 1).viewType == viewType);
+-                    cell.setArrow(item.pad || item.index < 0 || item.index < segments.length && segments[item.index].size <= 0 ? null : collapsed[item.index]);
++                    cell.setArrow(canExpandSection(item) ? collapsed[item.index] : null);
++                    cell.setEnabled(canUseSection(item));
+                 } else if (viewType == VIEW_TYPE_SEPARATOR) {
+                     TextInfoPrivacyCell view = (TextInfoPrivacyCell) holder.itemView;
+                     view.setText(item.text);
+@@ -738,8 +755,10 @@
+ 
+             @Override
+             public boolean isEnabled(RecyclerView.ViewHolder holder) {
+-                ItemInner item = itemInners.get(holder.getAdapterPosition());
+-                return item.viewType == VIEW_TYPE_RESET_BUTTON || item.viewType == VIEW_TYPE_SECTION && item.index != -1;
++                int position = holder.getAdapterPosition();
++                if (position < 0 || position >= itemInners.size()) return false;
++                ItemInner item = itemInners.get(position);
++                return item.viewType == VIEW_TYPE_RESET_BUTTON || canUseSection(item);
+             }
+         }
+ 
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_network_usage.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="sg_network_usage_reset_scope">Reset network usage statistics for all connections: mobile data, Wi-Fi, and roaming? Download settings and files will not change.</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_network_usage.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="sg_network_usage_reset_scope">Сбросить статистику трафика для всех подключений: мобильной сети, Wi-Fi и роуминга? Настройки загрузки и файлы не изменятся.</string>
++</resources>

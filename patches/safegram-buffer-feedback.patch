@@ -1,0 +1,113 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java b/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java
+index 61a2757..d7f93a1 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java
+@@ -415,7 +415,12 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+     private int dateOverride;
+ 
+     private AnimatorSet miniProgressAnimator;
+-    private final Runnable miniProgressShowRunnable = () -> toggleMiniProgressInternal(true);
++    private boolean miniProgressRequested;
++    private final Runnable miniProgressShowRunnable = () -> {
++        if (miniProgressRequested) {
++            toggleMiniProgressInternal(true);
++        }
++    };
+ 
+     private Activity parentActivity;
+     private Context activityContext;
+@@ -14233,62 +14238,61 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+         }
+     }
+ 
++    private void cancelMiniProgressAnimation() {
++        if (miniProgressAnimator != null) {
++            AnimatorSet animation = miniProgressAnimator;
++            miniProgressAnimator = null;
++            animation.cancel();
++        }
++    }
++
+     private void toggleMiniProgressInternal(final boolean show) {
++        cancelMiniProgressAnimation();
++        final float targetAlpha = show ? 1.0f : 0.0f;
++        if (miniProgressView.getAlpha() == targetAlpha) {
++            miniProgressView.setVisibility(show ? View.VISIBLE : View.INVISIBLE);
++            return;
++        }
+         if (show) {
+             miniProgressView.setVisibility(View.VISIBLE);
+         }
+         miniProgressAnimator = new AnimatorSet();
+-        miniProgressAnimator.playTogether(ObjectAnimator.ofFloat(miniProgressView, View.ALPHA, show ? 1.0f : 0.0f));
++        miniProgressAnimator.playTogether(ObjectAnimator.ofFloat(miniProgressView, View.ALPHA, targetAlpha));
+         miniProgressAnimator.setDuration(200);
+         miniProgressAnimator.addListener(new AnimatorListenerAdapter() {
+             @Override
+             public void onAnimationEnd(Animator animation) {
+-                if (animation.equals(miniProgressAnimator)) {
++                if (animation == miniProgressAnimator) {
+                     if (!show) {
+                         miniProgressView.setVisibility(View.INVISIBLE);
+                     }
+                     miniProgressAnimator = null;
+                 }
+             }
+-
+-            @Override
+-            public void onAnimationCancel(Animator animation) {
+-                if (animation.equals(miniProgressAnimator)) {
+-                    miniProgressAnimator = null;
+-                }
+-            }
+         });
+         miniProgressAnimator.start();
+     }
+ 
+     private void toggleMiniProgress(final boolean show, final boolean animated) {
++        // A repeated BUFFERING report must not restart an in-flight fade or its reveal delay.
++        if (animated && miniProgressRequested == show) {
++            return;
++        }
++        miniProgressRequested = show;
+         AndroidUtilities.cancelRunOnUIThread(miniProgressShowRunnable);
+-        if (animated) {
+-            toggleMiniProgressInternal(show);
+-            if (show) {
+-                if (miniProgressAnimator != null) {
+-                    miniProgressAnimator.cancel();
+-                    miniProgressAnimator = null;
+-                }
+-                if (firstAnimationDelay) {
+-                    firstAnimationDelay = false;
+-                    toggleMiniProgressInternal(true);
+-                } else {
+-                    AndroidUtilities.runOnUIThread(miniProgressShowRunnable, 500);
+-                }
+-            } else {
+-                if (miniProgressAnimator != null) {
+-                    miniProgressAnimator.cancel();
+-                    toggleMiniProgressInternal(false);
+-                }
+-            }
+-        } else {
+-            if (miniProgressAnimator != null) {
+-                miniProgressAnimator.cancel();
+-                miniProgressAnimator = null;
+-            }
++        if (!animated) {
++            cancelMiniProgressAnimation();
+             miniProgressView.setAlpha(show ? 1.0f : 0.0f);
+             miniProgressView.setVisibility(show ? View.VISIBLE : View.INVISIBLE);
++        } else if (!show) {
++            if (miniProgressView.getVisibility() == View.VISIBLE) {
++                toggleMiniProgressInternal(false);
++            }
++        } else if (firstAnimationDelay || miniProgressView.getVisibility() == View.VISIBLE) {
++            firstAnimationDelay = false;
++            toggleMiniProgressInternal(true);
++        } else {
++            AndroidUtilities.runOnUIThread(miniProgressShowRunnable, 500);
+         }
+     }
+ 

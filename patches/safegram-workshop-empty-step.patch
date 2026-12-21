@@ -1,0 +1,174 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeDraftTools.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeDraftTools.java
+index 4b302bd..5bac3dc 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeDraftTools.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeDraftTools.java
+@@ -91,7 +91,7 @@ public final class SafeDraftTools {
+ 
+     public static String preview(Action action, String input) { return preview(action, input, false); }
+ 
+-    public enum TransformStatus { APPLIED, NO_RESULT, OUTPUT_LIMIT }
++    public enum TransformStatus { APPLIED, NO_RESULT, OUTPUT_LIMIT, EMPTY_OUTPUT }
+ 
+     public static final class TransformResult {
+         public final TransformStatus status;
+@@ -106,8 +106,9 @@ public final class SafeDraftTools {
+ 
+     private static final TransformResult NO_RESULT = new TransformResult(TransformStatus.NO_RESULT, null);
+     private static final TransformResult OUTPUT_LIMIT = new TransformResult(TransformStatus.OUTPUT_LIMIT, null);
++    private static final TransformResult EMPTY_OUTPUT = new TransformResult(TransformStatus.EMPTY_OUTPUT, null);
+ 
+-    /** Null means invalid input, no change, or a result outside safety bounds. Analysis is display-only. */
++    /** Null means invalid input, no change, blank output, or a result outside safety bounds. Analysis is display-only. */
+     public static String preview(Action action, String input, boolean russian) {
+         if (action != null && action.analysis) {
+             return validInput(input) ? analysis(action, input, russian) : null;
+@@ -116,7 +117,7 @@ public final class SafeDraftTools {
+     }
+ 
+     /**
+-     * Distinguish a length-rejected transform from a harmless no-op. The caller may lower,
++     * Distinguish blank or oversized results from a harmless no-op. The caller may lower,
+      * but cannot raise, the common output limit. No partial text is returned by this method.
+      */
+     public static TransformResult previewTransform(Action action, String input, int limit) {
+@@ -146,7 +147,8 @@ public final class SafeDraftTools {
+     }
+ 
+     private static TransformResult completeTransform(String input, String result, int limit) {
+-        if (result.equals(input) || trimWhitespace(result).isEmpty()) return NO_RESULT;
++        if (result.equals(input)) return NO_RESULT;
++        if (trimWhitespace(result).isEmpty()) return EMPTY_OUTPUT;
+         if (result.length() > limit) return OUTPUT_LIMIT;
+         return new TransformResult(TransformStatus.APPLIED, result);
+     }
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeDraftWorkbench.java b/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeDraftWorkbench.java
+index c78d33b..cc6cc5f 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeDraftWorkbench.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeDraftWorkbench.java
+@@ -19,7 +19,7 @@ public final class SafeDraftWorkbench {
+ 
+     public enum Status { READY, EMPTY, NO_STEPS, INVALID_CHARACTERS, TOO_LONG, OUTPUT_LIMIT }
+ 
+-    public enum StepStatus { APPLIED, NO_RESULT, OUTPUT_LIMIT, NOT_RUN }
++    public enum StepStatus { APPLIED, NO_RESULT, OUTPUT_LIMIT, NOT_RUN, EMPTY_OUTPUT }
+ 
+     public static final class Snapshot {
+         public final String input;
+@@ -198,8 +198,11 @@ public final class SafeDraftWorkbench {
+                     steps.add(new Step(action, StepStatus.APPLIED, current, transformed.text));
+                     current = transformed.text;
+                     break;
++                case EMPTY_OUTPUT:
++                    // Keep the most recent nonblank value for the subsequent steps.
++                    steps.add(new Step(action, StepStatus.EMPTY_OUTPUT, current, current));
++                    break;
+                 case NO_RESULT:
+-                    // Unchanged or empty transforms must not clear the user's text.
+                     steps.add(new Step(action, StepStatus.NO_RESULT, current, current));
+                     break;
+             }
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramTextWorkshopActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramTextWorkshopActivity.kt
+index 506a48e..d1f5296 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramTextWorkshopActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramTextWorkshopActivity.kt
+@@ -324,6 +324,10 @@ class SafeGramTextWorkshopActivity : BaseFragment() {
+         }
+         box.addView(label(box.context, note).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE })
+         if (preview == null) return
++        val skippedEmpty = preview.steps.count { it.status == StepStatus.EMPTY_OUTPUT }
++        if (skippedEmpty > 0) {
++            box.addView(label(box.context, format(R.string.SafeGramWorkshopEmptySteps, skippedEmpty)))
++        }
+         preview.steps.forEachIndexed { index, step ->
+             val caption = format(R.string.SafeGramWorkshopStepSummary, numbered(index, step.action), stepLabel(step.status))
+             box.addView(button(box.context, caption) { inspectStep(preview, index, step) })
+@@ -405,6 +409,7 @@ class SafeGramTextWorkshopActivity : BaseFragment() {
+     private fun stepLabel(status: StepStatus) = text(when (status) {
+         StepStatus.APPLIED -> R.string.SafeGramWorkshopApplied
+         StepStatus.NO_RESULT -> R.string.SafeGramWorkshopNoChange
++        StepStatus.EMPTY_OUTPUT -> R.string.SafeGramWorkshopWouldBeEmpty
+         StepStatus.OUTPUT_LIMIT -> R.string.SafeGramWorkshopTooMuch
+         StepStatus.NOT_RUN -> R.string.SafeGramWorkshopNotRun
+     })
+diff --git a/TMessagesProj/src/main/res/values/safegram_text_workshop.xml b/TMessagesProj/src/main/res/values/safegram_text_workshop.xml
+index c14c71a..a6a99e1 100644
+--- a/TMessagesProj/src/main/res/values/safegram_text_workshop.xml
++++ b/TMessagesProj/src/main/res/values/safegram_text_workshop.xml
+@@ -29,7 +29,9 @@
+     <string name="SafeGramWorkshopTooLong">This edit exceeds the workshop text limit.</string>
+     <string name="SafeGramWorkshopOutputLimit">A step exceeded the output limit. Later steps did not run. The text shown is the last accepted version, not a complete result.</string>
+     <string name="SafeGramWorkshopApplied">Applied</string>
+-    <string name="SafeGramWorkshopNoChange">No change accepted; earlier text kept</string>
++    <string name="SafeGramWorkshopNoChange">This step made no change</string>
++    <string name="SafeGramWorkshopWouldBeEmpty">Skipped: the result would be blank. The previous text was kept.</string>
++    <string name="SafeGramWorkshopEmptySteps">Steps skipped to avoid a blank result: %1$d.</string>
+     <string name="SafeGramWorkshopTooMuch">Output limit exceeded</string>
+     <string name="SafeGramWorkshopNotRun">Not run</string>
+     <string name="SafeGramWorkshopNumbered">%1$d. %2$s</string>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_text_workshop.xml b/TMessagesProj/src/main/res/values-ru/safegram_text_workshop.xml
+index 79dfdee..0b843d7 100644
+--- a/TMessagesProj/src/main/res/values-ru/safegram_text_workshop.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_text_workshop.xml
+@@ -29,7 +29,9 @@
+     <string name="SafeGramWorkshopTooLong">Это изменение превышает предел длины текста.</string>
+     <string name="SafeGramWorkshopOutputLimit">Один из шагов превысил предел длины. Остальные шаги не запущены. Показана последняя допустимая версия, а не итог.</string>
+     <string name="SafeGramWorkshopApplied">Применён</string>
+-    <string name="SafeGramWorkshopNoChange">Изменение не принято, сохранён предыдущий текст</string>
++    <string name="SafeGramWorkshopNoChange">Шаг не изменил текст</string>
++    <string name="SafeGramWorkshopWouldBeEmpty">Шаг пропущен: результат был бы пустым. Предыдущий текст сохранён.</string>
++    <string name="SafeGramWorkshopEmptySteps">Пропущено шагов с пустым результатом: %1$d.</string>
+     <string name="SafeGramWorkshopTooMuch">Превышен предел длины</string>
+     <string name="SafeGramWorkshopNotRun">Не запущен</string>
+     <string name="SafeGramWorkshopNumbered">%1$d. %2$s</string>
+diff --git a/Tools/safegram/SafeDraftWorkbenchTest.java b/Tools/safegram/SafeDraftWorkbenchTest.java
+index 65e13d5..daea022 100644
+--- a/Tools/safegram/SafeDraftWorkbenchTest.java
++++ b/Tools/safegram/SafeDraftWorkbenchTest.java
+@@ -153,11 +153,38 @@ public final class SafeDraftWorkbenchTest {
+         workbench.add(BULLET_LINES);
+         workbench.setInput("- [X] Готово");
+         preview = show(workbench);
+-        eq(StepStatus.NO_RESULT, preview.steps.get(0).status); // empty result is never silently cleared
++        eq(StepStatus.EMPTY_OUTPUT, preview.steps.get(0).status); // empty result is never silently cleared
+         eq("• - [X] Готово", preview.output);
+         eq(true, preview.canCopy());
+     }
+ 
++    private static void explainEmptyOutput() {
++        var workbench = new SafeDraftWorkbench();
++        eq(true, workbench.setInput("> \r\n>"));
++        eq(true, workbench.replaceActions(List.of(UNQUOTE_LINES, UPPERCASE)));
++        Result skipped = show(workbench);
++        eq(READY, skipped.status);
++        eq(StepStatus.EMPTY_OUTPUT, skipped.steps.get(0).status);
++        eq("> \r\n>", skipped.steps.get(0).after);
++        eq(StepStatus.NO_RESULT, skipped.steps.get(1).status);
++        eq("> \r\n>", skipped.steps.get(1).before);
++        eq("> \r\n>", skipped.output);
++        eq(false, skipped.canCopy());
++
++        eq(true, workbench.setInput("- [x] Готово\r\n- [ ] Дальше"));
++        eq(true, workbench.replaceActions(List.of(HIDE_DONE_TASKS)));
++        Result nonempty = show(workbench);
++        eq(StepStatus.APPLIED, nonempty.steps.get(0).status);
++        eq("- [ ] Дальше", nonempty.output);
++        eq(true, nonempty.canCopy());
++
++        eq(SafeDraftTools.TransformStatus.EMPTY_OUTPUT,
++                SafeDraftTools.previewTransform(HIDE_DONE_TASKS, "- [x] Готово", MAX_INPUT).status);
++        eq(null, SafeDraftTools.preview(HIDE_DONE_TASKS, "- [x] Готово"));
++        eq(SafeDraftTools.TransformStatus.NO_RESULT,
++                SafeDraftTools.previewTransform(TRIM, "Готово", MAX_INPUT).status);
++    }
++
+     private static void outputLimitSignals() {
+         // 8,193 output units, but the manually entered text stays well below 4,096.
+         assertOutputLimit(EXPAND_TABS, "а" + "\t".repeat(2048) + "б");
+@@ -239,6 +266,7 @@ public final class SafeDraftWorkbenchTest {
+         editing();
+         bounds();
+         stages();
++        explainEmptyOutput();
+         outputLimitSignals();
+         snapshotRace();
+         System.out.println("SafeDraftWorkbench: " + checks + " checks passed");

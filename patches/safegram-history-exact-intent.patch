@@ -1,0 +1,260 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/PermissionLedger.java b/TMessagesProj/src/main/java/io/safegram/plugins/PermissionLedger.java
+index 6798153a7187cd1c8c3b58486c6dbd51737d45eb..fdab47ce8916032e5658919dde2f665bddee8240 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/PermissionLedger.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/PermissionLedger.java
+@@ -39,6 +39,19 @@ public final class PermissionLedger {
+         }
+     }
+ 
++    /** One rendered local history state, with an unpersisted consent generation. */
++    public static final class Presented {
++        public final boolean enabled;
++        public final List<Entry> entries;
++        private final Object generation;
++
++        private Presented(boolean enabled, List<Entry> entries, Object generation) {
++            this.enabled = enabled;
++            this.entries = entries;
++            this.generation = generation;
++        }
++    }
++
+     private static final class Event {
+         private final Group group;
+         private final Action action;
+@@ -80,6 +93,24 @@ public final class PermissionLedger {
+         generation = new Object();
+     }
+ 
++    synchronized Presented presented() { return new Presented(enabled, entries(), generation); }
++
++    synchronized boolean changeRecording(Presented shown, boolean target) {
++        if (!current(shown) || target == enabled) return false;
++        setEnabled(target);
++        return true;
++    }
++
++    synchronized boolean clearPresented(Presented shown) {
++        if (!current(shown) || !enabled) return false;
++        clear();
++        return true;
++    }
++
++    private boolean current(Presented shown) {
++        return shown != null && shown.generation == generation && shown.enabled == enabled;
++    }
++
+     synchronized Object captureConsent() { return enabled ? generation : null; }
+ 
+     synchronized void append(Object consent, Group group, Mutation mutation,
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafePermissionHistory.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafePermissionHistory.java
+index a13573a5fe098d546b3e2adebc7ca23f7864bd6a..30b43745693c7832d7aa19276cb01f9d6b6f46c2 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafePermissionHistory.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafePermissionHistory.java
+@@ -13,10 +13,18 @@ public final class SafePermissionHistory {
+     private static final PermissionLedger LEDGER = new PermissionLedger(SystemClock::elapsedRealtime);
+ 
+     public static boolean isEnabled() { return LEDGER.isEnabled(); }
+-    public static void setEnabled(boolean enabled) { LEDGER.setEnabled(enabled); }
+-    public static void clear() { LEDGER.clear(); }
++    static void setEnabled(boolean enabled) { LEDGER.setEnabled(enabled); }
++    static void clear() { LEDGER.clear(); }
+     public static List<PermissionLedger.Entry> entries() { return LEDGER.entries(); }
+ 
++    public static PermissionLedger.Presented presented() { return LEDGER.presented(); }
++    public static boolean changeRecording(PermissionLedger.Presented shown, boolean target) {
++        return LEDGER.changeRecording(shown, target);
++    }
++    public static boolean clearPresented(PermissionLedger.Presented shown) {
++        return LEDGER.clearPresented(shown);
++    }
++
+     /**
+      * Wrap a successful, already-authorized synchronous grant write. The grant caller holds its
+      * own lock. Never execute the write under the history lock or ensure permissions via history.
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/history/SafeGramPermissionHistoryActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/history/SafeGramPermissionHistoryActivity.kt
+index 22ef77ccecfabef765879cdb100b294a7b3127fe..d6832ecbc139c4d4360d0260cf36be5f34b9c894 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/history/SafeGramPermissionHistoryActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/history/SafeGramPermissionHistoryActivity.kt
+@@ -24,6 +24,7 @@ import org.telegram.messenger.R
+ import org.telegram.ui.ActionBar.AlertDialog
+ import org.telegram.ui.ActionBar.Theme
+ import org.telegram.ui.ActionBar.ThemeBind
++import org.telegram.ui.Components.BulletinFactory
+ import org.telegram.ui.Components.UItem
+ import org.telegram.ui.Components.UniversalAdapter
+ import java.util.ArrayList
+@@ -36,13 +37,13 @@ class SafeGramPermissionHistoryActivity : BasePreferencesActivity() {
+ 
+     override fun fillItems(items: ArrayList<UItem>, adapter: UniversalAdapter) {
+         val activity = parentActivity ?: return
+-        val enabled = SafePermissionHistory.isEnabled()
++        val shown = SafePermissionHistory.presented()
+         items.add(infoItem(activity, R.string.SafeGramPermissionHistoryPrivacy))
+-        items.add(UItem.asCustom(recordingSwitch(activity, enabled), LinearLayout.LayoutParams.WRAP_CONTENT)
++        items.add(UItem.asCustom(recordingSwitch(activity, shown), LinearLayout.LayoutParams.WRAP_CONTENT)
+             .setTransparent(true))
+-        val entries = if (enabled) SafePermissionHistory.entries() else emptyList()
++        val entries = shown.entries
+         if (entries.isEmpty()) {
+-            items.add(infoItem(activity, if (enabled) R.string.SafeGramPermissionHistoryEmpty
++            items.add(infoItem(activity, if (shown.enabled) R.string.SafeGramPermissionHistoryEmpty
+                 else R.string.SafeGramPermissionHistoryOff))
+             return
+         }
+@@ -53,7 +54,9 @@ class SafeGramPermissionHistoryActivity : BasePreferencesActivity() {
+             addView(button(activity, text(R.string.SafeGramPermissionHistoryClear),
+                 Theme.key_windowBackgroundWhiteBlackText).apply {
+                 setOnClickListener {
+-                    if (isAttachedToWindow && active(activity)) confirmClear(activity)
++                    if (isAttachedToWindow && active(activity) && visibleDialog?.isShowing != true) {
++                        confirmClear(activity, shown)
++                    }
+                 }
+             }, matchWrap())
+         }
+@@ -88,7 +91,7 @@ class SafeGramPermissionHistoryActivity : BasePreferencesActivity() {
+         super.clearViews()
+     }
+ 
+-    private fun recordingSwitch(activity: Activity, enabled: Boolean): Switch {
++    private fun recordingSwitch(activity: Activity, shown: PermissionLedger.Presented): Switch {
+         // Keep this control attached across adapter updates to preserve keyboard and TalkBack focus.
+         val view = recordingControl?.takeIf { it.context === activity } ?: Switch(activity).apply {
+             setShowText(false)
+@@ -109,20 +112,25 @@ class SafeGramPermissionHistoryActivity : BasePreferencesActivity() {
+                 Theme.getColor(baseKey, resourceProvider), Theme.multAlpha(tint, .12f)),
+                 ThemeBind.of(baseKey), ThemeBind.multAlpha(inkKey, .12f), resourceProvider)
+             setPaddingRelative(dp(18f), dp(10f), dp(18f), dp(10f))
+-            setOnClickListener {
+-                if (isAttachedToWindow && active(activity)) {
+-                    SafePermissionHistory.setEnabled(!SafePermissionHistory.isEnabled())
+-                    listView.adapter?.update(false)
+-                }
+-            }
+         }.also { recordingControl = it }
++        view.setOnClickListener {
++            if (!view.isAttachedToWindow || !active(activity) || visibleDialog?.isShowing == true) {
++                view.isChecked = SafePermissionHistory.isEnabled()
++                return@setOnClickListener
++            }
++            // A Switch flips visually before its listener runs. Apply the displayed intent,
++            // never invert another pane's current state.
++            val accepted = SafePermissionHistory.changeRecording(shown, !shown.enabled)
++            view.isChecked = SafePermissionHistory.isEnabled()
++            refreshHistory(accepted)
++        }
+         val ink = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourceProvider)
+         val base = Theme.getColor(Theme.key_windowBackgroundWhite, resourceProvider)
+         val accent = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, resourceProvider)
+         val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+         view.trackTintList = ColorStateList(states, intArrayOf(accent, Theme.multAlpha(ink, .45f)))
+         view.thumbTintList = ColorStateList(states, intArrayOf(base, ink))
+-        view.isChecked = enabled
++        view.isChecked = shown.enabled
+         return view
+     }
+ 
+@@ -133,7 +141,7 @@ class SafeGramPermissionHistoryActivity : BasePreferencesActivity() {
+         return UItem.asCustom(label, LinearLayout.LayoutParams.WRAP_CONTENT)
+     }
+ 
+-    private fun confirmClear(activity: Activity) {
++    private fun confirmClear(activity: Activity, shown: PermissionLedger.Presented) {
+         val provider = resourceProvider
+         val ink = Theme.key_dialogTextBlack
+         val title = text(R.string.SafeGramPermissionHistoryClear)
+@@ -156,17 +164,26 @@ class SafeGramPermissionHistoryActivity : BasePreferencesActivity() {
+         val dialog = AlertDialog.Builder(activity, provider).setView(layout).create()
+         cancel.setOnClickListener { dialog.cancel() }
+         confirm.setOnClickListener {
+-            if (!dialog.isShowing || !active(activity)) return@setOnClickListener
++            if (!dialog.isShowing || visibleDialog !== dialog || !active(activity)) return@setOnClickListener
+             confirm.isEnabled = false
+-            SafePermissionHistory.clear()
+-            listView.adapter?.update(false)
++            val accepted = SafePermissionHistory.clearPresented(shown)
+             dialog.dismiss()
++            refreshHistory(accepted)
+         }
+         showDialog(dialog)
+     }
+ 
++    private fun refreshHistory(accepted: Boolean) {
++        listView.adapter?.update(false)
++        if (!accepted && BulletinFactory.canShowBulletin(this)) {
++            BulletinFactory.of(this).createSimpleBulletin(R.raw.info,
++                text(R.string.SafeGramPermissionHistoryStateChanged), 2).show()
++        }
++    }
++
+     private fun active(activity: Activity): Boolean =
+-        parentActivity === activity && !isPaused() && !isFinished && !activity.isFinishing && !activity.isDestroyed
++        parentActivity === activity && isLastFragment() && !isPaused() && !isFinished &&
++            !isFinishing() && !isRemovingFromStack && !activity.isFinishing && !activity.isDestroyed
+ 
+     private fun paragraph(context: Context, label: String, color: Int) = TextView(context).apply {
+         text = label
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_permission_history_intent.xml b/TMessagesProj/src/main/res/values-ru/safegram_permission_history_intent.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..391ea31f7ba10845b864ff8c42ca8e706b8ed6a4
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_permission_history_intent.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramPermissionHistoryStateChanged">Состояние журнала изменилось. Проверь обновлённый экран и повтори действие.</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values/safegram_permission_history_intent.xml b/TMessagesProj/src/main/res/values/safegram_permission_history_intent.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..fa6abed71966a0bf50e417739c082ee9d1344d3f
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_permission_history_intent.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramPermissionHistoryStateChanged">The history state changed. Check the updated screen and try again.</string>
++</resources>
+diff --git a/Tools/safegram/permission-ledger-test/PermissionLedgerTest.java b/Tools/safegram/permission-ledger-test/PermissionLedgerTest.java
+index 6d9913cb9ae02969e373452e5eb6cf1a7ec7f56f..11b3a34b03cc6dfbfccc24fe10aaa2008488e554 100644
+--- a/Tools/safegram/permission-ledger-test/PermissionLedgerTest.java
++++ b/Tools/safegram/permission-ledger-test/PermissionLedgerTest.java
+@@ -80,6 +80,38 @@ public final class PermissionLedgerTest {
+         ledger.setEnabled(true);
+         ledger.append(outstanding, Group.VISUAL, Mutation.INDIVIDUAL, 2, 2, 0, 1);
+         check(ledger.entries().isEmpty(), "old consent cannot capture across opt-out and re-opt-in");
++        PermissionLedger panes = new PermissionLedger(elapsed::get);
++        PermissionLedger.Presented offA = panes.presented();
++        PermissionLedger.Presented offB = panes.presented();
++        check(!offA.enabled && !offB.enabled && offA.entries.isEmpty(), "two panes start opted out");
++        check(panes.changeRecording(offA, !offA.enabled), "current Off pane permits explicit opt-in");
++        check(!panes.changeRecording(offB, !offB.enabled), "stale Off pane never becomes opt-in intent");
++        add(panes, Mutation.INSTALL_OR_REPLACE, 0, 2, 0, 0);
++        PermissionLedger.Presented onA = panes.presented();
++        PermissionLedger.Presented onB = panes.presented();
++        check(onA.enabled && onB.enabled && onA.entries.size() == 1,
++                "switch and detached ledger rows describe a single presented state");
++        check(panes.changeRecording(onA, !onA.enabled), "fresh On pane opts out and clears as before");
++        check(!panes.changeRecording(onB, !onB.enabled) && !panes.isEnabled(),
++                "stale On pane cannot reenable an already disabled ledger");
++        check(!panes.changeRecording(offB, !offB.enabled),
++                "same visible Off state after opt-in/opt-out is still a different generation");
++        add(panes, Mutation.INSTALL_OR_REPLACE, 0, 2, 0, 0);
++        check(panes.presented().entries.isEmpty(), "rejected control did not resume recording");
++
++        PermissionLedger.Presented freshOff = panes.presented();
++        check(panes.changeRecording(freshOff, true), "spread to a refreshed pane still permits opt-in");
++        add(panes, Mutation.INSTALL_OR_REPLACE, 0, 2, 0, 0);
++        check(!panes.clearPresented(onB) && panes.entries().size() == 1,
++                "an old clear cannot wipe entries from a new recording session");
++        PermissionLedger.Presented currentClear = panes.presented();
++        check(!new PermissionLedger(elapsed::get).changeRecording(currentClear, false),
++                "a history ticket from another ledger is invalid");
++        check(panes.clearPresented(currentClear) && panes.isEnabled() && panes.entries().isEmpty(),
++                "current clear only purges history and leaves matching consent enabled");
++        add(panes, Mutation.INSTALL_OR_REPLACE, 0, 2, 0, 0);
++        check(!panes.clearPresented(currentClear) && panes.entries().size() == 1,
++                "an already submitted clear cannot purge entries added during the next generation");
+         System.out.println("SafeGram PermissionLedger: " + checks + " checks passed");
+     }
+ }
