@@ -1,0 +1,85 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+@@ -91,6 +91,7 @@
+ import android.view.VelocityTracker;
+ import android.view.ViewConfiguration;
+ import android.view.ViewGroup;
++import android.view.ViewParent;
+ import android.view.ViewOutlineProvider;
+ import android.view.ViewTreeObserver;
+ import android.view.WindowInsets;
+@@ -33659,6 +33660,38 @@
+         return createMenu(v, single, listView, x, y, true, longpress);
+     }
+ 
++    private boolean ownsMessageMenu(ActionBarPopupWindow popup, View menuList, View menuFragment) {
++        return popup != null && menuList != null && menuFragment != null
++                && popup == scrimPopupWindow && menuList == chatListView && menuFragment == fragmentView
++                && menuList.isAttachedToWindow() && menuList.isShown()
++                && AndroidUtilities.isActivityRunning(getParentActivity());
++    }
++
++    private void focusMessageMenu(ActionBarPopupWindow popup, View menuList, View menuFragment, View firstItem) {
++        if (!ownsMessageMenu(popup, menuList, menuFragment) || !popup.isShowing()
++                || firstItem == null || !firstItem.isAttachedToWindow() || !firstItem.isShown()
++                || !firstItem.isEnabled() || firstItem.getAlpha() <= 0f) {
++            return;
++        }
++        final View content = popup.getContentView();
++        if (content == null) {
++            return;
++        }
++        ViewParent ancestor = firstItem.getParent();
++        while (ancestor != content) {
++            if (!(ancestor instanceof View)) {
++                return;
++            }
++            ancestor = ((View) ancestor).getParent();
++        }
++        final View focused = content.findFocus();
++        if (focused != null && focused != content && focused != firstItem) {
++            return; // The person has already moved focus within this menu.
++        }
++        firstItem.requestFocus();
++        firstItem.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
++    }
++
+     private void keepScrimPopupAboveKeyboard(ActionBarPopupWindow popupWindow) {
+         // the keyboard is usually drawn below the popup, but it's put on top of it when another window
+         // (e.g. an overlay of another app) is the ime layering target: then the popup gets the ime inset
+@@ -35625,22 +35658,24 @@
+             final int finalPopupY = popupY;
+             scrimPopupContainerLayout.setMaxHeight(maxY + height - popupY);
+             ReactionsContainerLayout finalReactionsLayout = reactionsLayout;
++            final ActionBarPopupWindow messageMenu = scrimPopupWindow;
++            final View menuList = chatListView;
++            final View menuFragment = fragmentView;
++            final View firstMenuItem = scrimPopupWindowItems != null && scrimPopupWindowItems.length > 0
++                    ? scrimPopupWindowItems[0] : null;
+             Runnable showMenu = () -> {
+-                if (scrimPopupWindow == null || fragmentView == null || scrimPopupWindow.isShowing() || !AndroidUtilities.isActivityRunning(getParentActivity())) {
++                if (!ownsMessageMenu(messageMenu, menuList, menuFragment) || messageMenu.isShowing()) {
+                     return;
+                 }
+-                scrimPopupWindow.showAtLocation(chatListView, Gravity.LEFT | Gravity.TOP, finalPopupX, finalPopupY);
+-                keepScrimPopupAboveKeyboard(scrimPopupWindow);
++                messageMenu.showAtLocation(menuList, Gravity.LEFT | Gravity.TOP, finalPopupX, finalPopupY);
++                if (!messageMenu.isShowing()) {
++                    return;
++                }
++                keepScrimPopupAboveKeyboard(messageMenu);
+                 if (isReactionsAvailableFinal && finalReactionsLayout != null) {
+                     finalReactionsLayout.startEnterAnimation(true);
+                 }
+-                AndroidUtilities.runOnUIThread(() -> {
+-                    if (scrimPopupWindowItems != null && scrimPopupWindowItems.length > 0 && scrimPopupWindowItems[0] != null) {
+-                        scrimPopupWindowItems[0].requestFocus();
+-                        scrimPopupWindowItems[0].performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
+-                        scrimPopupWindowItems[0].sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_FOCUSED);
+-                    }
+-                }, 420);
++                AndroidUtilities.runOnUIThread(() -> focusMessageMenu(messageMenu, menuList, menuFragment, firstMenuItem), 420);
+             };
+             if (glassMenu) {
+                 GlassMenuHelper.captureBlur(scrimBlur3SourceBitmap, scrimBlur3Factory, fragmentView);

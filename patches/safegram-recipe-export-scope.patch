@@ -1,0 +1,305 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBackupActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBackupActivity.kt
+index 4bee86fbb531186a097855ffcde187175e33e812..34030c8e00e85438cdf81fcf012c6ec6a62788a1 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBackupActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBackupActivity.kt
+@@ -212,7 +212,7 @@ class SafeGramRecipeBackupActivity : SafeGramRecipeShelfScreen() {
+ 
+     private fun chooseFile() {
+         if (locked() || parentActivity == null) return
+-        if (!picker.begin(SafeGramRecipeBackupGate.Request.Read)) return
++        if (!picker.beginRead()) return
+         status = null
+         render()
+         launch(Intent(Intent.ACTION_OPEN_DOCUMENT)
+@@ -228,14 +228,18 @@ class SafeGramRecipeBackupActivity : SafeGramRecipeShelfScreen() {
+         busy = true
+         status = text(R.string.SafeGramRecipeBackupPreparing)
+         render()
+-        SafeGramRecipeShelfAccess.run(activity, { shelf -> SafeRecipeBackup.encode(shelf.load()) }) { bytes, failure ->
++        SafeGramRecipeShelfAccess.run(activity, { shelf -> SafeRecipeBackup.prepareExport(shelf.load()) }) { scope, failure ->
+             busy = false
+             if (active()) {
+-                if (bytes == null) {
++                if (scope == null) {
+                     status = describe(failure)
+                     render()
+                 } else {
+-                    if (!picker.begin(SafeGramRecipeBackupGate.Request.Write(bytes))) return@run
++                    val requestCode = picker.beginWrite(scope)
++                    if (requestCode == null) {
++                        pickerUnavailable()
++                        return@run
++                    }
+                     status = null
+                     render()
+                     launch(Intent(Intent.ACTION_CREATE_DOCUMENT)
+@@ -243,7 +247,7 @@ class SafeGramRecipeBackupActivity : SafeGramRecipeShelfScreen() {
+                         .setType("application/octet-stream")
+                         .putExtra(Intent.EXTRA_TITLE, "SafeGram-recipes.sgbackup")
+                         .putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+-                        .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION), SafeGramRecipeBackupGate.CREATE)
++                        .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION), requestCode)
+                 }
+             } else if (!isFinished) {
+                 status = null
+@@ -284,7 +288,7 @@ class SafeGramRecipeBackupActivity : SafeGramRecipeShelfScreen() {
+         }
+         when (val request = reply.request) {
+             SafeGramRecipeBackupGate.Request.Read -> inspect(uri)
+-            is SafeGramRecipeBackupGate.Request.Write -> writeExport(uri, request.bytes)
++            is SafeGramRecipeBackupGate.Request.Write -> writeExport(uri, request.scope)
+         }
+     }
+ 
+@@ -412,22 +416,28 @@ class SafeGramRecipeBackupActivity : SafeGramRecipeShelfScreen() {
+         }
+     }
+ 
+-    private fun writeExport(uri: Uri, bytes: ByteArray) {
++    private fun writeExport(uri: Uri, scope: SafeRecipeBackup.ExportScope) {
+         val activity = parentActivity ?: return
+         val resolver = activity.applicationContext.contentResolver
+         busy = true
+         status = text(R.string.SafeGramRecipeBackupWriting)
+         render()
+-        SafeGramRecipeShelfAccess.run(activity, {
++        SafeGramRecipeShelfAccess.run(activity, { shelf ->
++            // load() releases its lock before encoding or opening the user-selected provider.
++            val bytes = SafeRecipeBackup.encodeReviewedExport(shelf.load(), scope)
+             fileOperation {
+                 val output = resolver.openOutputStream(uri, "wt") ?: throw IOException("Document provider returned no stream")
+                 output.use { it.write(bytes) }
+                 true
+             }
+-        }) { written, _ ->
++        }) { written, failure ->
+             busy = false
+             if (!isFinished) {
+-                status = text(if (written == true) R.string.SafeGramRecipeBackupExported else R.string.SafeGramRecipeBackupWriteProblem)
++                status = text(when {
++                    written == true -> R.string.SafeGramRecipeBackupExported
++                    failure == SafeRecipeShelf.Code.STALE -> R.string.SafeGramRecipeBackupExportStale
++                    else -> R.string.SafeGramRecipeBackupWriteProblem
++                })
+                 render()
+             }
+         }
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBackupGate.kt b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBackupGate.kt
+index 6e9fc7fd0dd97796efbb4693fa9dcad3185fc6fa..c7e3a5e7ee831af45ac3be20d8013cfc5a988ac1 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBackupGate.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBackupGate.kt
+@@ -5,7 +5,7 @@ package io.safegram.plugins.recipe
+ internal class SafeGramRecipeBackupGate {
+     sealed class Request(val code: Int) {
+         object Read : Request(OPEN)
+-        class Write(val bytes: ByteArray) : Request(CREATE)
++        class Write(val scope: SafeRecipeBackup.ExportScope, code: Int) : Request(code)
+     }
+ 
+     data class Reply(val request: Request, val accepted: Boolean)
+@@ -13,12 +13,19 @@ internal class SafeGramRecipeBackupGate {
+     private var request: Request? = null
+     val pending: Boolean get() = request != null
+ 
+-    fun begin(next: Request): Boolean {
++    fun beginRead(): Boolean {
+         if (request != null) return false
+-        request = next
++        request = Request.Read
+         return true
+     }
+ 
++    fun beginWrite(scope: SafeRecipeBackup.ExportScope): Int? {
++        if (request != null) return null
++        val code = allocateExportCode() ?: return null
++        request = Request.Write(scope, code)
++        return code
++    }
++
+     fun take(code: Int, accepted: Boolean): Reply? {
+         val previous = request ?: return null
+         if (previous.code != code) return null
+@@ -32,6 +39,14 @@ internal class SafeGramRecipeBackupGate {
+ 
+     companion object {
+         const val OPEN = 0x6650
+-        const val CREATE = 0x6651
++        // LaunchActivity can dispatch a result to multiple panes. Never recycle an export code
++        // during this process, so a cancelled, duplicate or other pane's result cannot match.
++        private const val FIRST_EXPORT = 0x7000
++        private const val LAST_EXPORT = 0x7fff
++        private var nextExportCode = FIRST_EXPORT
++
++        @Synchronized
++        private fun allocateExportCode(): Int? =
++            if (nextExportCode <= LAST_EXPORT) nextExportCode++ else null
+     }
+ }
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeRecipeBackup.java b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeRecipeBackup.java
+index 247ed449ef259e8136aa56b475c85a757bfeaa80..1b8f1ae3f5a220f865ba3b48f86b560ec664f5c7 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeRecipeBackup.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeRecipeBackup.java
+@@ -165,6 +165,46 @@ public final class SafeRecipeBackup {
+         return new Plan(shelf, current, rows, additions, duplicateCount, conflictCount, noSpaceCount);
+     }
+ 
++    /** Local picker ticket: retains only the app-managed revision and ordered entry identities. */
++    public static final class ExportScope {
++        private final long revision;
++        private final String[] ids;
++        private final long[] versions;
++
++        private ExportScope(Snapshot snapshot) {
++            revision = snapshot.revision;
++            int count = snapshot.entries.size();
++            ids = new String[count];
++            versions = new long[count];
++            for (int i = 0; i < count; i++) {
++                Entry entry = snapshot.entries.get(i);
++                ids[i] = entry.id;
++                versions[i] = entry.revision;
++            }
++        }
++
++        private boolean matches(Snapshot snapshot) {
++            if (snapshot == null || snapshot.revision != revision || snapshot.entries.size() != ids.length) return false;
++            for (int i = 0; i < ids.length; i++) {
++                Entry entry = snapshot.entries.get(i);
++                if (versions[i] != entry.revision || !ids[i].equals(entry.id)) return false;
++            }
++            return true;
++        }
++    }
++
++    public static ExportScope prepareExport(Snapshot snapshot) throws Failure {
++        if (snapshot == null) throw new Failure(Code.CORRUPT);
++        if (snapshot.entries.size() > SafeRecipeShelf.MAX_ITEMS) throw new Failure(Code.LIMIT);
++        return new ExportScope(snapshot);
++    }
++
++    /** The caller must pass a newly loaded app-private shelf, before opening its chosen destination. */
++    public static byte[] encodeReviewedExport(Snapshot current, ExportScope approved) throws Failure {
++        if (approved == null || !approved.matches(current)) throw new Failure(Code.STALE);
++        return encode(current);
++    }
++
+     public static byte[] encode(Snapshot snapshot) throws Failure {
+         if (snapshot == null) throw new Failure(Code.CORRUPT);
+         if (snapshot.entries.size() > SafeRecipeShelf.MAX_ITEMS) throw new Failure(Code.LIMIT);
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_recipe_export_scope.xml b/TMessagesProj/src/main/res/values-ru/safegram_recipe_export_scope.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..b9d36a857ef097c500c50194f29a7c57816f1637
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_recipe_export_scope.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramRecipeBackupExportStale">Полка наборов изменилась. Данные не записаны; Android мог создать пустой файл. Начни экспорт заново.</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values/safegram_recipe_export_scope.xml b/TMessagesProj/src/main/res/values/safegram_recipe_export_scope.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..d44815d44a44f56403a3ebe34884ccecd4bab34c
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_recipe_export_scope.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramRecipeBackupExportStale">The recipe shelf changed. No backup data was written; Android may have created an empty file. Start the export again.</string>
++</resources>
+diff --git a/Tools/safegram-tests/SafeGramRecipeBackupGateTest.kt b/Tools/safegram-tests/SafeGramRecipeBackupGateTest.kt
+index 4bd6fbbebc73c5d7187f57cd71fd9733e3e0fa19..485d3a68df97139480fc5f3e3bdc8f77a8e20ba4 100644
+--- a/Tools/safegram-tests/SafeGramRecipeBackupGateTest.kt
++++ b/Tools/safegram-tests/SafeGramRecipeBackupGateTest.kt
+@@ -3,24 +3,31 @@ package io.safegram.plugins.recipe
+ 
+ fun main() {
+     val gate = SafeGramRecipeBackupGate()
++    val secondPane = SafeGramRecipeBackupGate()
+     val read = SafeGramRecipeBackupGate.Request.Read
+-    val bytes = byteArrayOf(1, 2, 3)
+-    val write = SafeGramRecipeBackupGate.Request.Write(bytes)
++    val scope = SafeRecipeBackup.prepareExport(SafeRecipeShelf.Snapshot(emptyList(), 0))
+     check(!gate.pending)
+     check(gate.take(read.code, true) == null)
+-    check(gate.begin(read) && gate.pending)
+-    check(!gate.begin(write))
+-    check(gate.take(write.code, true) == null && gate.pending)
++    check(gate.beginRead() && gate.pending)
++    check(gate.beginWrite(scope) == null)
++    check(gate.take(0x6651, true) == null && gate.pending)
+     val canceled = gate.take(read.code, false)
+     check(canceled?.request === read && !canceled.accepted)
+     check(!gate.pending && gate.take(read.code, true) == null)
+-    check(gate.begin(write))
+-    val completed = gate.take(write.code, true)
++    val oldCode = checkNotNull(gate.beginWrite(scope))
++    check(gate.take(oldCode, false)?.accepted == false)
++    val code = checkNotNull(gate.beginWrite(scope))
++    val other = checkNotNull(secondPane.beginWrite(scope))
++    check(code != oldCode && other != code && other != oldCode)
++    check(gate.take(oldCode, true) == null && gate.pending)
++    check(secondPane.take(code, true) == null && secondPane.pending)
++    check(gate.take(other, true) == null && gate.pending)
++    val completed = gate.take(code, true)
+     check(completed?.accepted == true)
+-    check((completed.request as SafeGramRecipeBackupGate.Request.Write).bytes.contentEquals(bytes))
+-    check(gate.take(write.code, true) == null)
+-    check(gate.begin(write))
++    check((completed.request as SafeGramRecipeBackupGate.Request.Write).scope === scope)
++    check(gate.take(code, true) == null)
++    val cleared = checkNotNull(gate.beginWrite(scope))
+     gate.clear()
+-    check(!gate.pending && gate.take(write.code, true) == null)
+-    println("backup picker gate: matching, unrelated, canceled, success, replay and cleared callbacks")
++    check(!gate.pending && gate.take(cleared, true) == null)
++    println("backup picker gate: matching, cancelled, replay, cleared and other pane's callbacks")
+ }
+diff --git a/Tools/safegram/recipe-backup-test/SafeRecipeBackupTest.java b/Tools/safegram/recipe-backup-test/SafeRecipeBackupTest.java
+index de9d1e1735a168060a088ef4dd7e0487d3e36d2e..d63edf48ce8ebf7a03fd61eefbdfaa6c3e6def93 100644
+--- a/Tools/safegram/recipe-backup-test/SafeRecipeBackupTest.java
++++ b/Tools/safegram/recipe-backup-test/SafeRecipeBackupTest.java
+@@ -139,6 +139,44 @@ public final class SafeRecipeBackupTest {
+             check(!raw.contains(temp.toString()), "no local paths");
+             invalidInputs(bytes);
+ 
++            SafeRecipeBackup.ExportScope approved = SafeRecipeBackup.prepareExport(source.load());
++            check(Arrays.equals(bytes, SafeRecipeBackup.encodeReviewedExport(source.load(), approved)),
++                    "unchanged export stays byte-for-byte compatible");
++            fails(Code.STALE, () -> SafeRecipeBackup.encodeReviewedExport(source.load(), null));
++            fails(Code.STALE, () -> SafeRecipeBackup.encodeReviewedExport(null, approved));
++
++            SafeRecipeShelf oldExport = shelf(temp, "export-concurrent");
++            Entry privateFixture = oldExport.create("Local fixture title", "Fixture only", List.of("inert"), ONE);
++            SafeRecipeBackup.ExportScope deleted = SafeRecipeBackup.prepareExport(oldExport.load());
++            SafeRecipeShelf concurrent = shelf(temp, "export-concurrent");
++            concurrent.delete(privateFixture.id, privateFixture.revision);
++            fails(Code.STALE, () -> SafeRecipeBackup.encodeReviewedExport(oldExport.load(), deleted));
++            Entry readded = concurrent.create("Local fixture title", "Fixture only", List.of("inert"), ONE);
++            fails(Code.STALE, () -> SafeRecipeBackup.encodeReviewedExport(oldExport.load(), deleted));
++            SafeRecipeBackup.ExportScope beforeRename = SafeRecipeBackup.prepareExport(oldExport.load());
++            concurrent.replace(readded.id, readded.revision, "New fixture title", "Fixture only", List.of("inert"), ONE);
++            fails(Code.STALE, () -> SafeRecipeBackup.encodeReviewedExport(oldExport.load(), beforeRename));
++            SafeRecipeShelf differentIdentity = shelf(temp, "export-other");
++            differentIdentity.create("Inert test", "", List.of(), ONE);
++            differentIdentity.create("Another inert test", "", List.of(), ONE);
++            differentIdentity.create("Third inert test", "", List.of(), ONE);
++            differentIdentity.create("Fourth inert test", "", List.of(), ONE);
++            check(oldExport.load().revision == differentIdentity.load().revision, "same revision fixture");
++            SafeRecipeBackup.ExportScope beforeForeign = SafeRecipeBackup.prepareExport(oldExport.load());
++            fails(Code.STALE, () -> SafeRecipeBackup.encodeReviewedExport(differentIdentity.load(), beforeForeign));
++            SafeRecipeShelf sameCountDifferentIdentity = shelf(temp, "export-same-size");
++            Entry replacement = sameCountDifferentIdentity.create("A different fixture", "", List.of(), ONE);
++            replacement = sameCountDifferentIdentity.replace(replacement.id, replacement.revision,
++                    "Changed fixture", "", List.of(), ONE);
++            replacement = sameCountDifferentIdentity.replace(replacement.id, replacement.revision,
++                    "Changed fixture twice", "", List.of(), ONE);
++            sameCountDifferentIdentity.replace(replacement.id, replacement.revision,
++                    "Changed fixture again", "", List.of(), ONE);
++            check(oldExport.load().revision == sameCountDifferentIdentity.load().revision
++                    && oldExport.load().entries.size() == sameCountDifferentIdentity.load().entries.size(),
++                    "equal revision and count alone are not sufficient");
++            fails(Code.STALE, () -> SafeRecipeBackup.encodeReviewedExport(sameCountDifferentIdentity.load(), beforeForeign));
++
+             Decoded decoded = SafeRecipeBackup.decode(new ByteArrayInputStream(bytes));
+             check(decoded.count == 4, "decoded four inert recipes");
+             Arrays.fill(bytes, (byte) 0);

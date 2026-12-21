@@ -1,0 +1,197 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeShelfActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeShelfActivity.kt
+index 6b231f9..10df5e7 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeShelfActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeShelfActivity.kt
+@@ -126,20 +126,39 @@ class SafeGramRecipeShelfActivity : SafeGramRecipeShelfScreen() {
+ 
+     private fun chooseFacet(categories: Boolean) {
+         val activity = parentActivity ?: return
+-        val existing = snapshot?.entries ?: return
+-        val values = (if (categories) existing.map { it.category } else existing.flatMap { it.tags })
+-            .filter { it.isNotBlank() }.distinct().sortedWith(String.CASE_INSENSITIVE_ORDER)
+-        val names = Array<CharSequence>(values.size + 1) { if (it == 0) text(R.string.SafeGramRecipeShelfAll) else values[it - 1] }
++        val screen = fragmentView ?: return
++        val data = snapshot ?: return
++        if (busy || !canChooseFacet() || visibleDialog?.isShowing == true) return
++        val currentQuery = query
++        val opposite = if (categories) tag else category
++        val kind = if (categories) SafeRecipeShelf.FacetKind.CATEGORY else SafeRecipeShelf.FacetKind.TAG
++        val facets = data.facets(kind, currentQuery, opposite)
++        val names = Array<CharSequence>(facets.options.size + 1) { index ->
++            val item = facets.options.getOrNull(index - 1)
++            format(R.string.SafeGramRecipeShelfFacetCount,
++                item?.matches ?: facets.allMatches, item?.label ?: text(R.string.SafeGramRecipeShelfAll))
++        }
+         showDialog(AlertDialog.Builder(activity, resourceProvider)
+             .setTitle(text(if (categories) R.string.SafeGramRecipeShelfCategory else R.string.SafeGramRecipeShelfTags))
+-            .setItems(names) { _, POS ->
+-                val chosen = values.getOrNull(POS - 1)
+-                if (categories) category = chosen else tag = chosen
++            .setItems(names) { dialog, index ->
++                if (index !in names.indices || !canChooseFacet() || busy || visibleDialog !== dialog ||
++                    visibleDialog?.isShowing != true || fragmentView !== screen || snapshot !== data ||
++                    parentActivity !== activity || query != currentQuery ||
++                    (if (categories) tag else category) != opposite) return@setItems
++                val selected = facets.options.getOrNull(index - 1)?.label
++                if (categories) category = selected else tag = selected
+                 render()
+             }
+             .setNegativeButton(text(R.string.SafeGramRecipeShelfCancel), null)
+             .create())
+     }
++
++    private fun canChooseFacet(): Boolean {
++        val activity = parentActivity ?: return false
++        return isLastFragment() && !isFinished && !isPaused() && !isFinishing() && !isRemovingFromStack &&
++            !activity.isFinishing && !activity.isDestroyed
++    }
++
+ }
+ 
+ internal class SafeGramRecipeShelfDetailsActivity(private var entry: SafeRecipeShelf.Entry) : SafeGramRecipeShelfScreen() {
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeRecipeShelf.java b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeRecipeShelf.java
+index 589267c..05d0f58 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeRecipeShelf.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeRecipeShelf.java
+@@ -9,7 +9,9 @@ import java.nio.file.Path;
+ import java.util.ArrayList;
+ import java.util.Collections;
+ import java.util.Comparator;
++import java.util.LinkedHashMap;
+ import java.util.List;
++import java.util.Map;
+ import java.util.UUID;
+ import java.util.concurrent.TimeUnit;
+ 
+@@ -55,6 +57,28 @@ public final class SafeRecipeShelf {
+         }
+     }
+ 
++    public enum FacetKind { CATEGORY, TAG }
++
++    public static final class Facet {
++        public final String label;
++        public final int matches;
++
++        private Facet(String label, int matches) {
++            this.label = label;
++            this.matches = matches;
++        }
++    }
++
++    public static final class Facets {
++        public final int allMatches;
++        public final List<Facet> options;
++
++        private Facets(int allMatches, List<Facet> options) {
++            this.allMatches = allMatches;
++            this.options = Collections.unmodifiableList(options);
++        }
++    }
++
+     public static final class Snapshot {
+         public final List<Entry> entries;
+         public final long revision;
+@@ -87,6 +111,30 @@ public final class SafeRecipeShelf {
+             return Collections.unmodifiableList(found);
+         }
+ 
++        /**
++         * Options for one picker in the context of the search and the other picker only.
++         * Keep the display spelling from the newest matching entry; group by search identity.
++         */
++        public Facets facets(FacetKind kind, String query, String opposite) {
++            boolean categories = kind == FacetKind.CATEGORY;
++            List<Entry> matched = search(query, categories ? null : opposite, categories ? opposite : null);
++            Map<String, Facet> byKey = new LinkedHashMap<>();
++            for (Entry entry : matched) {
++                if (categories) addFacet(byKey, entry.category);
++                else for (String tag : entry.tags) addFacet(byKey, tag);
++            }
++            List<Facet> options = new ArrayList<>(byKey.values());
++            options.sort(Comparator.comparing((Facet item) -> item.label, String.CASE_INSENSITIVE_ORDER)
++                    .thenComparing(item -> item.label));
++            return new Facets(matched.size(), options);
++        }
++
++        private static void addFacet(Map<String, Facet> facets, String label) {
++            if (label.isEmpty()) return;
++            facets.compute(RecipeShelfMetadata.key(label), (key, before) ->
++                    before == null ? new Facet(label, 1) : new Facet(before.label, before.matches + 1));
++        }
++
+         private static boolean containsTag(Entry entry, String marker) {
+             for (String tag : entry.tags) if (RecipeShelfMetadata.key(tag).equals(marker)) return true;
+             return false;
+diff --git a/TMessagesProj/src/main/res/values/safegram_recipe_shelf.xml b/TMessagesProj/src/main/res/values/safegram_recipe_shelf.xml
+index c6454ec..c5ac922 100644
+--- a/TMessagesProj/src/main/res/values/safegram_recipe_shelf.xml
++++ b/TMessagesProj/src/main/res/values/safegram_recipe_shelf.xml
+@@ -8,6 +8,7 @@
+     <string name="SafeGramRecipeShelfTagsHint">Up to %1$d comma-separated tags.</string>
+     <string name="SafeGramRecipeShelfCategorySelected">Category: %1$s</string>
+     <string name="SafeGramRecipeShelfTagSelected">Tags: %1$s</string>
++    <string name="SafeGramRecipeShelfFacetCount">%1$d · %2$s</string>
+     <string name="SafeGramRecipeShelfAll">All</string>
+     <string name="SafeGramRecipeShelfLoading">Reading shelf…</string>
+     <string name="SafeGramRecipeShelfRetry">Retry</string>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_recipe_shelf.xml b/TMessagesProj/src/main/res/values-ru/safegram_recipe_shelf.xml
+index 552fde6..5a93bfd 100644
+--- a/TMessagesProj/src/main/res/values-ru/safegram_recipe_shelf.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_recipe_shelf.xml
+@@ -8,6 +8,7 @@
+     <string name="SafeGramRecipeShelfTagsHint">До %1$d меток через запятую.</string>
+     <string name="SafeGramRecipeShelfCategorySelected">Категория: %1$s</string>
+     <string name="SafeGramRecipeShelfTagSelected">Метки: %1$s</string>
++    <string name="SafeGramRecipeShelfFacetCount">%1$d · %2$s</string>
+     <string name="SafeGramRecipeShelfAll">Все</string>
+     <string name="SafeGramRecipeShelfLoading">Читаем полку…</string>
+     <string name="SafeGramRecipeShelfRetry">Повторить</string>
+diff --git a/Tools/safegram/SafeRecipeShelfTest.java b/Tools/safegram/SafeRecipeShelfTest.java
+index 74737a0..511ee18 100644
+--- a/Tools/safegram/SafeRecipeShelfTest.java
++++ b/Tools/safegram/SafeRecipeShelfTest.java
+@@ -237,6 +237,35 @@ public final class SafeRecipeShelfTest {
+         eq(MAX_ITEMS, shelf.load().entries.size());
+     }
+ 
++    private static void facetCounts(Path dir) throws Exception {
++        SafeRecipeShelf shelf = new SafeRecipeShelf(dir.toFile());
++        shelf.create("План проекта", "РАБОТА", List.of("Спринт", "ＲＥＡＤ"), A);
++        shelf.create("План команды", "Работа", List.of("спринт", "read"), B);
++        shelf.create("Личный план", "Личное", List.of("Черновик"), B);
++        shelf.create("План без категории", "", List.of(), B);
++        Snapshot data = shelf.load();
++        Facets allCategories = data.facets(FacetKind.CATEGORY, "план", null);
++        eq(4, allCategories.allMatches);
++        eq(List.of("Личное", "Работа"), allCategories.options.stream().map(x -> x.label).toList());
++        eq(List.of(1, 2), allCategories.options.stream().map(x -> x.matches).toList());
++        Facets narrowed = data.facets(FacetKind.CATEGORY, "план", "СПРИНТ");
++        eq(2, narrowed.allMatches);
++        eq("Работа", narrowed.options.get(0).label);
++        eq(2, narrowed.options.get(0).matches);
++        Facets tags = data.facets(FacetKind.TAG, "план", "РАБОТА");
++        eq(2, tags.allMatches);
++        eq(List.of("read", "спринт"), tags.options.stream().map(x -> x.label).toList());
++        eq(List.of(2, 2), tags.options.stream().map(x -> x.matches).toList());
++        for (Facet item : tags.options) eq(item.matches, data.search("план", "РАБОТА", item.label).size());
++        eq(0, data.facets(FacetKind.TAG, "нет совпадений", null).allMatches);
++        eq(List.of(), data.facets(FacetKind.TAG, "нет совпадений", null).options);
++        try {
++            allCategories.options.clear();
++            throw new AssertionError("expected immutable facet choices");
++        } catch (UnsupportedOperationException expected) { checks++; }
++        eq(4L, shelf.load().revision);
++    }
++
+     interface Body { void write(DataOutputStream out) throws IOException; }
+ 
+     private static byte[] fixture(int version, long revision, int count, Body body) throws IOException {
+@@ -355,6 +384,7 @@ public final class SafeRecipeShelfTest {
+             concurrent(root.resolve("concurrent"));
+             processes(root.resolve("processes"));
+             capacity(root.resolve("capacity"));
++            facetCounts(root.resolve("facets"));
+             storage(root.resolve("storage"));
+         } finally {
+             try (var tree = Files.walk(root)) {

@@ -1,0 +1,116 @@
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/components/AltSeekbar.java
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/components/AltSeekbar.java
+@@ -19,11 +19,21 @@
+ import android.annotation.SuppressLint;
+ import android.content.Context;
+ import android.graphics.Canvas;
++import android.graphics.Color;
++import android.graphics.drawable.ColorDrawable;
+ import android.graphics.drawable.Drawable;
++import android.graphics.drawable.GradientDrawable;
++import android.graphics.drawable.InsetDrawable;
++import android.graphics.drawable.StateListDrawable;
++import android.os.Build;
+ import android.text.TextUtils;
++import android.util.StateSet;
+ import android.util.TypedValue;
+ import android.view.Gravity;
+ import android.view.HapticFeedbackConstants;
++import android.view.KeyEvent;
++import android.view.View;
++import android.view.accessibility.AccessibilityNodeInfo;
+ import android.widget.FrameLayout;
+ import android.widget.LinearLayout;
+ import android.widget.TextView;
+@@ -59,11 +69,13 @@
+     private int vibro = -1;
+ 
+     private final OnDrag onDrag;
++    private final String accessibilityLabel;
+ 
+     public AltSeekbar(Context context, OnDrag onDrag, int min, int max, String title, String left, String right) {
+         super(context);
+ 
+         this.onDrag = onDrag;
++        this.accessibilityLabel = title;
+         this.max = max;
+         this.min = min;
+ 
+@@ -76,6 +88,8 @@
+         headerTextView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader));
+         headerTextView.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
+         headerTextView.setText(title);
++        // The slider itself exposes this name; avoid a duplicate focus stop for its visual title.
++        headerTextView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+         headerLayout.addView(headerTextView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL));
+ 
+         headerValue = new AnimatedTextView(context, false, true, true) {
+@@ -220,6 +234,8 @@
+     private void initSlider() {
+         if (ExteraConfig.getNewSliderStyle()) {
+             slider = MaterialSliderUiHelper.create(getContext());
++            // Material includes the host description in its virtual thumb's accessible name.
++            slider.setContentDescription(accessibilityLabel);
+             MaterialSliderUiHelper.applyContinuousStyle(slider);
+             slider.addOnChangeListener((slider, value, fromUser) -> {
+                 if (fromUser) onDrag.run(value);
+@@ -238,6 +254,7 @@
+             addView(slider, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 50 + 6, Gravity.TOP, 7, 68, 7, 6));
+         } else {
+             seekBarView = new SeekBarView(getContext(), true, null);
++            configureClassicSlider(seekBarView);
+             seekBarView.setReportChanges(true);
+             seekBarView.setDelegate((stop, progress) -> {
+                 float newValue = min + (max - min) * progress;
+@@ -251,6 +268,51 @@
+         setProgress(currentValue);
+     }
+ 
++    private void configureClassicSlider(SeekBarView classic) {
++        classic.setContentDescription(accessibilityLabel);
++        classic.setFocusable(true);
++        classic.setOnKeyListener((view, keyCode, event) -> adjustClassicSlider(classic, keyCode, event));
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
++            classic.setDefaultFocusHighlightEnabled(false);
++        }
++        GradientDrawable ring = new GradientDrawable();
++        ring.setColor(Color.TRANSPARENT);
++        ring.setCornerRadius(dp(12));
++        ring.setStroke(dp(2), focusInk(
++                Theme.getColor(Theme.key_windowBackgroundWhite),
++                Theme.getColor(Theme.key_windowBackgroundGray),
++                Theme.getColor(Theme.key_player_progress)));
++        StateListDrawable focus = new StateListDrawable();
++        focus.addState(new int[] {android.R.attr.state_enabled, android.R.attr.state_focused}, ring);
++        focus.addState(StateSet.WILD_CARD, new ColorDrawable(Color.TRANSPARENT));
++        classic.setForeground(new InsetDrawable(focus, dp(1)));
++    }
++
++    private static int focusInk(int surface, int backing, int preferred) {
++        int background = ColorUtils.compositeColors(surface, ColorUtils.setAlphaComponent(backing, 255));
++        int color = ColorUtils.compositeColors(preferred, background);
++        if (ColorUtils.calculateContrast(color, background) >= 3.0) return color;
++        return ColorUtils.calculateContrast(Color.BLACK, background) >=
++                ColorUtils.calculateContrast(Color.WHITE, background) ? Color.BLACK : Color.WHITE;
++    }
++
++    private static boolean adjustClassicSlider(SeekBarView classic, int keyCode, KeyEvent event) {
++        final boolean forward = keyCode == KeyEvent.KEYCODE_DPAD_RIGHT;
++        if ((!forward && keyCode != KeyEvent.KEYCODE_DPAD_LEFT) || event.getAction() != KeyEvent.ACTION_DOWN
++                || !event.hasNoModifiers() || event.isCanceled() || !classic.isFocused() || !classic.isEnabled()
++                || !classic.isShown() || !classic.isAttachedToWindow() || classic.isDragging()) {
++            return false;
++        }
++        final float progress = classic.getProgress();
++        if (!(progress >= 0f && progress <= 1f)) return false;
++        // Classical thumb coordinates use a physical left-to-right track, also in RTL.
++        if (event.getRepeatCount() == 0 && (forward ? progress < 1f : progress > 0f)) {
++            classic.performAccessibilityAction(forward
++                    ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, null);
++        }
++        return true;
++    }
++
+     public void updateStyle() {
+         if (slider != null) {
+             removeView(slider);

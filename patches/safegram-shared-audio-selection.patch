@@ -1,0 +1,116 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/SharedMediaLayout.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/SharedMediaLayout.java
+index eb52039..c5ec7fd 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/SharedMediaLayout.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/SharedMediaLayout.java
+@@ -1806,7 +1806,7 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
+         for (int a = 0; a < 10; a++) {
+             //cellCache.add(new SharedPhotoVideoCell(context));
+             if (initialTab == MediaDataController.MEDIA_MUSIC) {
+-                SharedAudioCell cell = new SharedAudioCell(context, resourcesProvider) {
++                SharedAudioCell cell = new LoadedSharedAudioCell(context, MediaDataController.MEDIA_MUSIC) {
+                     @Override
+                     public boolean needPlayMessage(MessageObject messageObject) {
+                         if (messageObject.isVoice() || messageObject.isRoundVideo()) {
+@@ -8104,6 +8104,93 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
+         }
+     }
+ 
++    /** Loaded voice/music rows: the TalkBack click follows the same selection as a tap. */
++    private class LoadedSharedAudioCell extends SharedAudioCell {
++        private final int mediaType;
++
++        LoadedSharedAudioCell(Context context, int mediaType) {
++            super(context, SharedAudioCell.VIEW_TYPE_DEFAULT, SharedMediaLayout.this.resourcesProvider);
++            this.mediaType = mediaType;
++        }
++
++        private int currentAudioPosition() {
++            if (!(getParent() instanceof RecyclerListView) || getClosestTab() != mediaType) {
++                return RecyclerView.NO_POSITION;
++            }
++            final RecyclerListView list = (RecyclerListView) getParent();
++            if (!list.isShown() || !(list.getAdapter() instanceof SharedDocumentsAdapter)
++                    || ((SharedDocumentsAdapter) list.getAdapter()).currentType != mediaType) {
++                return RecyclerView.NO_POSITION;
++            }
++            return list.getChildAdapterPosition(this);
++        }
++
++        private MessageObject currentAudioAt(int position) {
++            if (position == RecyclerView.NO_POSITION) {
++                return null;
++            }
++            final int index = position - sharedMediaData[mediaType].startOffset;
++            final ArrayList<MessageObject> messages = sharedMediaData[mediaType].messages;
++            final MessageObject shown = getMessage();
++            if (shown == null || index < 0 || index >= messages.size()) {
++                return null;
++            }
++            final MessageObject current = messages.get(index);
++            return current != null && sameSharedAudioIdentity(shown.getId(), shown.getDialogId(),
++                    current.getId(), current.getDialogId()) ? current : null;
++        }
++
++        @Override
++        public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
++            if (getMessage() == null) {
++                info.setEnabled(false);
++                info.setClickable(false);
++                return;
++            }
++            super.onInitializeAccessibilityNodeInfo(info);
++            if (!isActionModeShowed) {
++                return;
++            }
++            info.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK);
++            final MessageObject current = currentAudioAt(currentAudioPosition());
++            if (current == null) {
++                info.setEnabled(false);
++                info.setClickable(false);
++                info.setCheckable(false);
++                info.setChecked(false);
++                return;
++            }
++            final int loadIndex = current.getDialogId() == dialog_id ? 0 : 1;
++            final boolean checked = selectedFiles[loadIndex].indexOfKey(current.getId()) >= 0;
++            info.setClassName(android.widget.CheckBox.class.getName());
++            info.setClickable(true);
++            info.setCheckable(true);
++            info.setChecked(checked);
++            info.addAction(new AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK,
++                    getString(checked ? R.string.Deselect : R.string.Select)));
++        }
++
++        @Override
++        public boolean performAccessibilityAction(int action, Bundle arguments) {
++            if (action == AccessibilityNodeInfo.ACTION_CLICK && isActionModeShowed) {
++                final int position = currentAudioPosition();
++                final MessageObject current = currentAudioAt(position);
++                if (current == null) {
++                    // Never fall through to the cell's playback/download action for an old holder.
++                    return false;
++                }
++                onItemClick(position, this, current, 0, mediaType);
++                return true;
++            }
++            return super.performAccessibilityAction(action, arguments);
++        }
++    }
++
++    private static boolean sameSharedAudioIdentity(int displayedId, long displayedDialog,
++                                                   int currentId, long currentDialog) {
++        return displayedId == currentId && displayedDialog == currentDialog;
++    }
++
+     private class SharedDocumentsAdapter extends RecyclerListView.FastScrollAdapter {
+ 
+         private Context mContext;
+@@ -8181,7 +8268,7 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
+                             p.removeView(view);
+                         }
+                     } else {
+-                        view = new SharedAudioCell(mContext, SharedAudioCell.VIEW_TYPE_DEFAULT, resourcesProvider) {
++                        view = new LoadedSharedAudioCell(mContext, currentType) {
+                             @Override
+                             public boolean needPlayMessage(MessageObject messageObject) {
+                                 if (messageObject.isVoice() || messageObject.isRoundVideo()) {
