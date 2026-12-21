@@ -25,7 +25,7 @@ SafeGram читает до 128 КиБ, показывает отпечаток �
 
 ## DEX
 
-Нужен одиночный DEX 035, 037, 038 или 039 с открытым классом `safegram.plugin.Entry`. Первая точка входа — `public static String run(android.content.Context client)`. Если её нет, загрузчик ищет `public static String run()`, затем прежнюю `public static int proposeStyle()`. Для последней выводится допустимое число без автоматического изменения оформления.
+Нужен одиночный DEX 035, 037, 038 или 039 с открытым классом `safegram.plugin.Entry`. Android 10 и новее также поддерживают DEX 040. Первая точка входа — `public static String run(android.content.Context client)`. Если её нет, загрузчик ищет `public static String run()`, затем прежнюю `public static int proposeStyle()`. Для последней выводится допустимое число без автоматического изменения оформления.
 
 Собери [Entry.java](../examples/Entry.java) из корня репозитория с JDK 17 и Android SDK 36.
 

@@ -402,6 +402,49 @@ index 1d0d67f210390d0afd37758c1280dbd4879330b9..a814d710cc96337a4e47ee5a1bc4a1cc
          long bit = 1L << index;
          if ((configured(context, group) & bit) == 0) return;
          long before = enabled(context, group);
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeDexEnvelope.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeDexEnvelope.java
+index de0ca31b9259fee382f384e187bc57ef4a1fcb07..689110c4862dfec5603add64aa20e63589ec2a66 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeDexEnvelope.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeDexEnvelope.java
+@@ -1,20 +1,29 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ package io.safegram.plugins;
+ 
+-/** Small single raw DEX envelope. The Android VM, not this filter, verifies bytecode. */
++/** Small single raw DEX envelope. ART verifies the bytecode. */
+ public final class SafeDexEnvelope {
+     public static final int MAX_BYTES = 128 * 1024;
++    private static final int HEADER_SIZE = 0x70;
++    // header_item for DEX 035–040 (source.android.com/docs/core/runtime/dex-format).
++    private static final int DATA_SIZE_OFFSET = 0x68;
++    private static final int DATA_OFFSET_OFFSET = 0x6c;
+     private SafeDexEnvelope() {}
+ 
+     public static boolean accepts(byte[] b) {
+-        if (b == null || b.length < 112 || b.length > MAX_BYTES) return false;
+-        return b[0] == 'd' && b[1] == 'e' && b[2] == 'x' && b[3] == 10
+-                && b[4] == '0' && b[5] == '3' && (b[6] == '5' || b[6] == '7' || b[6] == '8' || b[6] == '9')
+-                && b[7] == 0 && le(b, 32) == b.length && le(b, 36) == 112
+-                && le(b, 40) == 0x12345678 && le(b, 44) == 0 && le(b, 48) == 0
+-                && le(b, 52) >= 112 && le(b, 52) <= b.length - 4
+-                && le(b, 104) >= 112 && le(b, 104) <= b.length
+-                && le(b, 100) == b.length - le(b, 104);
++        if (b == null || b.length < HEADER_SIZE || b.length > MAX_BYTES) return false;
++        if (b[0] != 'd' || b[1] != 'e' || b[2] != 'x' || b[3] != 10
++                || b[4] != '0' || b[7] != 0
++                || le(b, 32) != b.length || le(b, 36) != HEADER_SIZE
++                || le(b, 40) != 0x12345678 || le(b, 44) != 0 || le(b, 48) != 0) return false;
++        boolean legacyVersion = b[5] == '3' && (b[6] == '5' || b[6] == '7' || b[6] == '8' || b[6] == '9');
++        if (!legacyVersion && !(b[5] == '4' && b[6] == '0')) return false;
++        int dataSize = le(b, DATA_SIZE_OFFSET);
++        int dataOffset = le(b, DATA_OFFSET_OFFSET);
++        int mapOffset = le(b, 52);
++        return dataOffset >= HEADER_SIZE && dataOffset <= b.length
++                && dataSize >= 4 && dataSize <= b.length - dataOffset
++                && mapOffset >= dataOffset && mapOffset <= dataOffset + dataSize - 4;
+     }
+ 
+     private static int le(byte[] b, int start) {
 diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeDexTrialClient.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeDexTrialClient.java
 deleted file mode 100644
 index 9d0671eb2f12d2e2760ea85f707afdc795d0d395..0000000000000000000000000000000000000000
@@ -898,7 +941,7 @@ index 614b13383324fd31d0f1c911f75cad5602c617df..a47e952fa2d9829391db2168159cc090
              return;
          }
 diff --git a/TMessagesProj/src/main/res/values-ru/safegram.xml b/TMessagesProj/src/main/res/values-ru/safegram.xml
-index 76e07581d9118666e7c9ed991f8b6f5f2d372687..bc4e41f7e9a1fd1b7a7557199e62fe30c7fc3df0 100644
+index 76e07581d9118666e7c9ed991f8b6f5f2d372687..7492954b368eb83712461a6b963c4d7bf980003e 100644
 --- a/TMessagesProj/src/main/res/values-ru/safegram.xml
 +++ b/TMessagesProj/src/main/res/values-ru/safegram.xml
 @@ -2,15 +2,14 @@
@@ -964,7 +1007,7 @@ index 76e07581d9118666e7c9ed991f8b6f5f2d372687..bc4e41f7e9a1fd1b7a7557199e62fe30
      <string name="SafeGramReviewSensitive">В файле есть ссылки, связанные с чувствительными ресурсами Android или запуском кода. По одним ссылкам нельзя определить, как файл повёл бы себя при запуске.</string>
 -    <string name="SafeGramReviewDex">Файл похож на байт-код DEX. SafeGram может проверить часть признаков в самом файле, но не может его установить.</string>
 -    <string name="SafeGramReviewPython">Python и другой код старых плагинов не поддерживаются. Отсутствие найденных признаков не означает, что файл безопасен.</string>
-+    <string name="SafeGramReviewDex">Для запуска выбери один файл .dex с корректным заголовком DEX 035, 037, 038 или 039. Архивы не поддерживаются.</string>
++    <string name="SafeGramReviewDex">Для запуска выбери один файл .dex с корректным заголовком DEX 035, 037, 038, 039 или 040. Архивы не поддерживаются.</string>
 +    <string name="SafeGramReviewPython">Для запуска выбери исходный файл .py в UTF-8. Файлы .pyc и старый API exteraGram не поддерживаются.</string>
      <string name="SafeGramReviewBinary">Это неподдерживаемый архив или бинарный формат. SafeGram не распаковывал его и не передавал среде выполнения.</string>
      <string name="SafeGramReviewTheme">Версия, параметры или синтаксис файла оформления не поддерживаются.</string>
@@ -999,7 +1042,7 @@ index 76e07581d9118666e7c9ed991f8b6f5f2d372687..bc4e41f7e9a1fd1b7a7557199e62fe30
 +    <string name="SafeGramRunOutput">Вывод плагина</string>
  </resources>
 diff --git a/TMessagesProj/src/main/res/values/safegram.xml b/TMessagesProj/src/main/res/values/safegram.xml
-index 8b4f92a191ddb0b42d609d8ff278a5915a493cde..50d343f392856bfe908f6b87ed562950f2dc0d5c 100644
+index 8b4f92a191ddb0b42d609d8ff278a5915a493cde..af3fa6e216b623d85645b28e766ce2b0ed110908 100644
 --- a/TMessagesProj/src/main/res/values/safegram.xml
 +++ b/TMessagesProj/src/main/res/values/safegram.xml
 @@ -2,15 +2,14 @@
@@ -1065,7 +1108,7 @@ index 8b4f92a191ddb0b42d609d8ff278a5915a493cde..50d343f392856bfe908f6b87ed562950
      <string name="SafeGramReviewSensitive">The file contains references associated with sensitive Android resources or executable code. References alone do not prove what the file would do.</string>
 -    <string name="SafeGramReviewDex">The file looks like DEX bytecode. SafeGram can inspect a limited set of static indicators but cannot install it.</string>
 -    <string name="SafeGramReviewPython">Python and other legacy plugin code are not supported. A lack of detected indicators is not a safety verdict.</string>
-+    <string name="SafeGramReviewDex">Choose a single raw .dex file with a valid DEX 035, 037, 038 or 039 header. Archives are unsupported.</string>
++    <string name="SafeGramReviewDex">Choose a single raw .dex file with a valid DEX 035, 037, 038, 039 or 040 header. Archives are unsupported.</string>
 +    <string name="SafeGramReviewPython">Select a UTF-8 .py source file. Compiled .pyc files and the legacy exteraGram API are unsupported.</string>
      <string name="SafeGramReviewBinary">The file is an unsupported archive or binary format. SafeGram did not unpack or open it in a runtime.</string>
      <string name="SafeGramReviewTheme">This appearance file has an unsupported version, invalid settings, or incorrect syntax.</string>

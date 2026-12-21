@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.safegram.plugins;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -34,6 +36,21 @@ public final class PluginProgramTest {
         check(!PluginProgram.valid(PluginProgram.PYTHON, Arrays.copyOf(limit, limit.length + 1)), "limit");
         check(!PluginProgram.valid(3, source), "no other engine");
         check(!PluginProgram.valid(PluginProgram.DEX, new byte[112]), "bad DEX");
+        // Envelope only. D8 below supplies complete bytecode on runners with the Android SDK.
+        ByteBuffer header = ByteBuffer.allocate(208).order(ByteOrder.LITTLE_ENDIAN);
+        header.put("dex\n039\0".getBytes(StandardCharsets.US_ASCII));
+        header.putInt(32, header.capacity()).putInt(36, 0x70).putInt(40, 0x12345678);
+        header.putInt(52, 184).putInt(100, 128).putInt(104, 48).putInt(108, 160);
+        check(PluginProgram.valid(PluginProgram.DEX, header.array()), "data section starts after class definitions");
+        header.put(5, (byte) '4').put(6, (byte) '0');
+        check(PluginProgram.valid(PluginProgram.DEX, header.array()), "DEX 040 header");
+        header.put(6, (byte) '1');
+        check(!PluginProgram.valid(PluginProgram.DEX, header.array()), "no DEX containers");
+        header.put(6, (byte) '0');
+        header.putInt(104, Integer.MAX_VALUE);
+        check(!PluginProgram.valid(PluginProgram.DEX, header.array()), "data outside file");
+        header.putInt(104, 48).putInt(52, 156);
+        check(!PluginProgram.valid(PluginProgram.DEX, header.array()), "map outside data");
         for (boolean client : new boolean[]{false, true}) {
             byte[] file = source.clone();
             PluginProgram program = PluginProgram.prepare("Пример.py", file, client, revision);
