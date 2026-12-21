@@ -1,0 +1,55 @@
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/pillstack/ui/pills/weather/WeatherSettingsActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/pillstack/ui/pills/weather/WeatherSettingsActivity.kt
+@@ -188,7 +188,7 @@
+             items.add(UItem.asShadow(getString(R.string.WeatherSettingsInfo)))
+             if (!Weather.isLocationPermissionGranted()) {
+                 items.add(UItem.asButton(ITEM_USE_CURRENT_LOCATION, R.drawable.report, getString(R.string.WeatherLocationPermissionGrant)).red())
+-                items.add(UItem.asShadow(getString(R.string.safegram_weather_location_needed)))
++                items.add(UItem.asShadow(io.safegram.SafeGramStrings.text(R.string.safegram_weather_location_needed)))
+             } else if (!Weather.isLocationEnabled()) {
+                 items.add(UItem.asButton(ITEM_ENABLE_LOCATION, R.drawable.filled_location, getString(R.string.WeatherLocationServicesEnable)).accent())
+                 items.add(UItem.asShadow(getString(R.string.GpsDisabledAlertText)))
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/chats/ChatsPreferencesActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/chats/ChatsPreferencesActivity.kt
+@@ -422,7 +422,7 @@
+         items.add(uCheck(ChatsItem.SWIPE_TO_PIP, getString(R.string.SwipeToPip), swipeToPip, linkAlias = "swipeToPip"))
+         items.add(uCheck(ChatsItem.UNMUTE_WITH_VOLUME_BUTTONS, getString(R.string.UnmuteWithVolumeButtons), unmuteWithVolumeButtons, getString(R.string.UnmuteWithVolumeButtonsInfo), linkAlias = "unmuteWithVolumeButtons"))
+         pauseOnMinimize.fill(items)
+-        items.add(UItem.asShadow(getString(R.string.safegram_pause_minimize_info)))
++        items.add(UItem.asShadow(io.safegram.SafeGramStrings.text(R.string.safegram_pause_minimize_info)))
+     }
+ 
+     override fun onClick(item: UItem, view: View, position: Int, x: Float, y: Float) {
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ArticleViewer.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ArticleViewer.java
+@@ -17016,7 +17016,7 @@
+         public void set(String url, int code, String description) {
+             if (code == 590) {
+                 titleView.setText(getString(R.string.PageBlocked));
+-                descriptionView.setText(AndroidUtilities.replaceTags(formatString(R.string.safegram_page_blocked_description, url)));
++                descriptionView.setText(AndroidUtilities.replaceTags(io.safegram.SafeGramStrings.format(R.string.safegram_page_blocked_description, url)));
+ 
+                 codeView.setVisibility(GONE);
+                 buttonView.setVisibility(GONE);
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertDocumentLayout.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertDocumentLayout.java
+@@ -1380,7 +1380,7 @@
+             File appFiles = ApplicationLoader.applicationContext.getExternalFilesDir(null);
+             if (appFiles != null) {
+                 addAppFolderShortcut(new File(appFiles, SafeGramStorage.FOLDER), LocaleController.getString(R.string.AppName));
+-                addAppFolderShortcut(new File(appFiles, SafeGramStorage.LEGACY_FOLDER), LocaleController.getString(R.string.safegram_older_files));
++                addAppFolderShortcut(new File(appFiles, SafeGramStorage.LEGACY_FOLDER), io.safegram.SafeGramStrings.text(R.string.safegram_older_files));
+             }
+         } catch (Exception e) {
+             FileLog.e(e);
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/EmojiView.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/EmojiView.java
+@@ -1461,7 +1461,7 @@
+                         String finalEmoticon = emoticon;
+                         factory.createEmojiBulletin(
+                                 document,
+-                                LocaleController.getString(R.string.safegram_local_premium_emoji_hint),
++                                io.safegram.SafeGramStrings.text(R.string.safegram_local_premium_emoji_hint),
+                                 LocaleController.getString(R.string.OK),
+                                 () -> {
+                                     ExteraConfig.getPreferences().edit().putBoolean("local_premium_emoji_hint" + currentAccount, true).apply();

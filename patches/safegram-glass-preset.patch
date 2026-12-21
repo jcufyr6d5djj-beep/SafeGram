@@ -1,0 +1,42 @@
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -30,6 +30,8 @@
+ import com.exteragram.messenger.headerBlurStyle
+ import com.exteragram.messenger.preferences.BasePreferencesActivity
+ import com.exteragram.messenger.sectionRadius
++import com.exteragram.messenger.newChatHeaderStyle
++import com.exteragram.messenger.newNavigationBarStyle
+ import com.exteragram.messenger.removeMessageTail
+ import com.exteragram.messenger.replaceEditedWithIcon
+ import com.exteragram.messenger.replyColors
+@@ -155,6 +157,8 @@
+             .setPositiveButton(safeString(R.string.SafeGramApply)) { _, _ ->
+                 centerTitle = true
+                 sectionRadius = 20f
++                newChatHeaderStyle = false
++                newNavigationBarStyle = false
+                 glassMenuAndHeader(7)
+                 parentLayout?.rebuildFragments(0)
+             }.create())
+--- a/TMessagesProj/src/main/res/values/safegram.xml
++++ b/TMessagesProj/src/main/res/values/safegram.xml
+@@ -8,7 +8,7 @@
+     <string name="SafeGramLegacyBlocked">Executable plugin blocked. The file was not installed or run.</string>
+     <string name="SafeGramPluginRejected">Plugin rejected: invalid format or isolated check unavailable.</string>
+     <string name="SafeGramStylePreset">Soft glass style</string>
+-    <string name="SafeGramStyleSummary">Center headings, round settings groups and use glass accents where supported. Chat permissions stay unchanged.</string>
++    <string name="SafeGramStyleSummary">Use centered titles, rounded settings groups and the existing glass header and tab bar. System and battery-saving effects still apply.</string>
+     <string name="SafeGramApply">Apply</string>
+     <string name="SafeGramReview">Review appearance plugin</string>
+     <string name="SafeGramPluginConfirm">This plugin can change only the following appearance options.</string>
+--- a/TMessagesProj/src/main/res/values-ru/safegram.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram.xml
+@@ -8,7 +8,7 @@
+     <string name="SafeGramLegacyBlocked">Исполняемый плагин заблокирован. Файл не установлен и не запущен.</string>
+     <string name="SafeGramPluginRejected">Плагин отклонён: формат не подходит или изолированная проверка недоступна.</string>
+     <string name="SafeGramStylePreset">Мягкое стекло</string>
+-    <string name="SafeGramStyleSummary">Заголовки по центру, скруглённые группы настроек и стеклянные акценты там, где они поддерживаются. Доступ к чатам не меняется.</string>
++    <string name="SafeGramStyleSummary">Заголовки по центру, скруглённые группы настроек, стеклянная шапка и панель вкладок. Системные ограничения эффектов и энергосбережение остаются включёнными.</string>
+     <string name="SafeGramApply">Применить</string>
+     <string name="SafeGramReview">Проверка плагина оформления</string>
+     <string name="SafeGramPluginConfirm">Плагин может изменить только эти настройки оформления:</string>

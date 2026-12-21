@@ -1,0 +1,247 @@
+--- a/TMessagesProj/build.gradle
++++ b/TMessagesProj/build.gradle
+@@ -150,7 +150,8 @@
+ 
+     androidResources {
+         noCompress += "pack"
+-        localeFilters += ["zz"]
++        // SafeGram strings use Android resources, not the generated Telegram catalogs.
++        localeFilters += ["zz", "ru"]
+     }
+ 
+     externalNativeBuild.cmake.path 'jni/CMakeLists.txt'
+--- a/TMessagesProj/src/main/java/io/safegram/SafeGramStrings.java
++++ b/TMessagesProj/src/main/java/io/safegram/SafeGramStrings.java
+@@ -1,18 +1,33 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ package io.safegram;
+ 
++import android.content.Context;
++import android.content.res.Configuration;
+ import androidx.annotation.StringRes;
++import java.util.Locale;
++import org.telegram.messenger.LocaleController;
+ import org.telegram.messenger.ApplicationLoader;
+ 
+ /** Fork-owned strings are packaged resources, not Telegram language-pack entries. */
+ public final class SafeGramStrings {
+     private SafeGramStrings() {}
+ 
++    private static Context localizedContext() {
++        final Context app = ApplicationLoader.applicationContext;
++        final Locale locale = LocaleController.getInstance().getCurrentLocale();
++        if (locale == null || locale.equals(app.getResources().getConfiguration().getLocales().get(0))) {
++            return app;
++        }
++        final Configuration config = new Configuration(app.getResources().getConfiguration());
++        config.setLocale(locale);
++        return app.createConfigurationContext(config);
++    }
++
+     public static String text(@StringRes int id) {
+-        return ApplicationLoader.applicationContext.getString(id);
++        return localizedContext().getString(id);
+     }
+ 
+     public static String format(@StringRes int id, Object... args) {
+-        return ApplicationLoader.applicationContext.getString(id, args);
++        return localizedContext().getString(id, args);
+     }
+ }
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+@@ -50936,6 +50936,50 @@
+         sponsoredAbout.addView(infoText, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, (LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT) | Gravity.CENTER_VERTICAL));
+ 
+         return sponsoredAbout;
++    }
++
++    private boolean canSaveSafeGramAttachment(MessageObject message, File file) {
++        if (Build.VERSION.SDK_INT < 30 || BuildVars.NO_SCOPED_STORAGE || currentEncryptedChat != null
++                || inPreviewMode || isInScheduleMode() || getParentActivity() == null || !isLastFragment()
++                || getParentActivity().isFinishing() || message == null || message.messageOwner == null
++                || message.currentAccount != currentAccount || message.getDialogId() != getDialogId()
++                || message.getDocument() == null || !message.isDocument() || message.isSecretMedia()
++                || message.isVoiceOnce() || message.isRoundOnce() || message.hasRevealedExtendedMedia()
++                || message.type == MessageObject.TYPE_PAID_MEDIA || message.messageOwner.noforwards
++                || isPeerNoForwards() || getDialogId() == UserObject.VERIFY
++                || file == null || !java.nio.file.Files.isRegularFile(file.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
++            return false;
++        }
++        String path = ChatUtils.getInstance().getPathToMessage(message);
++        try {
++            return !TextUtils.isEmpty(path) && file.getCanonicalFile().equals(new File(path).getCanonicalFile());
++        } catch (java.io.IOException | SecurityException e) {
++            return false;
++        }
++    }
++
++    /** A user-initiated copy through the same Downloads writer as the chat menu. */
++    public Runnable prepareSafeGramPluginSave(MessageObject message, File file) {
++        if (!canSaveSafeGramAttachment(message, file)) return null;
++        final long expectedDocumentId = message.getDocument().id;
++        final String name = FileLoader.getDocumentFileName(message.getDocument());
++        if (TextUtils.isEmpty(name) || name.length() > 160) return null;
++        return () -> {
++            if (!canSaveSafeGramAttachment(message, file) || message.getDocument().id != expectedDocumentId) {
++                if (BulletinFactory.canShowBulletin(this)) {
++                    BulletinFactory.of(this).createErrorBulletin(
++                            io.safegram.SafeGramStrings.text(R.string.SafeGramPluginSaveUnavailable)).show();
++                }
++                return;
++            }
++            // Save as data only: never launch, install, or hand the file to an interpreter.
++            MediaController.saveFile(file.getAbsolutePath(), getParentActivity(), 2, name, "application/octet-stream",
++                    uri -> {
++                        if (BulletinFactory.canShowBulletin(this)) {
++                            BulletinFactory.of(this).createDownloadBulletin(BulletinFactory.FileType.UNKNOWN, themeDelegate).show();
++                        }
++                    });
++        };
+     }
+ 
+     public boolean isPeerNoForwards() {
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraFileHandler.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraFileHandler.kt
+@@ -27,6 +27,7 @@
+ import io.safegram.plugins.SafePluginProvenance
+ import org.telegram.ui.Components.MediaActionDrawable
+ import org.telegram.ui.ActionBar.BaseFragment
++import org.telegram.ui.ChatActivity
+ import java.io.File
+ import java.util.Locale
+ 
+@@ -90,10 +91,12 @@
+             io.safegram.plugins.SafeVisualPolicy.isLegacyName(name) ||
+                 io.safegram.plugins.SafeVisualPolicy.isLegacyName(file.name) ||
+                 io.safegram.plugins.SafeVisualPolicy.isLegacyName(source?.documentName) -> {
+-                com.exteragram.messenger.plugins.ui.PluginsActivity.reviewLegacyFile(fragment, file, source != null)
++                com.exteragram.messenger.plugins.ui.PluginsActivity.reviewLegacyFile(fragment, file, source != null,
++                    (fragment as? ChatActivity)?.prepareSafeGramPluginSave(source, file))
+             }
+             io.safegram.plugins.SafeVisualPolicy.isVisualName(name) -> {
+-                com.exteragram.messenger.plugins.ui.PluginsActivity.reviewVisualFile(fragment, file, isPinnedChannelPost(source, file), source != null)
++                com.exteragram.messenger.plugins.ui.PluginsActivity.reviewVisualFile(fragment, file, isPinnedChannelPost(source, file), source != null,
++                    (fragment as? ChatActivity)?.prepareSafeGramPluginSave(source, file))
+             }
+             PreferencesUtils.getInstance().isBackup(file) -> BackupBottomSheet(fragment, file).showIfPossible()
+             name.endsWith(".icons") -> IconManager.handleIconPack(fragment, path)
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -239,20 +239,20 @@
+         }
+ 
+         @JvmStatic fun reviewVisualFile(
+-            fragment: BaseFragment, file: File, fromPinnedChannel: Boolean, inChat: Boolean,
++            fragment: BaseFragment, file: File, fromPinnedChannel: Boolean, inChat: Boolean, save: Runnable?,
+         ) {
+             val activity = fragment.parentActivity ?: return
+             SafeVisualPluginClient.validate(activity, file) { review ->
+                 if (!activity.isFinishing && fragment.parentActivity === activity)
+-                    showVisualReview(fragment, activity, review, fromPinnedChannel, inChat)
+-            }
+-        }
+-
+-        @JvmStatic fun reviewLegacyFile(fragment: BaseFragment, file: File, inChat: Boolean) {
++                    showVisualReview(fragment, activity, review, fromPinnedChannel, inChat, save)
++            }
++        }
++
++        @JvmStatic fun reviewLegacyFile(fragment: BaseFragment, file: File, inChat: Boolean, save: Runnable?) {
+             val activity = fragment.parentActivity ?: return
+             SafeVisualPluginClient.inspectLegacy(activity, file) { review ->
+                 if (!activity.isFinishing && fragment.parentActivity === activity)
+-                    showRejectedReview(fragment, activity, review, inChat)
++                    showRejectedReview(fragment, activity, review, inChat, save)
+             }
+         }
+ 
+@@ -260,12 +260,12 @@
+             val activity = fragment.parentActivity ?: return
+             SafeVisualPluginClient.validateDocument(activity, uri) { review ->
+                 if (!activity.isFinishing && fragment.parentActivity === activity)
+-                    showVisualReview(fragment, activity, review, false, false)
++                    showVisualReview(fragment, activity, review, false, false, null)
+             }
+         }
+ 
+         private fun showRejectedReview(
+-            fragment: BaseFragment, activity: Activity, review: Int, inChat: Boolean,
++            fragment: BaseFragment, activity: Activity, review: Int, inChat: Boolean, save: Runnable?,
+         ) {
+             val capabilities = SafePluginReview.blockedCapabilities(review)
+             val title = if (capabilities != 0) R.string.SafeGramReviewBlockedTitle else when (review) {
+@@ -306,19 +306,24 @@
+                 }
+                 append("\n\n")
+                 append(safeString(R.string.SafeGramReviewNoRun))
+-                if (inChat) {
++                if (save != null || inChat) {
+                     append("\n\n")
+-                    append(safeString(R.string.SafeGramReviewSaveCopyHint))
+-                }
+-            }
+-            fragment.showDialog(AlertDialog.Builder(activity)
++                    append(safeString(if (save != null) R.string.SafeGramPluginSaveDetails
++                        else R.string.SafeGramReviewSaveCopyHint))
++                }
++            }
++            val builder = AlertDialog.Builder(activity, fragment.resourceProvider)
+                 .setTitle(safeString(title))
+                 .setMessage(report)
+-                .setPositiveButton(getString(R.string.OK), null).create())
++                .setPositiveButton(getString(R.string.OK), null)
++            if (save != null) {
++                builder.setNeutralButton(safeString(R.string.SafeGramPluginSaveOnly)) { _, _ -> save.run() }
++            }
++            fragment.showDialog(builder.create())
+         }
+ 
+         private fun showVisualReview(
+-            fragment: BaseFragment, activity: Activity, review: Int, fromPinnedChannel: Boolean, inChat: Boolean,
++            fragment: BaseFragment, activity: Activity, review: Int, fromPinnedChannel: Boolean, inChat: Boolean, save: Runnable?,
+         ) {
+             if (SafeHookPolicy.isReview(review)) {
+                 val chosen = SafeHookPolicy.fromReview(review)
+@@ -338,7 +343,7 @@
+             }
+             val style = SafeVisualPolicy.styleFromReview(review)
+             if (!SafeVisualPolicy.isApprovedStyle(style)) {
+-                showRejectedReview(fragment, activity, review, inChat)
++                showRejectedReview(fragment, activity, review, inChat, save)
+                 return
+             }
+             val lines = mutableListOf(
+--- a/TMessagesProj/src/main/res/values/safegram.xml
++++ b/TMessagesProj/src/main/res/values/safegram.xml
+@@ -100,4 +100,7 @@
+     <string name="SafeGramHooksGrantBody">This applies only to the listed built-in actions. It does not grant access to your account or run external code.</string>
+     <string name="SafeGramHooksRevokeAll">Revoke all</string>
+     <string name="SafeGramHooksImportOff">Import disabled</string>
++    <string name="SafeGramPluginSaveOnly">Save file</string>
++    <string name="SafeGramPluginSaveDetails">Save an ordinary copy to Downloads without installing it. No permission is granted.</string>
++    <string name="SafeGramPluginSaveUnavailable">This attachment cannot be saved from this chat.</string>
+ </resources>
+--- a/TMessagesProj/src/main/res/values-ru/safegram.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram.xml
+@@ -100,4 +100,7 @@
+     <string name="SafeGramHooksGrantBody">Разрешаются только перечисленные встроенные действия. Это не даёт доступа к аккаунту и не запускает сторонний код.</string>
+     <string name="SafeGramHooksRevokeAll">Отозвать все разрешения</string>
+     <string name="SafeGramHooksImportOff">Импортировать выключенным</string>
++    <string name="SafeGramPluginSaveOnly">Сохранить файл</string>
++    <string name="SafeGramPluginSaveDetails">Можно сохранить обычную копию в «Загрузки» без установки. Файл не получит разрешений.</string>
++    <string name="SafeGramPluginSaveUnavailable">Это вложение нельзя сохранить из текущего чата.</string>
+ </resources>
+--- a/gradle.properties
++++ b/gradle.properties
+@@ -11,8 +11,8 @@
+ # When configured, Gradle will run in incubating parallel mode.
+ # This option should only be used with decoupled projects. More details, visit
+ # http://www.gradle.org/docs/current/userguide/multi_project_builds.html#sec:decoupled_projects
+-APP_VERSION_CODE=7308
+-APP_VERSION_NAME=0.1.5-safegram
++APP_VERSION_CODE=7309
++APP_VERSION_NAME=0.1.6-safegram
+ APP_PACKAGE=io.github.safegram.messenger
+ 
+ org.gradle.jvmargs=-Xmx8192M -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8 -XX:+UseParallelGC
