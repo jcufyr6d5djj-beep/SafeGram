@@ -1,0 +1,89 @@
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
+@@ -15544,6 +15544,10 @@
+             animated = false;
+         }
+         drawRadialCheckBackground = false;
++        if (currentMessageObject.isSendError()) {
++            clearFailedUploadProgress(ifSame);
++            return;
++        }
+         String fileName = null;
+         boolean fileExists = false;
+         if (currentMessageObject.type == MessageObject.TYPE_PHOTO) {
+@@ -15615,7 +15619,7 @@
+             hasMiniProgress = fileExists ? 1 : 2;
+             fileExists = true;
+         }
+-        if (currentMessageObject.isSendError() || TextUtils.isEmpty(fileName) && (currentMessageObject.isAnyKindOfSticker() || !currentMessageObject.isSending() && !currentMessageObject.isEditing())) {
++        if (TextUtils.isEmpty(fileName) && (currentMessageObject.isAnyKindOfSticker() || !currentMessageObject.isSending() && !currentMessageObject.isEditing())) {
+             radialProgress.setIcon(MediaActionDrawable.ICON_NONE, ifSame, false);
+             radialProgress.setMiniIcon(MediaActionDrawable.ICON_NONE, ifSame, false);
+             videoRadialProgress.setIcon(MediaActionDrawable.ICON_NONE, ifSame, false);
+@@ -16432,24 +16436,56 @@
+         }
+     }
+ 
++    private void clearFailedUploadProgress(boolean ifSame) {
++        DownloadController.getInstance(currentAccount).removeLoadingFileObserver(this);
++        wasSending = false;
++        currentMessageObject.loadedFileSize = 0;
++        loadingProgressLayout = null;
++        loadingProgressLayoutHash = 0;
++        lastLoadingSizeTotal = 0;
++        animatingLoadingProgressProgress = 0;
++        radialProgress.setProgress(0f, false);
++        videoRadialProgress.setProgress(0f, false);
++        radialProgress.setIcon(MediaActionDrawable.ICON_NONE, ifSame, false);
++        radialProgress.setMiniIcon(MediaActionDrawable.ICON_NONE, ifSame, false);
++        videoRadialProgress.setIcon(MediaActionDrawable.ICON_NONE, ifSame, false);
++        videoRadialProgress.setMiniIcon(MediaActionDrawable.ICON_NONE, ifSame, false);
++        invalidate();
++    }
++
+     @Override
+     public void onProgressUpload(String fileName, long uploadedSize, long totalSize, boolean isEncrypted) {
+-        float progress = totalSize == 0 ? 0 : Math.min(1f, uploadedSize / (float) totalSize);
+-        currentMessageObject.loadedFileSize = uploadedSize;
+-        radialProgress.setProgress(progress, true);
+-        if (uploadedSize == totalSize && (currentPosition != null || currentMessageObject.isPaid())) {
+-            boolean sending = SendMessagesHelper.getInstance(currentAccount).isSendingMessage(currentMessageObject.getId());
++        MessageObject message = currentMessageObject;
++        if (message == null || message.isSendError() || !message.isOut()
++                || !(message.isSending() && !message.isForwarded() || message.isEditing() && message.isEditingMedia())
++                || TextUtils.isEmpty(fileName) || !TextUtils.equals(fileName, message.messageOwner.attachPath)) {
++            return;
++        }
++
++        // uploadMultiMedia uses -1/-1 to signal finalization, not a byte count.
++        boolean finalizing = uploadedSize == -1 && totalSize == -1;
++        if (!finalizing && (uploadedSize < 0 || totalSize < 0)) return;
++        if (finalizing) {
++            radialProgress.setProgress(1f, true);
++            loadingProgressLayout = null;
++        } else {
++            message.loadedFileSize = uploadedSize;
++            float progress = totalSize == 0 ? 0 : Math.min(1f, uploadedSize / (float) totalSize);
++            radialProgress.setProgress(progress, true);
++            if (lastLoadingSizeTotal > 0 && totalSize > 0 && Math.abs(lastLoadingSizeTotal - totalSize) > UPLOADING_ALLOWABLE_ERROR) {
++                lastLoadingSizeTotal = totalSize;
++            }
++            createLoadingProgressLayout(uploadedSize, totalSize);
++        }
++
++        if ((finalizing || totalSize > 0 && uploadedSize == totalSize) && (currentPosition != null || message.isPaid())) {
++            boolean sending = SendMessagesHelper.getInstance(currentAccount).isSendingMessage(message.getId());
+             if (sending && (buttonState == 1 || buttonState == 4 && documentAttachType == DOCUMENT_ATTACH_TYPE_MUSIC)) {
+                 drawRadialCheckBackground = true;
+                 getIconForCurrentState();
+                 radialProgress.setIcon(MediaActionDrawable.ICON_CHECK, false, true);
+             }
+         }
+-
+-        if (lastLoadingSizeTotal > 0 && Math.abs(lastLoadingSizeTotal - totalSize) > UPLOADING_ALLOWABLE_ERROR) {
+-            lastLoadingSizeTotal = totalSize;
+-        }
+-        createLoadingProgressLayout(uploadedSize, totalSize);
+     }
+ 
+     private void createLoadingProgressLayout(TLRPC.Document document) {

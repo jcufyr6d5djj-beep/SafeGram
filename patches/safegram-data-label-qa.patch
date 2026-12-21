@@ -1,0 +1,54 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/DataSettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/DataSettingsActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/DataSettingsActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/DataSettingsActivity.java
+@@ -920,9 +920,12 @@
+                 case 4:
+                     view = new TextInfoPrivacyCell(mContext);
+                     break;
+-                case 5:
+-                    view = new NotificationsCheckCell(mContext);
+-                    break;
++                case 5: {
++                    NotificationsCheckCell cell = new NotificationsCheckCell(mContext);
++                    cell.enableReadableLabels();
++                    view = cell;
++                    break;
++                }
+                 case 6:
+                 default:
+                     view = new TextCell(mContext);
+diff --git a/Tools/safegram-tests/check-safegram-data-labels.py b/Tools/safegram-tests/check-safegram-data-labels.py
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram-tests/check-safegram-data-labels.py
+@@ -0,0 +1,30 @@
++"""Checks widget reuse and the existing mobile/wifi/roaming row contract."""
++from pathlib import Path
++import sys
++
++def check(host_repo, shared_repo):
++    path = Path("TMessagesProj/src/main/java/org/telegram/ui")
++    screen = (host_repo / path / "DataSettingsActivity.java").read_text()
++    widget = (shared_repo / path / "Cells/NotificationsCheckCell.java").read_text()
++    assert screen.count("enableReadableLabels();") == 1
++    assert "case 5: {\n                    NotificationsCheckCell cell = new NotificationsCheckCell(mContext);\n                    cell.enableReadableLabels();" in screen
++    assert screen.count("LocaleController.isRTL && x <= AndroidUtilities.dp(76) || !LocaleController.isRTL && x >= view.getMeasuredWidth() - AndroidUtilities.dp(76)") == 2
++    assert "if (position == mobileRow || position == wifiRow || position == roamingRow || position == saveToGalleryGroupsRow || position == saveToGalleryPeerRow || position == saveToGalleryChannelsRow)" in screen
++    for label in ["WhenUsingMobileData", "WhenConnectedOnWiFi", "WhenRoaming",
++                  "AutoDownloadPhotosOn", "AutoDownloadVideosOn", "AutoDownloadFilesOn", "NoMediaAutoDownload"]:
++        assert f"LocaleController.getString(R.string.{label})" in screen
++    assert "checkCell.setTextAndValueAndCheck(text, description, checked, 0, true, divider);" in screen
++    readable = widget.split("public void enableReadableLabels()", 1)[1].split("public Switch getCheckBox()", 1)[0]
++    assert "column.leftMargin = margins.leftMargin" in readable and "column.rightMargin = margins.rightMargin" in readable
++    assert readable.count("setMaxLines(Integer.MAX_VALUE)") == readable.count("TypedValue.COMPLEX_UNIT_SP") == 2
++    assert "IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS" in readable
++    node = widget.split("public void onInitializeAccessibilityNodeInfo(", 1)[1]
++    assert "sb.append(textView.getText())" in node and "sb.append(multilineValueTextView.getText())" in node
++    assert "info.setChecked(checkBox.isChecked())" in node
++    assert not any(endpoint in readable for endpoint in ["savePreset(", "checkAutodownloadSettings(", "putBoolean("])
++    print("Data labels use the measured RU/RTL-capable widget; localized summaries, switch state and split touch remain intact")
++
++if __name__ == "__main__":
++    project = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[2]
++    shared = Path(sys.argv[2]) if len(sys.argv) > 2 else project
++    check(project, shared)

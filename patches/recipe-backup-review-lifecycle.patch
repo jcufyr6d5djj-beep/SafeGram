@@ -1,0 +1,149 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBackupActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBackupActivity.kt
+index 7ae70c1..4bee86f 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBackupActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBackupActivity.kt
+@@ -25,6 +25,7 @@ class SafeGramRecipeBackupActivity : SafeGramRecipeShelfScreen() {
+ 
+     private val chrome by lazy { SafeGramReviewChrome(::getThemedColor) }
+     private var body: LinearLayout? = null
++    private var renderTicket: Any? = null
+     private var busy = false
+     private val picker = SafeGramRecipeBackupGate()
+     private var staged: SafeRecipeBackupReview.Inspection? = null
+@@ -38,11 +39,14 @@ class SafeGramRecipeBackupActivity : SafeGramRecipeShelfScreen() {
+     }
+ 
+     override fun clearViews() {
++        renderTicket = null
+         body = null
++        dismissCurrentDialog()
+         super.clearViews()
+     }
+ 
+     override fun onFragmentDestroy() {
++        renderTicket = null
+         body = null
+         picker.clear()
+         staged = null
+@@ -51,10 +55,23 @@ class SafeGramRecipeBackupActivity : SafeGramRecipeShelfScreen() {
+     }
+ 
+     private fun locked() = busy || picker.pending
+-    private fun active() = !isFinished && isLastFragment()
++
++    private fun liveHost(): Boolean {
++        val activity = parentActivity ?: return false
++        return !isFinished && !isFinishing() && !isRemovingFromStack &&
++            !activity.isFinishing && !activity.isDestroyed
++    }
++
++    private fun active() = liveHost() && isLastFragment() && !isPaused()
++
++    private fun current(ticket: Any) = renderTicket === ticket && active() && !locked()
++
++    private fun canTap(ticket: Any) = current(ticket) && visibleDialog?.isShowing != true
+ 
+     private fun render() {
+         val root = body ?: return
++        val ticket = Any()
++        renderTicket = ticket
+         val context = root.context
+         val report = preview
+         val focus = chrome.remember(root)
+@@ -62,12 +79,12 @@ class SafeGramRecipeBackupActivity : SafeGramRecipeShelfScreen() {
+         val intro = card(context).also { chrome.panel(it, true) }
+         intro.addView(label(context, text(R.string.SafeGramRecipeBackupHeading), true))
+         intro.addView(label(context, text(R.string.SafeGramRecipeBackupBody)))
+-        intro.addView(button(context, text(R.string.SafeGramRecipeBackupChoose)) { chooseFile() }.apply {
++        intro.addView(button(context, text(R.string.SafeGramRecipeBackupChoose)) { if (canTap(ticket)) chooseFile() }.apply {
+             chrome.action(this, true)
+             chrome.anchor(this, "choose")
+             isEnabled = !locked()
+         })
+-        intro.addView(button(context, text(R.string.SafeGramRecipeBackupExport)) { offerExport() }.apply {
++        intro.addView(button(context, text(R.string.SafeGramRecipeBackupExport)) { if (canTap(ticket)) offerExport() }.apply {
+             chrome.action(this)
+             chrome.anchor(this, "export")
+             isEnabled = !locked()
+@@ -88,12 +105,14 @@ class SafeGramRecipeBackupActivity : SafeGramRecipeShelfScreen() {
+             var available = 0L
+             for (row in report.rows) if (row.eligible) available = available or (1L shl row.index)
+             review.addView(button(context, text(R.string.SafeGramRecipeBackupSelectAll)) {
++                if (!canTap(ticket)) return@button
+                 selection.setMask(available)
+                 render()
+             }.apply { chrome.action(this)
+                 chrome.anchor(this, "all")
+                 isEnabled = !locked() && available != 0L && selection.mask != available })
+             review.addView(button(context, text(R.string.SafeGramRecipeBackupSelectNone)) {
++                if (!canTap(ticket)) return@button
+                 selection.setMask(0)
+                 render()
+             }.apply { chrome.action(this)
+@@ -113,20 +132,22 @@ class SafeGramRecipeBackupActivity : SafeGramRecipeShelfScreen() {
+                 chrome.anchor(it, "unreviewed")
+             })
+         }
+-        review.addView(button(context, text(R.string.SafeGramRecipeBackupSelectReview)) { refreshPreview() }.apply {
++        review.addView(button(context, text(R.string.SafeGramRecipeBackupSelectReview)) { if (canTap(ticket)) refreshPreview() }.apply {
+             chrome.action(this, !selection.isReviewed)
+             chrome.anchor(this, "review")
+             isEnabled = !locked()
+         })
+         val insertion = report?.plan
+         if (insertion != null && selection.isReviewed) {
+-            review.addView(button(context, text(R.string.SafeGramRecipeBackupImport)) { confirmImport(insertion) }.apply {
++            review.addView(button(context, text(R.string.SafeGramRecipeBackupImport)) {
++                confirmImport(ticket, insertion)
++            }.apply {
+                 chrome.action(this, true)
+                 chrome.anchor(this, "import")
+                 isEnabled = !locked()
+             })
+         }
+-        review.addView(button(context, text(R.string.SafeGramRecipeBackupDiscard)) { discard() }.apply {
++        review.addView(button(context, text(R.string.SafeGramRecipeBackupDiscard)) { if (canTap(ticket)) discard() }.apply {
+             chrome.action(this)
+             chrome.anchor(this, "discard")
+             isEnabled = !locked()
+@@ -158,7 +179,7 @@ class SafeGramRecipeBackupActivity : SafeGramRecipeShelfScreen() {
+                 isChecked = checked
+                 isEnabled = !locked() && (row.eligible || checked)
+                 setOnClickListener {
+-                    if (!locked()) {
++                    if (canTap(ticket)) {
+                         selection.toggle(row.index, row.eligible)
+                         render()
+                     }
+@@ -250,6 +271,8 @@ class SafeGramRecipeBackupActivity : SafeGramRecipeShelfScreen() {
+     override fun onActivityResultFragment(requestCode: Int, resultCode: Int, data: Intent?) {
+         super.onActivityResultFragment(requestCode, resultCode, data)
+         val reply = picker.take(requestCode, resultCode == Activity.RESULT_OK) ?: return
++        // Android may deliver the result before onResume; a closing host still must not start I/O.
++        if (!liveHost()) return
+         if (!reply.accepted) {
+             render()
+             return
+@@ -350,14 +373,19 @@ class SafeGramRecipeBackupActivity : SafeGramRecipeShelfScreen() {
+         else -> text(R.string.SafeGramRecipeBackupBad)
+     }
+ 
+-    private fun confirmImport(preview: SafeRecipeBackup.Plan) {
++    private fun confirmImport(ticket: Any, preview: SafeRecipeBackup.Plan) {
+         val activity = parentActivity ?: return
+-        if (locked() || !selection.isReviewed || this.preview?.plan !== preview || preview.addedCount <= 0) return
++        if (!canTap(ticket) || !selection.isReviewed || this.preview?.plan !== preview || preview.addedCount <= 0) return
+         showDialog(AlertDialog.Builder(activity, resourceProvider)
+             .setTitle(text(R.string.SafeGramRecipeBackupConfirm))
+             .setMessage(format(R.string.SafeGramRecipeBackupConfirmBody, preview.addedCount))
+             .setNegativeButton(text(R.string.SafeGramRecipeBackupCancel), null)
+-            .setPositiveButton(text(R.string.SafeGramRecipeBackupImport)) { _, _ -> importReviewed(preview) }
++            .setPositiveButton(text(R.string.SafeGramRecipeBackupImport)) { dialog, _ ->
++                if (current(ticket) && visibleDialog === dialog && dialog.isShowing) {
++                    dialog.dismiss()
++                    importReviewed(preview)
++                }
++            }
+             .create())
+     }
+ 

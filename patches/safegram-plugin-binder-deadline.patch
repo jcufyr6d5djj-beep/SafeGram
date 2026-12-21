@@ -1,0 +1,89 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/PluginLauncher.java b/TMessagesProj/src/main/java/io/safegram/plugins/PluginLauncher.java
+index 868ba79..f833570 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/PluginLauncher.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/PluginLauncher.java
+@@ -14,6 +14,7 @@ import android.os.IBinder;
+ import android.os.Looper;
+ import android.os.Process;
+ import android.os.RemoteException;
++import android.os.SystemClock;
+ import android.widget.Toast;
+ import io.safegram.SafeGramStrings;
+ import io.safegram.plugins.review.SafeGramImportReviewDialog;
+@@ -28,9 +29,10 @@ import static io.safegram.SafeGramStrings.text;
+ 
+ /** One file, one warning, one dispatch. All lifecycle transitions happen on the UI thread. */
+ public final class PluginLauncher implements ServiceConnection {
++    private static final long RUN_TIMEOUT_MS = 18000;
+     private static PluginLauncher active;
+     private final Handler ui = new Handler(Looper.getMainLooper());
+-    private final Runnable timeout = () -> finish(null);
++    private final Runnable timeout = this::onDeadline;
+     private final BaseFragment fragment;
+     private final Activity activity;
+     private final PluginProgram program;
+@@ -41,6 +43,7 @@ public final class PluginLauncher implements ServiceConnection {
+     private boolean bound;
+     private boolean sent;
+     private boolean repeatNoticeShown;
++    private long startedAt;
+ 
+     private PluginLauncher(BaseFragment fragment, Activity activity, PluginProgram program) {
+         this.fragment = fragment;
+@@ -103,13 +106,28 @@ public final class PluginLauncher implements ServiceConnection {
+         return true;
+     }
+ 
++    // Handler timers are a wakeup, not authority to dispatch or display a reply after the limit.
++    private long remaining() {
++        long elapsed = SystemClock.elapsedRealtime() - startedAt;
++        return elapsed < 0 ? 0 : Math.max(0, RUN_TIMEOUT_MS - elapsed);
++    }
++
++    private void onDeadline() {
++        if (active != this) return;
++        long remaining = remaining();
++        if (remaining > 0) ui.postDelayed(timeout, remaining);
++        else finish(null);
++    }
++
+     private void start() {
+         if (!current() || reportBusy()) return;
+         active = this;
++        startedAt = SystemClock.elapsedRealtime();
+         progress = new AlertDialog.Builder(activity).setTitle(text(R.string.SafeGramRunWorking))
+                 .setMessage(program.name)
+                 .setNegativeButton(LocaleController.getString(R.string.Cancel), (dialog, which) -> close()).create();
+         if (fragment.showDialog(progress, dialog -> close()) == null) { close(); return; }
++        if (remaining() == 0) { finish(null); return; }
+         Intent intent = new Intent().setComponent(component);
+         try {
+             if (Build.VERSION.SDK_INT >= 29) {
+@@ -118,7 +136,7 @@ public final class PluginLauncher implements ServiceConnection {
+             } else {
+                 bound = activity.bindService(intent, this, Context.BIND_AUTO_CREATE);
+             }
+-            if (bound) ui.postDelayed(timeout, 18000);
++            if (bound) onDeadline();
+             else finish(null);
+         } catch (RuntimeException unavailable) {
+             finish(null);
+@@ -128,8 +146,10 @@ public final class PluginLauncher implements ServiceConnection {
+     @Override public void onServiceConnected(ComponentName name, IBinder binder) {
+         if (active != this || sent) return;
+         if (!current() || !progress.isShowing() || !component.equals(name)) { close(); return; }
++        if (remaining() == 0) { finish(null); return; }
+         byte[] bytes = program.take(SafeAbilityGrants.developerMode(activity), SafeAbilityGrants.accessRevision());
+         if (bytes == null) { close(); return; }
++        if (remaining() == 0) { finish(null); return; }
+         sent = true;
+         try {
+             IPluginWorker.Stub.asInterface(binder).run(program.engine, bytes, new IPluginOutput.Stub() {
+@@ -154,6 +174,7 @@ public final class PluginLauncher implements ServiceConnection {
+     private void finish(String output) {
+         if (active != this) return;
+         boolean visible = current() && progress.isShowing();
++        if (remaining() == 0) output = null;
+         close();
+         if (!visible) return;
+         String message = output == null ? text(R.string.SafeGramRunFailed)

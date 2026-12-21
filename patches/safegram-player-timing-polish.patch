@@ -1,0 +1,219 @@
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/player/MusicPlayerSheet.java b/TMessagesProj/src/main/java/com/exteragram/messenger/player/MusicPlayerSheet.java
+index 1a12623..9652e03 100644
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/player/MusicPlayerSheet.java
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/player/MusicPlayerSheet.java
+@@ -165,8 +165,13 @@ public class MusicPlayerSheet extends BottomSheet implements NotificationCenter.
+     private static final int SEEK_VIEW_HEIGHT_DP = 68;
+     private static final int SEEK_LINE_BOTTOM_DP = 16;
+     private static final int SEEK_SPEED_HEIGHT_DP = 48;
+-    private static final int TIMES_GAP_DP = 14;
+-    private static final int TIMES_HEIGHT_DP = 18;
++    // Keep the tap target entirely below the seek view, including in compact mode.
++    private static final int TIMES_GAP_DP = SEEK_LINE_BOTTOM_DP;
++    private static final int TIMES_MIN_HEIGHT_DP = 48;
++    private static final int TIMES_PREVIOUS_VISUAL_HEIGHT_DP = 18;
++    private static final int TIMES_HORIZONTAL_GAP_DP = 8;
++    private static final int TIMES_MIN_TRANSPORT_GAP_DP = 2;
++    private static final int TIMES_MIN_SEEK_GAP_DP = 16;
+     private static final int TRANSPORT_GAP_DP = 12;
+     private static final int TOOLBAR_GAP_DP = 8;
+     private static final int TRANSPORT_GAP_EXTRA_DP = 12;
+@@ -235,6 +240,8 @@ public class MusicPlayerSheet extends BottomSheet implements NotificationCenter.
+     private final WavySeekBar seekBar;
+     private final TextView timeView;
+     private final TextView durationView;
++    private final android.graphics.drawable.RippleDrawable durationRipple;
++    private int durationRippleColor;
+     private final ImageView shuffleButton;
+     private final ImageView repeatButton;
+     private final ExpressiveStateDrawable shuffleBackground;
+@@ -642,16 +649,23 @@ public class MusicPlayerSheet extends BottomSheet implements NotificationCenter.
+         playerLayout.addOwnView(seekBar);
+ 
+         timeView = new TextView(context);
+-        timeView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+-        timeView.setTypeface(AndroidUtilities.regular());
+-        timeView.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
++        styleTimingLabel(timeView, Gravity.LEFT);
+         timeView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+         playerLayout.addOwnView(timeView);
+ 
+-        durationView = new TextView(context);
+-        durationView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+-        durationView.setTypeface(AndroidUtilities.regular());
+-        durationView.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
++        durationView = new android.widget.Button(context);
++        durationView.setAllCaps(false);
++        styleTimingLabel(durationView, Gravity.RIGHT);
++        durationView.setMinHeight(dp(TIMES_MIN_HEIGHT_DP));
++        durationView.setMinimumHeight(dp(TIMES_MIN_HEIGHT_DP));
++        durationView.setFocusable(true);
++        durationView.setStateListAnimator(null);
++        durationView.setBackgroundTintList(null);
++        durationRipple = new android.graphics.drawable.RippleDrawable(
++                android.content.res.ColorStateList.valueOf(0), null,
++                Theme.createRoundRectDrawable(dp(12), android.graphics.Color.WHITE));
++        durationView.setBackground(durationRipple);
++        durationView.setPadding(0, dp(5), 0, dp(5));
+         durationView.setContentDescription(getString(R.string.PlayerShowRemaining));
+         durationView.setOnClickListener(v -> {
+             showRemaining = !showRemaining;
+@@ -1890,8 +1904,15 @@ public class MusicPlayerSheet extends BottomSheet implements NotificationCenter.
+         }
+         coverView.setColors(c.tonal, c.onTonal);
+         seekBar.setColors(c.wave, c.track, c.buffer, ColorUtils.setAlphaComponent(c.text, 0xF0), c.background);
+-        timeView.setTextColor(c.textSecondary);
+-        durationView.setTextColor(c.textSecondary);
++        final int timingSurface = ColorUtils.setAlphaComponent(c.background, 255);
++        final int timingInk = readableTimingInk(timingSurface, c.textSecondary, c.text);
++        timeView.setTextColor(timingInk);
++        durationView.setTextColor(timingInk);
++        final int ripple = timingRipple(timingSurface, timingInk);
++        if (ripple != durationRippleColor) {
++            durationRippleColor = ripple;
++            durationRipple.setColor(android.content.res.ColorStateList.valueOf(ripple));
++        }
+         controlsView.setColors(c.tonal, c.onTonal, c.accent, c.onAccent);
+         lyricsView.setColors(c.text, c.textSecondary, c.accent, c.onAccent);
+         queueView.setColors(c);
+@@ -2130,6 +2151,52 @@ public class MusicPlayerSheet extends BottomSheet implements NotificationCenter.
+         }
+     }
+ 
++    private static void styleTimingLabel(TextView view, int horizontalGravity) {
++        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
++        view.setTypeface(AndroidUtilities.regular());
++        view.setSingleLine(false);
++        view.setHorizontallyScrolling(false);
++        view.setMaxLines(Integer.MAX_VALUE);
++        view.setEllipsize(null);
++        view.setIncludeFontPadding(true);
++        // The seek track increases physically left to right in every locale. Keep the
++        // labels on its corresponding ends and prevent a trailing minus in RTL.
++        view.setTextDirection(View.TEXT_DIRECTION_LTR);
++        view.setGravity(horizontalGravity | Gravity.CENTER_VERTICAL);
++    }
++
++    private static int readableTimingInk(int surface, int secondary, int primary) {
++        final int first = ColorUtils.compositeColors(secondary, surface);
++        if (ColorUtils.calculateContrast(first, surface) >= 4.6) return first;
++        final int second = ColorUtils.compositeColors(primary, surface);
++        if (ColorUtils.calculateContrast(second, surface) >= 4.6) return second;
++        return ColorUtils.calculateContrast(android.graphics.Color.BLACK, surface)
++                >= ColorUtils.calculateContrast(android.graphics.Color.WHITE, surface)
++                ? android.graphics.Color.BLACK : android.graphics.Color.WHITE;
++    }
++
++    private static int timingRipple(int surface, int ink) {
++        final int tint = Theme.multAlpha(ink, .12f);
++        if (ColorUtils.calculateContrast(ink, ColorUtils.compositeColors(tint, surface)) >= 4.6) {
++            return tint;
++        }
++        final int opposite = ColorUtils.calculateContrast(android.graphics.Color.BLACK, ink)
++                > ColorUtils.calculateContrast(android.graphics.Color.BLACK, surface)
++                ? android.graphics.Color.BLACK : android.graphics.Color.WHITE;
++        return Theme.multAlpha(opposite, .12f);
++    }
++
++    private static int timingTransportGap(int rowHeight) {
++        return Math.max(dp(TIMES_MIN_TRANSPORT_GAP_DP),
++                dp(TRANSPORT_GAP_DP) - Math.max(0, rowHeight - dp(TIMES_PREVIOUS_VISUAL_HEIGHT_DP)));
++    }
++
++    private static int timingSeekGap(int rowHeight, int transportGap) {
++        final int reclaimed = dp(TRANSPORT_GAP_DP) - transportGap;
++        return Math.max(dp(TIMES_MIN_SEEK_GAP_DP), dp(SEEK_GAP_DP)
++                - Math.max(0, rowHeight - dp(TIMES_PREVIOUS_VISUAL_HEIGHT_DP) - reclaimed));
++    }
++
+     private void updateProgress(MessageObject messageObject) {
+         final MediaController controller = MediaController.getInstance();
+         final int newTime;
+@@ -2640,6 +2707,9 @@ public class MusicPlayerSheet extends BottomSheet implements NotificationCenter.
+             if (wasLandscape != landscape) {
+                 post(MusicPlayerSheet.this::syncCanvas);
+             }
++            final int timingPaneWidth = landscape
++                ? contentWidth - Math.round(contentWidth * LANDSCAPE_STAGE_FRACTION) : contentWidth;
++            measureTimingRow(timingPaneWidth);
+             computeGeometry(height - (imeVisible ? 0 : getNavigationBottomInset()));
+             final int W = contentWidth;
+             final int P = paneWidth;
+@@ -2657,8 +2727,6 @@ public class MusicPlayerSheet extends BottomSheet implements NotificationCenter.
+             measureExact(artistView, textWidth + dp(ARTIST_PADDING_X_DP) * 2, dp(ARTIST_HEIGHT_DP + ARTIST_PADDING_Y_DP * 2));
+             measureExact(profileButton, icon, icon);
+             measureExact(seekBar, P - dp(SIDE_DP) * 2, dp(SEEK_VIEW_HEIGHT_DP));
+-            measureExact(timeView, dp(120), dp(TIMES_HEIGHT_DP));
+-            measureExact(durationView, dp(120), dp(TIMES_HEIGHT_DP));
+             measureExact(shuffleButton, icon, icon);
+             measureExact(repeatButton, icon, icon);
+             measureExact(controlsView, P - dp(SIDE_DP + ICON_BUTTON_DP + ICON_GAP_DP) * 2, dp(PlayerControlsView.getHeightDp()));
+@@ -2703,6 +2771,21 @@ public class MusicPlayerSheet extends BottomSheet implements NotificationCenter.
+             view.measure(MeasureSpec.makeMeasureSpec(Math.max(0, width), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(Math.max(0, height), MeasureSpec.EXACTLY));
+         }
+ 
++        private int timingRowHeight;
++
++        private void measureTimingRow(int timingPaneWidth) {
++            final int contentWidth = Math.max(0, timingPaneWidth - dp(SIDE_DP) * 2 - dp(TIMES_HORIZONTAL_GAP_DP));
++            final int elapsedWidth = contentWidth / 2;
++            final int durationWidth = contentWidth - elapsedWidth;
++            final int naturalHeight = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
++            timeView.measure(MeasureSpec.makeMeasureSpec(elapsedWidth, MeasureSpec.EXACTLY), naturalHeight);
++            durationView.measure(MeasureSpec.makeMeasureSpec(durationWidth, MeasureSpec.EXACTLY), naturalHeight);
++            timingRowHeight = Math.max(dp(TIMES_MIN_HEIGHT_DP),
++                    Math.max(timeView.getMeasuredHeight(), durationView.getMeasuredHeight()));
++            measureExact(timeView, elapsedWidth, timingRowHeight);
++            measureExact(durationView, durationWidth, timingRowHeight);
++        }
++
+         private void computeGeometry(int height) {
+             if (landscape) {
+                 computeLandscapeGeometry(height);
+@@ -2712,11 +2795,14 @@ public class MusicPlayerSheet extends BottomSheet implements NotificationCenter.
+             paneWidth = stageWidth = contentWidth;
+             final int W = contentWidth;
+             final int controlsHeight = dp(PlayerControlsView.getHeightDp());
++            final int transportGap = timingTransportGap(timingRowHeight);
++            final int seekGap = timingSeekGap(timingRowHeight, transportGap);
+             headerBottom = contentTop + dp(HEADER_HEIGHT_DP);
+             stageTop = headerBottom + dp(COMPACT_GAP_DP);
+             final int fullCover = W - dp(SIDE_DP) * 2;
+             final int coverTopMin = headerBottom + dp(COVER_GAP_DP);
+-            final int belowCover = controlsHeight + dp(TITLE_GAP_DP + TITLE_BLOCK_DP + SEEK_GAP_DP + SEEK_HANDLE_HALF_DP + TIMES_GAP_DP + TIMES_HEIGHT_DP + TRANSPORT_GAP_DP + TOOLBAR_GAP_DP);
++            final int belowCover = controlsHeight + timingRowHeight + seekGap + transportGap
++                    + dp(TITLE_GAP_DP + TITLE_BLOCK_DP + SEEK_HANDLE_HALF_DP + TIMES_GAP_DP + TOOLBAR_GAP_DP);
+             final int toolbarBottom = height - dp(BOTTOM_PADDING_DP + TOOLBAR_HEIGHT_DP);
+             final float slack = Math.max(0, toolbarBottom - coverTopMin - belowCover - fullCover);
+             toolbarTop = Math.round(toolbarBottom - Math.min(slack * TOOLBAR_LIFT_FRACTION, dp(MAX_TOOLBAR_LIFT_DP)));
+@@ -2727,9 +2813,9 @@ public class MusicPlayerSheet extends BottomSheet implements NotificationCenter.
+             extra -= transportExtra;
+             final int toolbarExtra = Math.min(extra, dp(TOOLBAR_GAP_EXTRA_DP));
+             transportTop = toolbarTop - dp(TOOLBAR_GAP_DP) - toolbarExtra - controlsHeight;
+-            timesTop = transportTop - dp(TRANSPORT_GAP_DP) - transportExtra - dp(TIMES_HEIGHT_DP);
++            timesTop = transportTop - transportGap - transportExtra - timingRowHeight;
+             lineCenter = timesTop - dp(TIMES_GAP_DP);
+-            titleTop = lineCenter - dp(SEEK_HANDLE_HALF_DP + SEEK_GAP_DP + TITLE_BLOCK_DP);
++            titleTop = lineCenter - dp(SEEK_HANDLE_HALF_DP + TITLE_BLOCK_DP) - seekGap;
+             coverTop = headerBottom + (titleTop - headerBottom - coverSize) / 2f;
+             compactCoverSize = dp(TITLE_BLOCK_DP);
+             stageBottom = keyboardLayout ? height - dp(STAGE_BOTTOM_GAP_DP) : titleTop - dp(STAGE_BOTTOM_GAP_DP);
+@@ -2742,14 +2828,16 @@ public class MusicPlayerSheet extends BottomSheet implements NotificationCenter.
+             stageLeft = contentLeft;
+             stageWidth = keyboardLayout ? contentWidth : stagePaneWidth;
+             final int controlsHeight = dp(PlayerControlsView.getHeightDp());
++            final int transportGap = timingTransportGap(timingRowHeight);
++            final int seekGap = timingSeekGap(timingRowHeight, transportGap);
+             headerBottom = contentTop + dp(HEADER_HEIGHT_DP);
+             stageTop = headerBottom + dp(COMPACT_GAP_DP);
+             final int bottom = height - dp(BOTTOM_PADDING_DP);
+             toolbarTop = bottom - dp(TOOLBAR_HEIGHT_DP);
+             transportTop = toolbarTop - dp(TOOLBAR_GAP_DP) - controlsHeight;
+-            timesTop = transportTop - dp(TRANSPORT_GAP_DP) - dp(TIMES_HEIGHT_DP);
++            timesTop = transportTop - transportGap - timingRowHeight;
+             lineCenter = timesTop - dp(TIMES_GAP_DP);
+-            titleTop = lineCenter - dp(SEEK_HANDLE_HALF_DP + SEEK_GAP_DP + TITLE_BLOCK_DP);
++            titleTop = lineCenter - dp(SEEK_HANDLE_HALF_DP + TITLE_BLOCK_DP) - seekGap;
+             final int lift = Math.max(0, (titleTop - headerBottom) / 2);
+             titleTop -= lift;
+             lineCenter -= lift;
