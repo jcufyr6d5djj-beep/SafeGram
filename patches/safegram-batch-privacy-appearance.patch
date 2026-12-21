@@ -1,0 +1,2697 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeRecipeBatchPreflight.java b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeRecipeBatchPreflight.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeRecipeBatchPreflight.java
+@@ -0,0 +1,256 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe;
++
++import io.safegram.plugins.SafeRecipeCodec;
++import io.safegram.plugins.SafeRecipeCodec.Format;
++
++import java.io.ByteArrayOutputStream;
++import java.io.IOException;
++import java.io.InputStream;
++import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++
++/**
++ * Read-only syntax preflight for manually selected declarative files. It never installs a pack,
++ * writes files, grants capabilities, expands an archive or examines executable source.
++ */
++public final class SafeRecipeBatchPreflight {
++    public static final int MAX_FILES = 16;
++    public static final int MAX_FILE_BYTES = SafeRecipeCodec.MAX_CHARS;
++    public static final int MAX_TOTAL_BYTES = 64 * 1024;
++    public static final int MAX_HEADER_BYTES = 64;
++    public static final int MAX_DISPLAY_POINTS = 96;
++
++    public enum Status {
++        VALID_DECLARATIVE, MALFORMED, UNSUPPORTED, TOO_LARGE, UNREADABLE, EMPTY, BATCH_LIMIT, CANCELLED
++    }
++
++    @FunctionalInterface
++    public interface StreamOpener { InputStream open() throws IOException; }
++
++    @FunctionalInterface
++    public interface Cancellation { boolean cancelled(); }
++
++    public static final class Input {
++        final String displayName;
++        final long sizeHint;
++        final StreamOpener opener;
++
++        /** A negative size is unknown. The opener must provide a fresh stream for the user's selection. */
++        public Input(String displayName, long sizeHint, StreamOpener opener) {
++            this.displayName = displayName;
++            this.sizeHint = sizeHint;
++            this.opener = opener;
++        }
++    }
++
++    public static final class Row {
++        public final int index, bytesRead;
++        /** Zero-based index of an earlier identical canonical recipe, or -1. */
++        public final int duplicateOf;
++        public final String displayName;
++        public final Status status;
++        public final Format format;
++        public final List<SafeRecipeCodec.Diagnostic> diagnostics;
++        public final boolean diagnosticsTruncated;
++
++        private Row(int index, String displayName, Status status, Format format, int bytesRead,
++                    List<SafeRecipeCodec.Diagnostic> diagnostics, boolean diagnosticsTruncated, int duplicateOf) {
++            this.index = index;
++            this.displayName = displayName;
++            this.status = status;
++            this.format = format;
++            this.bytesRead = bytesRead;
++            this.diagnostics = diagnostics;
++            this.diagnosticsTruncated = diagnosticsTruncated;
++            this.duplicateOf = duplicateOf;
++        }
++    }
++
++    public static final class Result {
++        public final List<Row> rows;
++        public final int selectedCount, omittedCount, totalBytesRead;
++        public final boolean cancelled;
++
++        private Result(List<Row> rows, int selectedCount, int omittedCount, int totalBytesRead, boolean cancelled) {
++            this.rows = Collections.unmodifiableList(rows);
++            this.selectedCount = selectedCount;
++            this.omittedCount = omittedCount;
++            this.totalBytesRead = totalBytesRead;
++            this.cancelled = cancelled;
++        }
++
++        public int count(Status status) {
++            int count = 0;
++            for (Row row : rows) if (row.status == status) count++;
++            return count;
++        }
++    }
++
++    private SafeRecipeBatchPreflight() {}
++
++    /**
++     * Call off the UI thread. Provider reads may block independently; cancellation is checked
++     * between each bounded read and before opening each subsequent stream. No stream escapes this method.
++     */
++    public static Result review(List<Input> inputs, Cancellation stop) {
++        int selected = inputs == null ? 0 : inputs.size();
++        int maximum = Math.min(selected, MAX_FILES);
++        List<Row> rows = new ArrayList<>(maximum);
++        Map<String, Integer> firstCanonical = new LinkedHashMap<>();
++        Budget budget = new Budget();
++        boolean cancelled = cancelled(stop);
++        for (int index = 0; index < maximum; index++) {
++            Input input = inputs.get(index);
++            String name = safeDisplayName(input != null ? input.displayName : null);
++            if (cancelled) {
++                rows.add(simple(index, name, Status.CANCELLED, null, 0));
++                continue;
++            }
++            Row result = one(index, name, input, budget, stop, firstCanonical);
++            rows.add(result);
++            cancelled = result.status == Status.CANCELLED || cancelled(stop);
++        }
++        return new Result(rows, selected, selected - maximum, budget.used, cancelled);
++    }
++
++    private static Row one(int index, String name, Input input, Budget budget, Cancellation stop,
++                           Map<String, Integer> firstCanonical) {
++        if (cancelled(stop)) return simple(index, name, Status.CANCELLED, null, 0);
++        if (input == null) return simple(index, name, Status.UNREADABLE, null, 0);
++        if (!eligibleName(input.displayName)) return simple(index, name, Status.UNSUPPORTED, null, 0);
++        if (input.sizeHint > MAX_FILE_BYTES) return simple(index, name, Status.TOO_LARGE, null, 0);
++        if (budget.left() == 0) return simple(index, name, Status.BATCH_LIMIT, null, 0);
++        if (input.opener == null) return simple(index, name, Status.UNREADABLE, null, 0);
++
++        int initial = budget.used;
++        Format format = null;
++        SafeRecipeCodec.Result complete;
++        try (InputStream stream = input.opener.open()) {
++            if (stream == null) return simple(index, name, Status.UNREADABLE, null, 0);
++            ByteArrayOutputStream prefix = new ByteArrayOutputStream(MAX_HEADER_BYTES);
++            boolean eof = false;
++            while (prefix.size() < MAX_HEADER_BYTES) {
++                if (cancelled(stop)) return simple(index, name, Status.CANCELLED, null, budget.used - initial);
++                if (budget.left() == 0) return simple(index, name, Status.BATCH_LIMIT, null, budget.used - initial);
++                int next = stream.read();
++                if (next < 0) { eof = true; break; }
++                budget.used++;
++                if (next != '\n' && next != '\r' && (next < 32 || next > 126))
++                    return simple(index, name, Status.UNSUPPORTED, null, budget.used - initial);
++                prefix.write(next);
++                if (next == '\n') break;
++            }
++            if (prefix.size() == 0 && eof) return simple(index, name, Status.EMPTY, null, 0);
++
++            byte[] head = prefix.toByteArray();
++            int nameLength = head.length;
++            if (nameLength > 0 && head[nameLength - 1] == '\n') {
++                nameLength--;
++                if (nameLength > 0 && head[nameLength - 1] == '\r') nameLength--;
++            } else if (!eof) {
++                return simple(index, name, Status.UNSUPPORTED, null, budget.used - initial);
++            }
++            format = enabledFormat(new String(head, 0, nameLength, StandardCharsets.US_ASCII));
++            if (format == null) return simple(index, name, Status.UNSUPPORTED, null, budget.used - initial);
++            if (input.sizeHint > format.maxChars)
++                return simple(index, name, Status.TOO_LARGE, format, budget.used - initial);
++
++            ByteArrayOutputStream recipe = new ByteArrayOutputStream(head.length + 128);
++            recipe.write(head, 0, head.length);
++            byte[] chunk = new byte[1024];
++            final int supported = Math.min(format.maxChars, MAX_FILE_BYTES);
++            while (!eof) {
++                if (cancelled(stop)) return simple(index, name, Status.CANCELLED, format, budget.used - initial);
++                if (budget.left() == 0) return simple(index, name, Status.BATCH_LIMIT, format, budget.used - initial);
++                // Permit one probing byte beyond the individual bound to distinguish exact-size input from overflow.
++                int cap = Math.min(chunk.length, Math.min(supported + 1 - recipe.size(), budget.left()));
++                int count = stream.read(chunk, 0, cap);
++                if (count == 0) {
++                    if (cancelled(stop)) return simple(index, name, Status.CANCELLED, format, budget.used - initial);
++                    int next = stream.read();
++                    if (next < 0) count = -1;
++                    else { chunk[0] = (byte) next; count = 1; }
++                }
++                if (count < 0) break;
++                if (count > cap) throw new IOException("invalid provider read count");
++                budget.used += count;
++                if (recipe.size() + count > supported)
++                    return simple(index, name, Status.TOO_LARGE, format, budget.used - initial);
++                recipe.write(chunk, 0, count);
++            }
++            if (cancelled(stop)) return simple(index, name, Status.CANCELLED, format, budget.used - initial);
++
++            // UTF-8 decoding substitutes malformed bytes. The codec then rejects each non-ASCII line
++            // with its exact logical line number; unknown formats never enter this body parser.
++            SafeRecipeCodec.Result checked = SafeRecipeCodec.preflight(new String(recipe.toByteArray(), StandardCharsets.UTF_8));
++            if (!checked.valid() || checked.format != format) return new Row(index, name, Status.MALFORMED, format,
++                    budget.used - initial, checked.diagnostics, checked.diagnosticsTruncated, -1);
++            complete = checked;
++        } catch (IOException | SecurityException | IllegalArgumentException denied) {
++            return simple(index, name, cancelled(stop) ? Status.CANCELLED : Status.UNREADABLE,
++                    format, budget.used - initial);
++        }
++        if (cancelled(stop)) return simple(index, name, Status.CANCELLED, format, budget.used - initial);
++        // Register duplicates only after a successful read AND close. The report does not retain source.
++        Integer duplicate = firstCanonical.putIfAbsent(complete.canonicalText, index);
++        return new Row(index, name, Status.VALID_DECLARATIVE, format, budget.used - initial,
++                Collections.emptyList(), false, duplicate == null ? -1 : duplicate);
++    }
++
++    private static Format enabledFormat(String header) {
++        Format format = Format.fromHeader(header);
++        if (format == null) return null;
++        switch (format) {
++            case VISUAL_V1: case VISUAL_V2: case VISUAL_V3: case HOOKS_V1: case TOOLS_V1: case CONTROLS_V1:
++                return format;
++            default: return null;
++        }
++    }
++
++    private static Row simple(int index, String name, Status status, Format format, int bytesRead) {
++        return new Row(index, name, status, format, bytesRead, Collections.emptyList(), false, -1);
++    }
++
++    private static boolean cancelled(Cancellation stop) {
++        return Thread.currentThread().isInterrupted() || stop != null && stop.cancelled();
++    }
++
++    private static boolean eligibleName(String name) {
++        return name != null && name.length() <= 512 && (suffix(name, ".sgplugin") || suffix(name, ".plugin"));
++    }
++
++    private static boolean suffix(String name, String ending) {
++        int pos = name.length() - ending.length();
++        return pos > 0 && name.regionMatches(true, pos, ending, 0, ending.length());
++    }
++
++    private static String safeDisplayName(String name) {
++        if (name == null) return "…";
++        StringBuilder display = new StringBuilder();
++        int points = 0;
++        int i = 0;
++        for (; i < name.length() && i < 512; ) {
++            int cp = name.codePointAt(i);
++            i += Character.charCount(cp);
++            int type = Character.getType(cp);
++            if (type == Character.CONTROL || type == Character.FORMAT || type == Character.SURROGATE
++                    || type == Character.LINE_SEPARATOR || type == Character.PARAGRAPH_SEPARATOR) continue;
++            if (points == MAX_DISPLAY_POINTS) return display.append('…').toString();
++            display.appendCodePoint(cp);
++            points++;
++        }
++        if (i < name.length()) display.append('…');
++        String cleaned = display.toString().trim();
++        return cleaned.isEmpty() ? "…" : cleaned;
++    }
++
++    private static final class Budget {
++        int used;
++        int left() { return MAX_TOTAL_BYTES - used; }
++    }
++}
+diff --git a/Tools/safegram/SafeRecipeBatchPreflightTest.java b/Tools/safegram/SafeRecipeBatchPreflightTest.java
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/SafeRecipeBatchPreflightTest.java
+@@ -0,0 +1,201 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe;
++
++import io.safegram.plugins.SafeRecipeCodec;
++
++import java.io.ByteArrayInputStream;
++import java.io.IOException;
++import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Objects;
++import java.util.concurrent.atomic.AtomicInteger;
++
++import static io.safegram.plugins.recipe.SafeRecipeBatchPreflight.*;
++import static io.safegram.plugins.recipe.SafeRecipeBatchPreflight.Status.*;
++
++public final class SafeRecipeBatchPreflightTest {
++    private static final String TOOLS = "safegram-tools-v1\n";
++    private static final String VISUAL = "safegram-visual-v1\n";
++    private static final String HOOK = "safegram-hooks-v1\n";
++    private static int checks;
++
++    private static void eq(Object want, Object actual) {
++        checks++;
++        if (!Objects.equals(want, actual)) throw new AssertionError("check " + checks + ": " + want + " != " + actual);
++    }
++
++    private static final class Tracked extends ByteArrayInputStream {
++        int consumed;
++        boolean closed, failsClose, zeroOnce;
++        Tracked(byte[] content) { super(content); }
++        @Override public synchronized int read() {
++            int n = super.read();
++            if (n >= 0) consumed++;
++            return n;
++        }
++        @Override public synchronized int read(byte[] target, int off, int len) {
++            if (zeroOnce) { zeroOnce = false; return 0; }
++            int n = super.read(target, off, len);
++            if (n > 0) consumed += n;
++            return n;
++        }
++        @Override public void close() throws IOException {
++            closed = true;
++            if (failsClose) throw new IOException("provider close failed");
++            super.close();
++        }
++    }
++
++    private static Tracked tracked(String text) { return new Tracked(text.getBytes(StandardCharsets.UTF_8)); }
++
++    private static Input item(String name, String text) { return new Input(name, -1, () -> tracked(text)); }
++
++    private static Row only(Input item) { return review(List.of(item), null).rows.get(0); }
++
++    private static void statuses() {
++        Result empty = review(null, null);
++        eq(0, empty.selectedCount);
++        eq(0, empty.omittedCount);
++        eq(0, empty.totalBytesRead);
++        eq(false, empty.cancelled);
++        List<Input> items = new ArrayList<>();
++        items.add(item("H.SGPLUGIN", HOOK + "open_chat=hint\n"));
++        items.add(item("Действия.plugin", TOOLS + "uppercase=request\ntrim=off"));
++        items.add(item("То же.sgplugin", TOOLS.replace("\n", "\r\n") + "trim=off\r\nuppercase=request\r\n"));
++        items.add(item("Ошибки.plugin", TOOLS + "trim=request\ntrim=off\nunknown=off\n"));
++        items.add(item("Копия.sgplugin", VISUAL + "outline=solid\nheader=fade\nmenu=glass\n"));
++        items.add(item("Русский.sgplugin", TOOLS + "trim=не-значение\n"));
++        items.add(item("empty.sgplugin", ""));
++        items.add(item("unsupported.sgplugin", TOOLS.trim())); // known header, but no requested tool
++        Result result = review(items, null);
++        eq(8, result.selectedCount);
++        eq(4, result.count(VALID_DECLARATIVE));
++        eq(3, result.count(MALFORMED));
++        eq(1, result.count(EMPTY));
++        eq(result.rows.stream().mapToInt(r -> r.bytesRead).sum(), result.totalBytesRead);
++        eq(SafeRecipeCodec.Format.HOOKS_V1, result.rows.get(0).format);
++        eq(SafeRecipeCodec.Format.VISUAL_V1, result.rows.get(4).format);
++        eq(SafeRecipeCodec.Format.TOOLS_V1, result.rows.get(7).format);
++        eq(1, result.rows.get(2).duplicateOf);
++        eq(-1, result.rows.get(3).duplicateOf);
++        eq(2, result.rows.get(3).diagnostics.size());
++        eq(SafeRecipeCodec.Code.DUPLICATE_KEY, result.rows.get(3).diagnostics.get(0).code);
++        eq(3, result.rows.get(3).diagnostics.get(0).line);
++        eq(2, result.rows.get(3).diagnostics.get(0).firstLine);
++        eq(SafeRecipeCodec.Code.UNKNOWN_KEY, result.rows.get(3).diagnostics.get(1).code);
++        eq(SafeRecipeCodec.Code.INVALID_CHARACTER, result.rows.get(5).diagnostics.get(0).code);
++        eq(2, result.rows.get(5).diagnostics.get(0).line);
++        eq(SafeRecipeCodec.Code.NO_ACTIVE_OPTION, result.rows.get(7).diagnostics.get(0).code);
++        eq("safe.plugin", only(item("s\u202eafe.plugin", TOOLS + "trim=request")).displayName);
++        eq("…", only(new Input("\u202e", -1, null)).displayName);
++        try { result.rows.clear(); throw new AssertionError("mutable batch result"); }
++        catch (UnsupportedOperationException expected) { checks++; }
++    }
++
++    private static void earlyStop() {
++        AtomicInteger opens = new AtomicInteger();
++        StreamOpener explicit = () -> { opens.incrementAndGet(); return tracked(TOOLS + "trim=request"); };
++        eq(UNSUPPORTED, only(new Input("not-a-pack.py", -1, explicit)).status);
++        eq(UNSUPPORTED, only(new Input(null, -1, explicit)).status);
++        eq(TOO_LARGE, only(new Input("too-big.sgplugin", MAX_FILE_BYTES + 1, explicit)).status);
++        eq(0, opens.get());
++
++        Tracked runtime = tracked("safegram-runtime-v1\n" + "body".repeat(809));
++        Row refused = only(new Input("runtime.plugin", -1, () -> runtime));
++        eq(UNSUPPORTED, refused.status);
++        eq("safegram-runtime-v1\n".length(), refused.bytesRead);
++        eq(refused.bytesRead, runtime.consumed);
++        eq(true, runtime.closed);
++        eq(List.of(), refused.diagnostics);
++        eq(null, refused.format);
++
++        Tracked unsupported = tracked("x".repeat(MAX_HEADER_BYTES + 300));
++        eq(UNSUPPORTED, only(new Input("long-header.plugin", -1, () -> unsupported)).status);
++        eq(MAX_HEADER_BYTES, unsupported.consumed);
++        eq(true, unsupported.closed);
++        Tracked binary = new Tracked(new byte[]{0, 100, 101, 102, 103});
++        eq(UNSUPPORTED, only(new Input("binary.plugin", 5, () -> binary)).status);
++        eq(1, binary.consumed);
++        eq(true, binary.closed);
++        Tracked wrongHeader = tracked(TOOLS.trim() + "\r"); // not a valid CRLF separator
++        eq(UNSUPPORTED, only(new Input("malformed-header.plugin", -1, () -> wrongHeader)).status);
++        eq(true, wrongHeader.closed);
++
++        eq(UNREADABLE, only(new Input("no-access.sgplugin", -1, () -> { throw new SecurityException(); })).status);
++        eq(UNREADABLE, only(new Input("bad-stream.sgplugin", -1, () -> null)).status);
++
++        Tracked unusual = tracked(TOOLS + "trim=request");
++        unusual.zeroOnce = true;
++        eq(VALID_DECLARATIVE, only(new Input("zero-return.plugin", -1, () -> unusual)).status);
++        eq(true, unusual.closed);
++
++        Tracked provider = tracked(TOOLS + "trim=request");
++        provider.failsClose = true;
++        Result follow = review(List.of(new Input("close-failed.plugin", -1, () -> provider),
++                item("known.sgplugin", TOOLS + "trim=request")), null);
++        eq(UNREADABLE, follow.rows.get(0).status);
++        eq(VALID_DECLARATIVE, follow.rows.get(1).status);
++        eq(-1, follow.rows.get(1).duplicateOf);
++    }
++
++    private static void limits() {
++        String exactly = VISUAL + "\n".repeat(MAX_FILE_BYTES - VISUAL.length());
++        Row exact = only(item("all-bytes.sgplugin", exactly));
++        eq(MALFORMED, exact.status);
++        eq(MAX_FILE_BYTES, exact.bytesRead);
++        eq(true, exact.diagnosticsTruncated);
++        Row oversized = only(item("one-byte-too-many.sgplugin", exactly + "\n"));
++        eq(TOO_LARGE, oversized.status);
++        eq(MAX_FILE_BYTES + 1, oversized.bytesRead);
++
++        String tooManyHooks = HOOK + "\n".repeat(SafeRecipeCodec.Format.HOOKS_V1.maxChars - HOOK.length() + 1);
++        Tracked hooks = tracked(tooManyHooks);
++        Row tooLong = only(new Input("hooks.sgplugin", -1, () -> hooks));
++        eq(TOO_LARGE, tooLong.status);
++        eq(SafeRecipeCodec.Format.HOOKS_V1, tooLong.format);
++        eq(SafeRecipeCodec.Format.HOOKS_V1.maxChars + 1, hooks.consumed);
++
++        AtomicInteger opens = new AtomicInteger();
++        List<Input> selections = new ArrayList<>();
++        for (int i = 0; i < MAX_FILES + 2; i++)
++            selections.add(new Input(i + ".sgplugin", -1, () -> { opens.incrementAndGet(); return tracked(exactly); }));
++        Result result = review(selections, null);
++        eq(MAX_FILES, result.rows.size());
++        eq(MAX_FILES + 2, result.selectedCount);
++        eq(2, result.omittedCount);
++        eq(MAX_TOTAL_BYTES, result.totalBytesRead);
++        eq(MAX_TOTAL_BYTES / MAX_FILE_BYTES, opens.get());
++        eq(7, result.count(MALFORMED));
++        eq(9, result.count(BATCH_LIMIT));
++    }
++
++    private static void cancellation() {
++        AtomicInteger opened = new AtomicInteger();
++        Input next = new Input("next.sgplugin", -1, () -> {
++            opened.incrementAndGet();
++            return tracked(TOOLS + "trim=request");
++        });
++        Result before = review(List.of(next, next), () -> true);
++        eq(2, before.count(CANCELLED));
++        eq(true, before.cancelled);
++        eq(0, before.totalBytesRead);
++        eq(0, opened.get());
++
++        Tracked stream = tracked(VISUAL + "\n".repeat(2000));
++        Result during = review(List.of(new Input("stop.sgplugin", -1, () -> stream), next), () -> stream.consumed > 25);
++        eq(2, during.count(CANCELLED));
++        eq(true, during.cancelled);
++        eq(true, stream.closed);
++        eq(0, opened.get());
++        eq(true, during.totalBytesRead > 25 && during.totalBytesRead < 2000);
++    }
++
++    public static void main(String[] args) {
++        statuses();
++        earlyStop();
++        limits();
++        cancellation();
++        System.out.println("SafeRecipeBatchPreflight: " + checks + " checks passed");
++    }
++}
+
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeBatchPreflightActivity.kt
+@@ -0,0 +1,405 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe
++
++import android.app.Activity
++import android.content.ActivityNotFoundException
++import android.content.ContentResolver
++import android.content.Context
++import android.content.Intent
++import android.net.Uri
++import android.os.CancellationSignal
++import android.os.OperationCanceledException
++import android.provider.OpenableColumns
++import android.util.TypedValue
++import android.view.Gravity
++import android.view.View
++import android.widget.Button
++import android.widget.LinearLayout
++import android.widget.TextView
++import com.exteragram.messenger.preferences.BasePreferencesActivity
++import io.safegram.SafeGramStrings.format
++import io.safegram.SafeGramStrings.text
++import io.safegram.plugins.SafeRecipeCodec
++import io.safegram.plugins.SafeRecipeCodec.Diagnostic
++import io.safegram.plugins.recipe.SafeRecipeBatchPreflight.Input
++import io.safegram.plugins.recipe.SafeRecipeBatchPreflight.Result
++import io.safegram.plugins.recipe.SafeRecipeBatchPreflight.Row
++import io.safegram.plugins.recipe.SafeRecipeBatchPreflight.Status
++import java.io.FileNotFoundException
++import java.io.IOException
++import java.io.InputStream
++import java.io.InterruptedIOException
++import java.util.ArrayList
++import java.util.LinkedHashSet
++import java.util.concurrent.Executors
++import java.util.concurrent.atomic.AtomicBoolean
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.AndroidUtilities.dp
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.AlertDialog
++import org.telegram.ui.ActionBar.Theme
++import org.telegram.ui.Components.RecyclerListView
++import org.telegram.ui.Components.UItem
++import org.telegram.ui.Components.UniversalAdapter
++import org.telegram.ui.Components.UniversalRecyclerView
++
++/** Temporary report for explicitly selected local files. No installation, execution, or persisted URI grants. */
++class SafeGramRecipeBatchPreflightActivity : BasePreferencesActivity() {
++    private data class Batch(val offered: Int, val skipped: Int, val result: Result)
++    private data class Selection(val offered: Int, val skipped: Int, val items: List<Uri>)
++    private data class Metadata(val name: String, val size: Long)
++    private class Job {
++        val cancel = CancellationSignal()
++        private val stopRequested = AtomicBoolean()
++        val stopping: Boolean get() = stopRequested.get()
++        fun cancelled(): Boolean = stopping || Thread.currentThread().isInterrupted
++
++        fun stop() {
++            if (!stopRequested.compareAndSet(false, true)) return
++            // Android can call back into the provider through Binder; don't do that on the UI thread.
++            Thread({
++                try { cancel.cancel() } catch (_: RuntimeException) { /* Never show provider details. */ }
++            }, "SafeGramPreflightCancel").start()
++        }
++    }
++
++    private var job: Job? = null
++    private var batch: Batch? = null
++    private var notice = 0
++
++    override fun getTitle() = text(R.string.SafeGramBatchTitle)
++
++    override fun fillItems(items: ArrayList<UItem>, adapter: UniversalAdapter) {
++        items.add(UItem.asHeader(text(R.string.SafeGramBatchManual)))
++        items.add(UItem.asShadow(text(R.string.SafeGramBatchIntro)))
++        items.add(UItem.asShadow(format(R.string.SafeGramBatchLimits, SafeRecipeBatchPreflight.MAX_FILES,
++            SafeRecipeBatchPreflight.MAX_FILE_BYTES / 1024, SafeRecipeBatchPreflight.MAX_TOTAL_BYTES / 1024)))
++        items.add(uButton(PICK, text(R.string.SafeGramBatchPick), R.drawable.msg_openin,
++            searchable = false).setEnabled(job == null))
++        val current = job
++        if (current != null) {
++            items.add(UItem.asShadow(text(if (current.stopping)
++                R.string.SafeGramBatchStopping else R.string.SafeGramBatchChecking)))
++            if (!current.stopping) items.add(uButton(STOP, text(R.string.SafeGramBatchStop), searchable = false))
++            return
++        }
++        if (notice != 0) items.add(UItem.asShadow(text(notice)))
++        val report = batch ?: return
++        items.add(UItem.asHeader(text(R.string.SafeGramBatchSummary)))
++        items.add(UItem.asShadow(format(R.string.SafeGramBatchSummaryCounts, report.offered, report.result.rows.size,
++            report.skipped + report.result.omittedCount, report.result.totalBytesRead)))
++        items.add(UItem.asShadow(text(R.string.SafeGramBatchNotVerdict)))
++        if (report.result.cancelled) items.add(UItem.asShadow(text(R.string.SafeGramBatchCancelledNote)))
++        val grouped = report.result.rows.groupBy { it.status }
++        for (status in Status.values()) {
++            val group = grouped[status].orEmpty()
++            if (group.isEmpty()) continue
++            items.add(UItem.asHeader(format(R.string.SafeGramBatchGroup, statusName(status), group.size)))
++            for (row in group) {
++                val subtitle = buildString {
++                    append(statusName(row.status))
++                    row.format?.let { append(" · ").append(it.header) }
++                    if (row.duplicateOf >= 0) append(" · ").append(format(R.string.SafeGramBatchDuplicate, row.duplicateOf + 1))
++                }
++                items.add(BatchFactory.item(FIRST + row.index, format(R.string.SafeGramBatchFileRow, row.index + 1,
++                    fileName(row)), subtitle))
++            }
++        }
++        items.add(uButton(CLEAR, text(R.string.SafeGramBatchClear), searchable = false))
++    }
++
++    override fun onClick(item: UItem, view: View, position: Int, x: Float, y: Float) {
++        val activity = parentActivity ?: return
++        when (item.id) {
++            PICK -> {
++                if (job != null) return
++                val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
++                    addCategory(Intent.CATEGORY_OPENABLE)
++                    type = "*/*"
++                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
++                    putExtra(Intent.EXTRA_LOCAL_ONLY, true)
++                }
++                try {
++                    startActivityForResult(picker, PICK_REQUEST)
++                } catch (_: ActivityNotFoundException) {
++                    notice = R.string.SafeGramBatchNoPicker
++                    listView.adapter?.update(false)
++                }
++                return
++            }
++            STOP -> {
++                job?.stop()
++                listView.adapter?.update(false)
++                return
++            }
++            CLEAR -> {
++                batch = null
++                notice = 0
++                listView.adapter?.update(false)
++                return
++            }
++        }
++        val report = batch ?: return
++        val row = report.result.rows.firstOrNull { it.index == item.id - FIRST } ?: return
++        showDialog(AlertDialog.Builder(activity, resourceProvider)
++            .setTitle(format(R.string.SafeGramBatchFileRow, row.index + 1, fileName(row)))
++            .setMessage(detail(row))
++            .setPositiveButton(text(R.string.SafeGramBatchClose), null).create())
++    }
++
++    override fun onActivityResultFragment(requestCode: Int, resultCode: Int, data: Intent?) {
++        super.onActivityResultFragment(requestCode, resultCode, data)
++        if (requestCode != PICK_REQUEST || resultCode != Activity.RESULT_OK || data == null || job != null) return
++        val activity = parentActivity ?: return
++        val selection = selectedDocuments(data)
++        if (selection.items.isEmpty()) {
++            batch = null
++            notice = R.string.SafeGramBatchNoLocal
++            listView.adapter?.update(false)
++            return
++        }
++        val application = activity.applicationContext
++        val resolver = application.contentResolver
++        val running = Job()
++        job = running
++        batch = null
++        notice = 0
++        listView.adapter?.update(false)
++
++        // Don't occupy the app-wide serial queue while a document provider performs I/O.
++        val worker = Executors.newSingleThreadExecutor { block -> Thread(block, "SafeGramRecipePreflight") }
++        worker.execute {
++            try {
++                val inputs = selection.items.map { uri ->
++                    val meta = if (running.cancelled()) Metadata("", -1) else metadata(resolver, uri, running.cancel)
++                    Input(meta.name, meta.size) { openDocument(resolver, uri, running) }
++                }
++                val report = SafeRecipeBatchPreflight.review(inputs) { running.cancelled() }
++                AndroidUtilities.runOnUIThread {
++                    if (!isFinished && job === running) {
++                        job = null
++                        batch = Batch(selection.offered, selection.skipped, report)
++                        listView.adapter?.update(false)
++                    }
++                }
++            } catch (_: RuntimeException) {
++                AndroidUtilities.runOnUIThread {
++                    if (!isFinished && job === running) {
++                        job = null
++                        notice = R.string.SafeGramBatchCouldNotCheck
++                        listView.adapter?.update(false)
++                    }
++                }
++            } finally {
++                worker.shutdown()
++            }
++        }
++    }
++
++    private fun selectedDocuments(data: Intent): Selection {
++        val clip = data.clipData
++        val candidates = LinkedHashSet<Uri>()
++        if (clip != null) {
++            // Never iterate an unbounded ClipData supplied by a provider.
++            val inspect = minOf(clip.itemCount, SafeRecipeBatchPreflight.MAX_FILES)
++            for (i in 0 until inspect) {
++                val uri = clip.getItemAt(i).uri
++                if (isLocalDocument(uri)) candidates.add(requireNotNull(uri))
++            }
++            return Selection(clip.itemCount, clip.itemCount - candidates.size, candidates.toList())
++        }
++        val uri = data.data
++        if (isLocalDocument(uri)) candidates.add(requireNotNull(uri))
++        val offered = if (uri == null) 0 else 1
++        return Selection(offered, offered - candidates.size, candidates.toList())
++    }
++
++    private fun isLocalDocument(uri: Uri?): Boolean =
++        uri?.scheme == ContentResolver.SCHEME_CONTENT && uri.authority in LOCAL_DOCUMENT_AUTHORITIES
++
++    private fun metadata(resolver: ContentResolver, uri: Uri, signal: CancellationSignal): Metadata {
++        return try {
++            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null, signal)
++                ?.use { cursor ->
++                    if (!cursor.moveToFirst()) return@use null
++                    val displayIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
++                    val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
++                    val raw = if (displayIndex >= 0 && !cursor.isNull(displayIndex)) cursor.getString(displayIndex).orEmpty() else ""
++                    // Retain the actual suffix for the model's extension check, never derive a name from a URI.
++                    val bounded = if (raw.length <= MAX_METADATA_NAME) raw
++                        else raw.take(MAX_METADATA_NAME - 12) + "…" + raw.takeLast(11)
++                    val size = if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) cursor.getLong(sizeIndex) else -1L
++                    Metadata(bounded, if (size < 0L) -1L else size)
++                } ?: Metadata("", -1)
++        } catch (_: RuntimeException) {
++            Metadata("", -1)
++        }
++    }
++
++    @Throws(IOException::class)
++    private fun openDocument(resolver: ContentResolver, uri: Uri, running: Job): InputStream {
++        if (running.cancelled()) throw InterruptedIOException()
++        try {
++            val asset = resolver.openAssetFileDescriptor(uri, "r", running.cancel) ?: throw FileNotFoundException()
++            return try { asset.createInputStream() }
++            catch (failure: IOException) {
++                asset.close()
++                throw failure
++            } catch (failure: RuntimeException) {
++                asset.close()
++                throw failure
++            }
++        } catch (_: OperationCanceledException) {
++            throw InterruptedIOException()
++        } catch (_: SecurityException) {
++            throw FileNotFoundException()
++        }
++    }
++
++    private fun detail(row: Row): String = buildString {
++        append(statusName(row.status)).append("\n")
++        row.format?.let { append(format(R.string.SafeGramBatchFormat, it.header)).append("\n") }
++        append(format(R.string.SafeGramBatchBytes, row.bytesRead))
++        if (row.duplicateOf >= 0) append("\n").append(format(R.string.SafeGramBatchDuplicate, row.duplicateOf + 1))
++        append("\n\n").append(text(statusExplanation(row.status)))
++        val diagnostics = row.diagnostics.groupBy { it.code }
++        if (diagnostics.isNotEmpty()) {
++            append("\n\n").append(text(R.string.SafeGramBatchDiagnostics)).append("\n")
++            for ((code, entries) in diagnostics) {
++                append("\n").append(format(R.string.SafeGramBatchDiagnosticGroup, text(codeName(code)), entries.size))
++                for (entry in entries) {
++                    append("\n• ").append(location(row, entry))
++                }
++            }
++        }
++        if (row.diagnosticsTruncated) append("\n\n").append(text(R.string.SafeGramBatchMoreDiagnostics))
++    }
++
++    private fun location(row: Row, diagnostic: Diagnostic): String {
++        val knownKey = diagnostic.key?.takeIf { SafeRecipeCodec.fields(row.format).containsKey(it) }
++        val span = when {
++            diagnostic.line <= 0 -> text(R.string.SafeGramBatchWhole)
++            diagnostic.firstLine > 0 ->
++                format(R.string.SafeGramBatchDuplicateLine, diagnostic.line, diagnostic.firstLine)
++            else -> format(R.string.SafeGramBatchLine, diagnostic.line)
++        }
++        return if (knownKey == null) span else format(R.string.SafeGramBatchKnownKey, span, knownKey)
++    }
++
++    private fun fileName(row: Row): String = row.displayName.ifBlank { text(R.string.SafeGramBatchUnnamed) }
++    private fun statusName(status: Status) = text(when (status) {
++        Status.VALID_DECLARATIVE -> R.string.SafeGramBatchValid
++        Status.MALFORMED -> R.string.SafeGramBatchMalformed
++        Status.UNSUPPORTED -> R.string.SafeGramBatchUnsupported
++        Status.TOO_LARGE -> R.string.SafeGramBatchLarge
++        Status.UNREADABLE -> R.string.SafeGramBatchUnreadable
++        Status.EMPTY -> R.string.SafeGramBatchEmpty
++        Status.BATCH_LIMIT -> R.string.SafeGramBatchBudget
++        Status.CANCELLED -> R.string.SafeGramBatchCancelled
++    })
++
++    private fun statusExplanation(status: Status): Int = when (status) {
++        Status.VALID_DECLARATIVE -> R.string.SafeGramBatchNotVerdict
++        Status.MALFORMED -> R.string.SafeGramBatchMalformedBody
++        Status.UNSUPPORTED -> R.string.SafeGramBatchUnsupportedBody
++        Status.TOO_LARGE -> R.string.SafeGramBatchLargeBody
++        Status.UNREADABLE -> R.string.SafeGramBatchUnreadableBody
++        Status.EMPTY -> R.string.SafeGramBatchEmptyBody
++        Status.BATCH_LIMIT -> R.string.SafeGramBatchBudgetBody
++        Status.CANCELLED -> R.string.SafeGramBatchCancelledNote
++    }
++
++    private fun codeName(code: SafeRecipeCodec.Code): Int = when (code) {
++        SafeRecipeCodec.Code.EMPTY -> R.string.SafeGramBatchDiagEmpty
++        SafeRecipeCodec.Code.TOO_LARGE -> R.string.SafeGramBatchDiagLimit
++        SafeRecipeCodec.Code.INVALID_CHARACTER -> R.string.SafeGramBatchDiagChar
++        SafeRecipeCodec.Code.UNSUPPORTED_FORMAT -> R.string.SafeGramBatchDiagFormat
++        SafeRecipeCodec.Code.BAD_LINE -> R.string.SafeGramBatchDiagLine
++        SafeRecipeCodec.Code.UNKNOWN_KEY -> R.string.SafeGramBatchDiagKey
++        SafeRecipeCodec.Code.DUPLICATE_KEY -> R.string.SafeGramBatchDiagDuplicate
++        SafeRecipeCodec.Code.INVALID_VALUE -> R.string.SafeGramBatchDiagValue
++        SafeRecipeCodec.Code.MISSING_REQUIRED -> R.string.SafeGramBatchDiagRequired
++        SafeRecipeCodec.Code.NO_ACTIVE_OPTION -> R.string.SafeGramBatchDiagNoOption
++        SafeRecipeCodec.Code.UNSUPPORTED_RECIPE -> R.string.SafeGramBatchDiagRecipe
++    }
++
++    override fun onFragmentDestroy() {
++        val running = job
++        job = null
++        batch = null
++        running?.stop()
++        super.onFragmentDestroy()
++    }
++
++    private companion object {
++        const val PICK_REQUEST = 5479
++        const val PICK = 1
++        const val STOP = 2
++        const val CLEAR = 3
++        const val FIRST = 100
++        const val MAX_METADATA_NAME = 256
++        val LOCAL_DOCUMENT_AUTHORITIES = setOf(
++            "com.android.externalstorage.documents",
++            "com.android.providers.downloads.documents",
++            "com.android.providers.media.documents",
++        )
++    }
++}
++
++private class BatchRow(context: Context, private val provider: Theme.ResourcesProvider?) :
++    LinearLayout(context), Theme.Colorable {
++    private val name = caption(context, 16f)
++    private val state = caption(context, 14f)
++    init {
++        orientation = VERTICAL
++        gravity = Gravity.CENTER_VERTICAL
++        setPaddingRelative(dp(16f), dp(8f), dp(16f), dp(8f))
++        minimumHeight = dp(54f)
++        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
++        addView(name, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
++        addView(state, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
++        updateColors()
++    }
++
++    private fun caption(context: Context, size: Float) = TextView(context).apply {
++        setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
++        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
++        gravity = Gravity.START
++    }
++
++    fun bind(title: CharSequence, value: CharSequence) {
++        name.text = title
++        state.text = value
++        contentDescription = "$title. $value"
++    }
++
++    override fun getAccessibilityClassName(): CharSequence = Button::class.java.name
++
++    override fun updateColors() {
++        val ink = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, provider)
++        name.setTextColor(ink)
++        state.setTextColor(ink)
++    }
++}
++
++private class BatchFactory : UItem.UItemFactory<BatchRow>() {
++    override fun createView(context: Context, listView: RecyclerListView?, currentAccount: Int, classGuid: Int,
++        resourcesProvider: Theme.ResourcesProvider?): BatchRow = BatchRow(context, resourcesProvider)
++
++    override fun bindView(view: View, item: UItem, divider: Boolean, adapter: UniversalAdapter,
++        listView: UniversalRecyclerView?) {
++        val row = view as BatchRow
++        row.bind(item.text, item.textValue)
++        row.updateColors()
++    }
++
++    companion object {
++        init { UItem.UItemFactory.setup(BatchFactory()) }
++
++        fun item(itemId: Int, title: String, value: String) = UItem.ofFactory(BatchFactory::class.java).apply {
++            id = itemId
++            text = title
++            textValue = value
++        }
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_recipe_batch_preflight.xml
+@@ -0,0 +1,58 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramBatchTitle">Batch recipe check</string>
++    <string name="SafeGramBatchManual">Choose local files</string>
++    <string name="SafeGramBatchIntro">Choose declarative .sgplugin or .plugin files to check their format. Files are not installed or run. The report stays in memory until you close this screen.</string>
++    <string name="SafeGramBatchLimits">Up to %1$d files, %2$d KiB per file, %3$d KiB total.</string>
++    <string name="SafeGramBatchPick">Select files</string>
++    <string name="SafeGramBatchChecking">Checking the selected files…</string>
++    <string name="SafeGramBatchStopping">Stopping the check…</string>
++    <string name="SafeGramBatchStop">Stop check</string>
++    <string name="SafeGramBatchSummary">Check summary</string>
++    <string name="SafeGramBatchSummaryCounts">Selected: %1$d · Results: %2$d · Skipped: %3$d\nBytes read: %4$d</string>
++    <string name="SafeGramBatchNotVerdict">A recognized format is not a safety verdict. No file was installed or executed.</string>
++    <string name="SafeGramBatchCancelledNote">The check was stopped. Some files may not have been checked.</string>
++    <string name="SafeGramBatchGroup">%1$s · %2$d</string>
++    <string name="SafeGramBatchDuplicate">Same contents as item %1$d</string>
++    <string name="SafeGramBatchFileRow">%1$d. %2$s</string>
++    <string name="SafeGramBatchClear">Clear report</string>
++    <string name="SafeGramBatchNoPicker">The system file picker is unavailable.</string>
++    <string name="SafeGramBatchNoLocal">No supported local documents were selected. Save a local copy in Downloads and select it there.</string>
++    <string name="SafeGramBatchCouldNotCheck">The batch check could not finish. Try selecting the local files again.</string>
++    <string name="SafeGramBatchClose">Close</string>
++    <string name="SafeGramBatchFormat">Format: %1$s</string>
++    <string name="SafeGramBatchBytes">Bytes read: %1$d</string>
++    <string name="SafeGramBatchDiagnostics">Format diagnostics by type</string>
++    <string name="SafeGramBatchDiagnosticGroup">%1$s (%2$d)</string>
++    <string name="SafeGramBatchMoreDiagnostics">Only the first diagnostics are shown; the list limit was reached.</string>
++    <string name="SafeGramBatchWhole">Whole file</string>
++    <string name="SafeGramBatchLine">Line %1$d</string>
++    <string name="SafeGramBatchDuplicateLine">Line %1$d; first occurrence on line %2$d</string>
++    <string name="SafeGramBatchKnownKey">%1$s · Key: %2$s</string>
++    <string name="SafeGramBatchUnnamed">Name unavailable</string>
++    <string name="SafeGramBatchValid">Declarative format recognized</string>
++    <string name="SafeGramBatchMalformed">Format errors</string>
++    <string name="SafeGramBatchUnsupported">Unsupported format</string>
++    <string name="SafeGramBatchLarge">File too large</string>
++    <string name="SafeGramBatchUnreadable">Could not read</string>
++    <string name="SafeGramBatchEmpty">Empty file</string>
++    <string name="SafeGramBatchBudget">Batch limit reached</string>
++    <string name="SafeGramBatchCancelled">Check cancelled</string>
++    <string name="SafeGramBatchMalformedBody">The format was recognized, but its declarations could not be parsed. See the grouped diagnostics below. File contents are not shown.</string>
++    <string name="SafeGramBatchUnsupportedBody">The filename or header is not a supported declarative format. Executable or unrecognized contents were not analyzed.</string>
++    <string name="SafeGramBatchLargeBody">The file exceeds the per-file limit. Only bounded reading is allowed.</string>
++    <string name="SafeGramBatchUnreadableBody">The provider did not return a readable local file. Check that it still exists and try selecting it again.</string>
++    <string name="SafeGramBatchEmptyBody">The file has no declarative content to review.</string>
++    <string name="SafeGramBatchBudgetBody">The batch reached the total reading limit before this file could be fully checked.</string>
++    <string name="SafeGramBatchDiagEmpty">Empty declaration</string>
++    <string name="SafeGramBatchDiagLimit">Size limit</string>
++    <string name="SafeGramBatchDiagChar">Invalid character or encoding</string>
++    <string name="SafeGramBatchDiagFormat">Unsupported header</string>
++    <string name="SafeGramBatchDiagLine">Invalid key-value line</string>
++    <string name="SafeGramBatchDiagKey">Unknown key</string>
++    <string name="SafeGramBatchDiagDuplicate">Repeated key</string>
++    <string name="SafeGramBatchDiagValue">Unsupported value</string>
++    <string name="SafeGramBatchDiagRequired">Missing required field</string>
++    <string name="SafeGramBatchDiagNoOption">No active options declared</string>
++    <string name="SafeGramBatchDiagRecipe">Unsupported declaration</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_recipe_batch_preflight.xml
+@@ -0,0 +1,58 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramBatchTitle">Проверка набора файлов</string>
++    <string name="SafeGramBatchManual">Выбор локальных файлов</string>
++    <string name="SafeGramBatchIntro">Выбери декларативные файлы .sgplugin или .plugin для проверки формата. Файлы не устанавливаются и не запускаются. Отчёт исчезнет при закрытии экрана.</string>
++    <string name="SafeGramBatchLimits">До %1$d файлов, %2$d КиБ на файл и %3$d КиБ суммарно.</string>
++    <string name="SafeGramBatchPick">Выбрать файлы</string>
++    <string name="SafeGramBatchChecking">Проверяются выбранные файлы…</string>
++    <string name="SafeGramBatchStopping">Проверка останавливается…</string>
++    <string name="SafeGramBatchStop">Остановить проверку</string>
++    <string name="SafeGramBatchSummary">Итог проверки</string>
++    <string name="SafeGramBatchSummaryCounts">Выбрано: %1$d · Результатов: %2$d · Пропущено: %3$d\nПрочитано байт: %4$d</string>
++    <string name="SafeGramBatchNotVerdict">Распознанный формат не означает, что файл безопасен. Ничего не установлено и не запущено.</string>
++    <string name="SafeGramBatchCancelledNote">Проверка остановлена. Некоторые файлы могли остаться непроверенными.</string>
++    <string name="SafeGramBatchGroup">%1$s · %2$d</string>
++    <string name="SafeGramBatchDuplicate">Содержимое совпадает с файлом %1$d</string>
++    <string name="SafeGramBatchFileRow">%1$d. %2$s</string>
++    <string name="SafeGramBatchClear">Очистить отчёт</string>
++    <string name="SafeGramBatchNoPicker">Системный выбор файлов недоступен.</string>
++    <string name="SafeGramBatchNoLocal">Нет поддерживаемых локальных документов. Сохрани локальную копию в «Загрузки» и выбери её оттуда.</string>
++    <string name="SafeGramBatchCouldNotCheck">Проверку не удалось завершить. Попробуй выбрать локальные файлы заново.</string>
++    <string name="SafeGramBatchClose">Закрыть</string>
++    <string name="SafeGramBatchFormat">Формат: %1$s</string>
++    <string name="SafeGramBatchBytes">Прочитано байт: %1$d</string>
++    <string name="SafeGramBatchDiagnostics">Диагностика формата по типам</string>
++    <string name="SafeGramBatchDiagnosticGroup">%1$s (%2$d)</string>
++    <string name="SafeGramBatchMoreDiagnostics">Показаны только первые замечания: достигнут предел списка.</string>
++    <string name="SafeGramBatchWhole">Весь файл</string>
++    <string name="SafeGramBatchLine">Строка %1$d</string>
++    <string name="SafeGramBatchDuplicateLine">Строка %1$d; первое появление в строке %2$d</string>
++    <string name="SafeGramBatchKnownKey">%1$s · Ключ: %2$s</string>
++    <string name="SafeGramBatchUnnamed">Имя недоступно</string>
++    <string name="SafeGramBatchValid">Декларативный формат распознан</string>
++    <string name="SafeGramBatchMalformed">Ошибки формата</string>
++    <string name="SafeGramBatchUnsupported">Формат не поддерживается</string>
++    <string name="SafeGramBatchLarge">Файл слишком большой</string>
++    <string name="SafeGramBatchUnreadable">Не удалось прочитать</string>
++    <string name="SafeGramBatchEmpty">Пустой файл</string>
++    <string name="SafeGramBatchBudget">Достигнут лимит набора</string>
++    <string name="SafeGramBatchCancelled">Проверка отменена</string>
++    <string name="SafeGramBatchMalformedBody">Формат распознан, но в описании есть ошибки. См. диагностику ниже. Исходный текст файла не показывается.</string>
++    <string name="SafeGramBatchUnsupportedBody">Имя или заголовок не относятся к поддерживаемому декларативному формату. Исполняемое или нераспознанное содержимое не анализировалось.</string>
++    <string name="SafeGramBatchLargeBody">Файл превысил предел на один документ. Чтение ограничено.</string>
++    <string name="SafeGramBatchUnreadableBody">Поставщик не вернул читаемый локальный файл. Проверь, что он на месте, и выбери его снова.</string>
++    <string name="SafeGramBatchEmptyBody">В файле нет декларативного содержимого для проверки.</string>
++    <string name="SafeGramBatchBudgetBody">Достигнут общий предел чтения. Этот файл не проверен полностью.</string>
++    <string name="SafeGramBatchDiagEmpty">Пустое описание</string>
++    <string name="SafeGramBatchDiagLimit">Предел размера</string>
++    <string name="SafeGramBatchDiagChar">Недопустимый символ или кодировка</string>
++    <string name="SafeGramBatchDiagFormat">Неподдерживаемый заголовок</string>
++    <string name="SafeGramBatchDiagLine">Неверная строка ключа и значения</string>
++    <string name="SafeGramBatchDiagKey">Неизвестный ключ</string>
++    <string name="SafeGramBatchDiagDuplicate">Повторяющийся ключ</string>
++    <string name="SafeGramBatchDiagValue">Недопустимое значение</string>
++    <string name="SafeGramBatchDiagRequired">Нет обязательного поля</string>
++    <string name="SafeGramBatchDiagNoOption">Нет активных возможностей</string>
++    <string name="SafeGramBatchDiagRecipe">Неподдерживаемое описание</string>
++</resources>
+
+diff --git a/Tools/safegram/pack-privacy-review-test/SafePackPrivacyReviewTest.java b/Tools/safegram/pack-privacy-review-test/SafePackPrivacyReviewTest.java
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/pack-privacy-review-test/SafePackPrivacyReviewTest.java
+@@ -0,0 +1,122 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import io.safegram.plugins.SafePackPrivacyReview.Boundary;
++import io.safegram.plugins.SafePackPrivacyReview.Effect;
++import io.safegram.plugins.SafePackPrivacyReview.PackReport;
++import io.safegram.plugins.SafePackPrivacyReview.Report;
++import io.safegram.plugins.SafePackPrivacyReview.RowStatus;
++import io.safegram.plugins.SafePackPrivacyReview.Snapshot;
++import io.safegram.plugins.SafePackPrivacyReview.Status;
++import io.safegram.plugins.SafePermissionReadiness.Capability;
++import io.safegram.plugins.SafePermissionReadiness.Pack;
++import java.util.List;
++
++public final class SafePackPrivacyReviewTest {
++    private static int checks;
++    private static final long NOW = 50_000L;
++
++    private static void check(boolean ok, String message) {
++        checks++;
++        if (!ok) throw new AssertionError(message);
++    }
++
++    private static PackReport read(Pack pack, Snapshot snapshot, long now) {
++        Report report = SafePackPrivacyReview.review(
++                pack == Pack.SCREENS ? snapshot : null,
++                pack == Pack.DRAFTS ? snapshot : null,
++                pack == Pack.VISUAL ? snapshot : null, now);
++        return report.packs.stream().filter(group -> group.pack == pack).findFirst().orElseThrow();
++    }
++
++    private static void assertUnknown(PackReport state, Status expected) {
++        check(state.status == expected && state.effectiveCount == -1
++                && state.rows.stream().allMatch(row -> row.status == RowStatus.UNKNOWN),
++                "uncertain state never reports active grants: " + expected);
++    }
++
++    private static Capability choice(Pack pack, String key) {
++        return SafePermissionReadiness.choices(pack).stream().filter(item -> item.key.equals(key)).findFirst().orElseThrow();
++    }
++
++    private static void verifyPack(Pack pack) {
++        long all = SafePermissionReadiness.supportedMask(pack);
++        long zero = 0, low = Long.lowestOneBit(all), high = Long.highestOneBit(all);
++        PackReport empty = read(pack, Snapshot.of(pack, zero, zero, NOW), NOW);
++        check(empty.status == Status.NOT_CONFIGURED && empty.rows.isEmpty() && empty.effectiveCount == 0,
++                "empty group distinct from unknown");
++        PackReport disabled = read(pack, Snapshot.of(pack, low, 0, NOW), NOW);
++        check(disabled.status == Status.DISABLED && disabled.effectiveCount == 0
++                && disabled.rows.get(0).status == RowStatus.DISABLED, "not enabled does not fabricate pause");
++        PackReport paused = read(pack, Snapshot.paused(pack, low, NOW), NOW);
++        check(paused.status == Status.PAUSED && paused.effectiveCount == 0
++                && paused.rows.get(0).status == RowStatus.PAUSED, "explicit pause not active");
++        check(read(pack, Snapshot.paused(pack, 0, NOW), NOW).status == Status.NOT_CONFIGURED,
++                "pause of empty group not reported as a configured pack");
++        PackReport partial = read(pack, Snapshot.of(pack, low | high, high, NOW), NOW);
++        check(partial.status == Status.PARTIALLY_ACTIVE && partial.configuredCount == 2
++                && partial.effectiveCount == 1 && partial.rows.size() == 2, "all requested rows included");
++        check(partial.rows.stream().anyMatch(row -> row.capability.bit == high && row.status == RowStatus.ACTIVE)
++                && partial.rows.stream().anyMatch(row -> row.capability.bit == low && row.status == RowStatus.DISABLED),
++                "row-accurate effective distinction including high bits");
++        PackReport full = read(pack, Snapshot.of(pack, all, all, NOW), NOW);
++        check(full.status == Status.ACTIVE && full.configuredCount == Long.bitCount(all)
++                && full.effectiveCount == full.configuredCount, "entire configured pack readable");
++        for (SafePackPrivacyReview.Row row : full.rows) {
++            Effect expected;
++            if (pack == Pack.SCREENS) expected = row.capability.bit == SafeHookPolicy.Event.DRAFT_TRIM.bit
++                    ? Effect.DRAFT_PREVIEW : Effect.SCREEN_HINT;
++            else if (pack == Pack.DRAFTS) expected = SafeDraftTools.Action.fromKey(row.capability.key).analysis
++                    ? Effect.DRAFT_ANALYSIS : Effect.DRAFT_EDIT;
++            else expected = Effect.APPEARANCE_CONTROL;
++            check(row.effect == expected && row.status == RowStatus.ACTIVE, "catalog effect: " + row.capability.key);
++        }
++        try {
++            full.rows.clear();
++            throw new AssertionError("mutable rows");
++        } catch (UnsupportedOperationException expected) { checks++; }
++
++        long age = SafePackPrivacyReview.MAX_AGE_MILLIS;
++        Snapshot one = Snapshot.of(pack, low, low, NOW);
++        check(read(pack, one, NOW + age - 1).status == Status.ACTIVE, "fresh before expiry");
++        assertUnknown(read(pack, one, NOW + age), Status.STALE);
++        assertUnknown(read(pack, one, NOW - 1), Status.STALE);
++        assertUnknown(read(pack, Snapshot.of(pack, low, low, -1), Long.MAX_VALUE), Status.STALE);
++        assertUnknown(read(pack, Snapshot.paused(pack, low, NOW), NOW + age), Status.STALE);
++        PackReport unreadable = read(pack, null, NOW);
++        assertUnknown(unreadable, Status.UNAVAILABLE);
++        check(unreadable.configuredCount == -1 && unreadable.rows.isEmpty(), "no read distinct from no pack");
++
++        long extra = Long.highestOneBit(~all);
++        PackReport invalid = read(pack, Snapshot.of(pack, low | extra, low | extra, NOW), NOW);
++        assertUnknown(invalid, Status.INCONSISTENT);
++        check(invalid.unsupportedCount == 1 && invalid.rows.size() == 1 && invalid.rows.get(0).capability.bit == low,
++                "unknown bits counted but do not receive inferred labels");
++        PackReport wrong = read(pack, Snapshot.of(pack == Pack.SCREENS ? Pack.DRAFTS : Pack.SCREENS, low, low, NOW), NOW);
++        assertUnknown(wrong, Status.INCONSISTENT);
++        check(wrong.rows.isEmpty() && wrong.configuredCount == -1, "cross-pack reuse cannot misclassify a key");
++        assertUnknown(read(pack, Snapshot.of(pack, low, high, NOW), NOW), Status.INCONSISTENT);
++    }
++
++    public static void main(String[] ignored) {
++        for (Pack pack : Pack.values()) verifyPack(pack);
++        Capability trim = choice(Pack.DRAFTS, "trim");
++        Report mixed = SafePackPrivacyReview.review(
++                null, Snapshot.of(Pack.DRAFTS, trim.bit, trim.bit, NOW), Snapshot.of(Pack.VISUAL, 0, 0, NOW), NOW);
++        check(mixed.packs.get(0).pack == Pack.SCREENS && mixed.packs.get(0).status == Status.UNAVAILABLE
++                && mixed.packs.get(1).pack == Pack.DRAFTS && mixed.packs.get(1).status == Status.ACTIVE
++                && mixed.packs.get(2).pack == Pack.VISUAL && mixed.packs.get(2).status == Status.NOT_CONFIGURED,
++                "one failure does not hide known independent groups");
++        check(mixed.boundaries.equals(List.of(Boundary.SESSION_AND_ACCOUNT, Boundary.SENSORS, Boundary.MEDIA_LIBRARY,
++                Boundary.NETWORK, Boundary.SEND_OR_DELETE_MESSAGES, Boundary.EXECUTABLE_CODE)), "fixed boundaries");
++        try {
++            mixed.boundaries.clear();
++            throw new AssertionError("mutable boundaries");
++        } catch (UnsupportedOperationException expected) { checks++; }
++        try {
++            mixed.packs.clear();
++            throw new AssertionError("mutable pack list");
++        } catch (UnsupportedOperationException expected) { checks++; }
++        System.out.println("SafeGram declarative pack privacy report: " + checks + " checks passed");
++    }
++}
+diff --git a/Tools/safegram/pack-privacy-review-test/check.sh b/Tools/safegram/pack-privacy-review-test/check.sh
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/pack-privacy-review-test/check.sh
+@@ -0,0 +1,13 @@
++#!/usr/bin/env bash
++# SPDX-License-Identifier: GPL-3.0-or-later
++set -eu
++here=$(cd "$(dirname "$0")" && pwd)
++root=$(cd "$here/../../.." && pwd)
++src="$root/TMessagesProj/src/main/java/io/safegram/plugins"
++out=$(mktemp -d)
++trap 'rm -rf -- "$out"' EXIT
++if command -v javac >/dev/null; then compiler=(javac); else compiler=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
++"${compiler[@]}" -encoding UTF-8 -d "$out" \
++    "$src/"{SafeAbilityPolicy,SafeDraftTools,SafeHookPolicy,SafeVisualCapabilities,SafePermissionReadiness,SafePackPrivacyReview}.java \
++    "$here/SafePackPrivacyReviewTest.java"
++java -cp "$out" io.safegram.plugins.SafePackPrivacyReviewTest
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafePackPrivacyReview.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafePackPrivacyReview.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafePackPrivacyReview.java
+@@ -0,0 +1,164 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import io.safegram.plugins.SafePermissionReadiness.Capability;
++import io.safegram.plugins.SafePermissionReadiness.Pack;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.List;
++import java.util.Objects;
++
++/**
++ * Local explanation of what the app's three built-in declarative packs can actually do.
++ * A report never authorizes an operation, interprets arbitrary claims, or changes grants.
++ */
++public final class SafePackPrivacyReview {
++    public static final long MAX_AGE_MILLIS = 30_000L;
++
++    public enum Status {
++        NOT_CONFIGURED, DISABLED, PAUSED, PARTIALLY_ACTIVE, ACTIVE, STALE, UNAVAILABLE, INCONSISTENT
++    }
++
++    public enum Effect {
++        SCREEN_HINT, DRAFT_PREVIEW, DRAFT_EDIT, DRAFT_ANALYSIS, APPEARANCE_CONTROL
++    }
++
++    public enum RowStatus { ACTIVE, DISABLED, PAUSED, UNKNOWN }
++
++    /** These operations are outside this declarative host, not a verdict about any other app mode. */
++    public enum Boundary {
++        SESSION_AND_ACCOUNT, SENSORS, MEDIA_LIBRARY, NETWORK, SEND_OR_DELETE_MESSAGES, EXECUTABLE_CODE
++    }
++
++    public static final class Snapshot {
++        private final Pack pack;
++        private final long configured, enabled, observedElapsed;
++        private final boolean explicitlyPaused;
++
++        private Snapshot(Pack pack, long configured, long enabled, long elapsedMillis, boolean explicitlyPaused) {
++            this.pack = Objects.requireNonNull(pack, "declarative pack");
++            this.configured = configured;
++            this.enabled = enabled;
++            this.observedElapsed = elapsedMillis;
++            this.explicitlyPaused = explicitlyPaused;
++        }
++
++        /** enabled must be the host's effective permission mask, not an editable selection. */
++        public static Snapshot of(Pack pack, long configured, long enabled, long elapsedMillis) {
++            return new Snapshot(pack, configured, enabled, elapsedMillis, false);
++        }
++
++        /** Use only for a host-confirmed pause that has made all of the group's grants ineffective. */
++        public static Snapshot paused(Pack pack, long configured, long elapsedMillis) {
++            return new Snapshot(pack, configured, 0, elapsedMillis, true);
++        }
++    }
++
++    public static final class Row {
++        public final Capability capability;
++        public final Effect effect;
++        public final RowStatus status;
++
++        private Row(Pack pack, Capability capability, RowStatus status) {
++            this.capability = capability;
++            this.effect = effect(pack, capability);
++            this.status = status;
++        }
++    }
++
++    public static final class PackReport {
++        public final Pack pack;
++        public final Status status;
++        public final List<Row> rows;
++        /** -1 when the pack snapshot itself could not be read or belongs to another group. */
++        public final int configuredCount;
++        /** -1 when a current effective count cannot safely be asserted. */
++        public final int effectiveCount;
++        /** Count of unknown bits in the supplied snapshot only; not a scanner or a file verdict. */
++        public final int unsupportedCount;
++
++        private PackReport(Pack pack, Status status, List<Row> rows, int configuredCount,
++                int effectiveCount, int unsupportedCount) {
++            this.pack = pack;
++            this.status = status;
++            this.rows = Collections.unmodifiableList(rows);
++            this.configuredCount = configuredCount;
++            this.effectiveCount = effectiveCount;
++            this.unsupportedCount = unsupportedCount;
++        }
++    }
++
++    public static final class Report {
++        public final List<PackReport> packs;
++        public final List<Boundary> boundaries;
++
++        private Report(List<PackReport> packs) {
++            this.packs = Collections.unmodifiableList(packs);
++            this.boundaries = Collections.unmodifiableList(java.util.Arrays.asList(Boundary.values()));
++        }
++    }
++
++    private SafePackPrivacyReview() {}
++
++    /** null denotes a group that was not read. Times use Android elapsedRealtime, not wall time. */
++    public static Report review(Snapshot screens, Snapshot drafts, Snapshot visual, long nowElapsed) {
++        List<PackReport> packs = new ArrayList<>(3);
++        packs.add(pack(Pack.SCREENS, screens, nowElapsed));
++        packs.add(pack(Pack.DRAFTS, drafts, nowElapsed));
++        packs.add(pack(Pack.VISUAL, visual, nowElapsed));
++        return new Report(packs);
++    }
++
++    private static PackReport pack(Pack expected, Snapshot state, long nowElapsed) {
++        if (state == null || state.pack != expected) {
++            return new PackReport(expected, state == null ? Status.UNAVAILABLE : Status.INCONSISTENT,
++                    Collections.emptyList(), -1, -1, 0);
++        }
++        long supported = SafePermissionReadiness.supportedMask(expected);
++        long knownConfigured = state.configured & supported;
++        int configured = Long.bitCount(knownConfigured);
++        int unsupported = Long.bitCount((state.configured | state.enabled) & ~supported);
++        SafePermissionReadiness.Report inspected = SafePermissionReadiness.inspect(expected, knownConfigured,
++                SafePermissionReadiness.State.of(expected, state.configured, state.enabled));
++
++        Status status;
++        int effective = -1;
++        if (inspected.quality != SafePermissionReadiness.Quality.COMPLETE) {
++            status = Status.INCONSISTENT;
++        } else if (expired(state.observedElapsed, nowElapsed)) {
++            status = Status.STALE;
++        } else {
++            effective = inspected.activeCount;
++            status = configured == 0 ? Status.NOT_CONFIGURED
++                    : state.explicitlyPaused ? Status.PAUSED
++                    : effective == 0 ? Status.DISABLED
++                    : effective < configured ? Status.PARTIALLY_ACTIVE : Status.ACTIVE;
++        }
++
++        List<Row> rows = new ArrayList<>(configured);
++        for (SafePermissionReadiness.Row item : inspected.rows) {
++            RowStatus row = effective < 0 ? RowStatus.UNKNOWN : status == Status.PAUSED ? RowStatus.PAUSED
++                    : item.status == SafePermissionReadiness.Status.ACTIVE ? RowStatus.ACTIVE : RowStatus.DISABLED;
++            rows.add(new Row(expected, item.capability, row));
++        }
++        return new PackReport(expected, status, rows, configured, effective, unsupported);
++    }
++
++    private static boolean expired(long observedElapsed, long nowElapsed) {
++        return observedElapsed < 0 || nowElapsed < observedElapsed || nowElapsed - observedElapsed >= MAX_AGE_MILLIS;
++    }
++
++    private static Effect effect(Pack pack, Capability capability) {
++        switch (pack) {
++            case SCREENS:
++                return SafeHookPolicy.Event.DRAFT_TRIM.bit == capability.bit ? Effect.DRAFT_PREVIEW : Effect.SCREEN_HINT;
++            case DRAFTS:
++                SafeDraftTools.Action action = SafeDraftTools.Action.fromKey(capability.key);
++                if (action == null) throw new IllegalStateException("draft catalog mismatch");
++                return action.analysis ? Effect.DRAFT_ANALYSIS : Effect.DRAFT_EDIT;
++            case VISUAL:
++                return Effect.APPEARANCE_CONTROL;
++            default: throw new AssertionError("declarative pack");
++        }
++    }
++}
+
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/privacy/SafeGramPackPrivacyActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/privacy/SafeGramPackPrivacyActivity.kt
+new file mode 100644
+index 0000000..af59714
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/privacy/SafeGramPackPrivacyActivity.kt
+@@ -0,0 +1,201 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.privacy
++
++import android.content.Context
++import android.os.SystemClock
++import android.view.View
++import android.widget.LinearLayout
++import io.safegram.SafeGramStrings.format
++import io.safegram.SafeGramStrings.isRussian
++import io.safegram.SafeGramStrings.text
++import io.safegram.plugins.SafeAbilityGrants
++import io.safegram.plugins.SafeAbilityPolicy.Group
++import io.safegram.plugins.SafeHookPolicy
++import io.safegram.plugins.SafeHookUi
++import io.safegram.plugins.SafePackPrivacyReview.Boundary
++import io.safegram.plugins.SafePackPrivacyReview.Effect
++import io.safegram.plugins.SafePackPrivacyReview.PackReport
++import io.safegram.plugins.SafePackPrivacyReview.RowStatus
++import io.safegram.plugins.SafePackPrivacyReview.Snapshot
++import io.safegram.plugins.SafePackPrivacyReview.Status
++import io.safegram.plugins.SafePermissionReadiness.Pack
++import io.safegram.plugins.recipe.SafeGramRecipeShelfScreen
++import org.telegram.messenger.R
++
++/** Reports the host's current declarative pack masks. Never changes either mask. */
++class SafeGramPackPrivacyActivity : SafeGramRecipeShelfScreen() {
++    private var root: LinearLayout? = null
++    private var frame: SafeGramPackPrivacyFrame? = null
++    private var developer: Boolean? = null
++    private val expanded = java.util.EnumSet.noneOf(Pack::class.java)
++    private val expire = Runnable {
++        // Redraw an aged snapshot; never read preferences from this callback.
++        render()
++        scheduleExpiry()
++    }
++
++    override fun createView(context: Context): View = page(context, R.string.SafeGramPackPrivacyTitle) {
++        root = it
++        render()
++    }
++
++    override fun onResume() {
++        super.onResume()
++        readSnapshot()
++    }
++
++    override fun onPause() {
++        root?.removeCallbacks(expire)
++        super.onPause()
++    }
++
++    override fun clearViews() {
++        root?.removeCallbacks(expire)
++        root = null
++        super.clearViews()
++    }
++
++    override fun onFragmentDestroy() {
++        root?.removeCallbacks(expire)
++        root = null
++        super.onFragmentDestroy()
++    }
++
++    private fun readSnapshot() {
++        val context = parentActivity?.applicationContext ?: return
++        val now = SystemClock.elapsedRealtime()
++        frame = SafeGramPackPrivacyFrame(now,
++            observe { Snapshot.of(Pack.SCREENS, SafeHookUi.configured(context), SafeHookUi.enabled(context), now) },
++            observe {
++                val pack = SafeAbilityGrants.snapshot(context, Group.DRAFT)
++                Snapshot.of(Pack.DRAFTS, pack.requested, pack.enabled, now)
++            },
++            observe {
++                val pack = SafeAbilityGrants.snapshot(context, Group.VISUAL)
++                Snapshot.of(Pack.VISUAL, pack.requested, pack.enabled, now)
++            },
++        )
++        // There is no explicit paused flag in these readers. Enabled == 0 is never treated as pause.
++        developer = observe { SafeAbilityGrants.developerMode(context) }
++        render()
++        scheduleExpiry()
++    }
++
++    private fun <T> observe(action: () -> T): T? = try { action() } catch (_: RuntimeException) { null }
++
++    private fun scheduleExpiry() {
++        val host = root ?: return
++        host.removeCallbacks(expire)
++        val remaining = frame?.remaining(SystemClock.elapsedRealtime()) ?: return
++        host.postDelayed(expire, remaining)
++    }
++
++    private fun render() {
++        val body = root ?: return
++        val context = body.context
++        val now = SystemClock.elapsedRealtime()
++        val stored = frame
++        body.removeAllViews()
++        val scope = card(context)
++        scope.addView(label(context, text(R.string.SafeGramPackPrivacyScope), true))
++        scope.addView(label(context, text(R.string.SafeGramPackPrivacyScopeBody)))
++        scope.addView(label(context, text(R.string.SafeGramPackPrivacyReadOnly)))
++        if (developer == true && stored?.remaining(now) != null) {
++            scope.addView(label(context, text(R.string.SafeGramPackPrivacyDeveloper)))
++        }
++        scope.addView(button(context, text(R.string.SafeGramPackPrivacyRefresh)) { readSnapshot() })
++        body.addView(scope)
++        if (stored == null) {
++            body.addView(notice(context, text(R.string.SafeGramPackPrivacyLoading)))
++            return
++        }
++        val report = stored.review(now)
++        if (report.packs.any { it.status == Status.STALE }) {
++            body.addView(notice(context, text(R.string.SafeGramPackPrivacyStaleBody)))
++        }
++        for (item in report.packs) body.addView(packCard(context, item))
++
++        val boundaries = card(context)
++        boundaries.addView(label(context, text(R.string.SafeGramPackPrivacyBoundaries), true))
++        boundaries.addView(label(context, text(R.string.SafeGramPackPrivacyBoundariesBody)))
++        report.boundaries.forEach { boundaries.addView(label(context, text(boundary(it)))) }
++        body.addView(boundaries)
++    }
++
++    private fun packCard(context: Context, state: PackReport): LinearLayout = card(context).apply {
++        val name = text(packTitle(state.pack))
++        addView(label(context, name, true))
++        addView(label(context, text(packState(state.status))))
++        addView(label(context, format(R.string.SafeGramPackPrivacyRequested, count(state.configuredCount))))
++        addView(label(context, format(R.string.SafeGramPackPrivacyEnabled, count(state.effectiveCount))))
++        if (state.unsupportedCount > 0) {
++            addView(label(context, format(R.string.SafeGramPackPrivacyUnrecognised, state.unsupportedCount)))
++        }
++        if (state.rows.isEmpty()) return@apply
++        val isExpanded = state.pack in expanded
++        val toggle = if (isExpanded) R.string.SafeGramPackPrivacyCollapse else R.string.SafeGramPackPrivacyExpand
++        addView(button(context, text(toggle)) {
++            if (!expanded.add(state.pack)) expanded.remove(state.pack)
++            render()
++        }.apply {
++            isSelected = isExpanded
++            contentDescription = format(R.string.SafeGramPackPrivacyNamedAction, text(toggle), name)
++        })
++        if (!isExpanded) return@apply
++        for (row in state.rows) {
++            addView(label(context, capabilityTitle(state.pack, row.capability.index, row.capability.key), true))
++            addView(label(context, text(effect(row.effect))))
++            addView(label(context, text(rowState(row.status))))
++        }
++    }
++
++    private fun count(amount: Int): String =
++        if (amount < 0) text(R.string.SafeGramPackPrivacyUnknownCount) else amount.toString()
++
++    private fun capabilityTitle(pack: Pack, index: Int, key: String): String = when (pack) {
++        Pack.SCREENS -> SafeHookPolicy.Event.values().getOrNull(index)?.let { text(SafeHookUi.label(it)) } ?: key
++        Pack.DRAFTS -> if (index in 0 until Group.DRAFT.count()) Group.DRAFT.label(index, isRussian()) else key
++        Pack.VISUAL -> if (index in 0 until Group.VISUAL.count()) Group.VISUAL.label(index, isRussian()) else key
++    }
++
++    private fun packTitle(pack: Pack): Int = when (pack) {
++        Pack.SCREENS -> R.string.SafeGramPackPrivacyScreens
++        Pack.DRAFTS -> R.string.SafeGramPackPrivacyDrafts
++        Pack.VISUAL -> R.string.SafeGramPackPrivacyVisual
++    }
++
++    private fun packState(status: Status): Int = when (status) {
++        Status.NOT_CONFIGURED -> R.string.SafeGramPackPrivacyNotConfigured
++        Status.DISABLED -> R.string.SafeGramPackPrivacyDisabled
++        Status.PAUSED -> R.string.SafeGramPackPrivacyPaused
++        Status.PARTIALLY_ACTIVE -> R.string.SafeGramPackPrivacyPartial
++        Status.ACTIVE -> R.string.SafeGramPackPrivacyActive
++        Status.STALE -> R.string.SafeGramPackPrivacyStale
++        Status.UNAVAILABLE -> R.string.SafeGramPackPrivacyUnavailable
++        Status.INCONSISTENT -> R.string.SafeGramPackPrivacyInconsistent
++    }
++
++    private fun rowState(status: RowStatus): Int = when (status) {
++        RowStatus.ACTIVE -> R.string.SafeGramPackPrivacyRowActive
++        RowStatus.DISABLED -> R.string.SafeGramPackPrivacyRowDisabled
++        RowStatus.PAUSED -> R.string.SafeGramPackPrivacyRowPaused
++        RowStatus.UNKNOWN -> R.string.SafeGramPackPrivacyRowUnknown
++    }
++
++    private fun effect(effect: Effect): Int = when (effect) {
++        Effect.SCREEN_HINT -> R.string.SafeGramPackPrivacyEffectHint
++        Effect.DRAFT_PREVIEW -> R.string.SafeGramPackPrivacyEffectPreview
++        Effect.DRAFT_EDIT -> R.string.SafeGramPackPrivacyEffectEdit
++        Effect.DRAFT_ANALYSIS -> R.string.SafeGramPackPrivacyEffectAnalysis
++        Effect.APPEARANCE_CONTROL -> R.string.SafeGramPackPrivacyEffectLocal
++    }
++
++    private fun boundary(boundary: Boundary): Int = when (boundary) {
++        Boundary.SESSION_AND_ACCOUNT -> R.string.SafeGramPackPrivacyNoAccount
++        Boundary.SENSORS -> R.string.SafeGramPackPrivacyNoSensors
++        Boundary.MEDIA_LIBRARY -> R.string.SafeGramPackPrivacyNoLibrary
++        Boundary.NETWORK -> R.string.SafeGramPackPrivacyNoNetwork
++        Boundary.SEND_OR_DELETE_MESSAGES -> R.string.SafeGramPackPrivacyNoMessages
++        Boundary.EXECUTABLE_CODE -> R.string.SafeGramPackPrivacyNoCode
++    }
++}
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/privacy/SafeGramPackPrivacyFrame.kt b/TMessagesProj/src/main/java/io/safegram/plugins/privacy/SafeGramPackPrivacyFrame.kt
+new file mode 100644
+index 0000000..6f8de9c
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/privacy/SafeGramPackPrivacyFrame.kt
+@@ -0,0 +1,21 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.privacy
++
++import io.safegram.plugins.SafePackPrivacyReview
++import io.safegram.plugins.SafePackPrivacyReview.Snapshot
++
++/** Holds the evidence shown on screen; evaluating age does not reread the app configuration. */
++internal class SafeGramPackPrivacyFrame(
++    private val captured: Long,
++    private val screens: Snapshot?,
++    private val drafts: Snapshot?,
++    private val visual: Snapshot?,
++) {
++    fun review(now: Long): SafePackPrivacyReview.Report = SafePackPrivacyReview.review(screens, drafts, visual, now)
++
++    fun remaining(now: Long): Long? {
++        if (captured < 0L || now < captured || (screens == null && drafts == null && visual == null)) return null
++        val age = now - captured
++        return (SafePackPrivacyReview.MAX_AGE_MILLIS - age).takeIf { it > 0L }
++    }
++}
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_pack_privacy.xml b/TMessagesProj/src/main/res/values-ru/safegram_pack_privacy.xml
+new file mode 100644
+index 0000000..02d83bc
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_pack_privacy.xml
+@@ -0,0 +1,46 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramPackPrivacyTitle">Отчёт приватности наборов</string>
++    <string name="SafeGramPackPrivacyScope">Что могут декларативные наборы</string>
++    <string name="SafeGramPackPrivacyScopeBody">Отчёт охватывает экранные подсказки, инструменты черновика и оформление. Он не описывает исполняемые плагины или разрешения Android.</string>
++    <string name="SafeGramPackPrivacyReadOnly">Запрос в наборе и доступ, разрешённый SafeGram сейчас, показаны отдельно. Здесь ничего не включается и не отключается.</string>
++    <string name="SafeGramPackPrivacyDeveloper">Включён режим разработчика. Доступность режима не означает, что каждое действие разрешено вручную.</string>
++    <string name="SafeGramPackPrivacyRefresh">Обновить снимок</string>
++    <string name="SafeGramPackPrivacyLoading">Читаем состояния наборов…</string>
++    <string name="SafeGramPackPrivacyStaleBody">Снимок устарел. Запросы показаны по последней проверке, действующие разрешения неизвестны. Обнови снимок.</string>
++    <string name="SafeGramPackPrivacyRequested">Запрошено по снимку: %1$s</string>
++    <string name="SafeGramPackPrivacyEnabled">Разрешено сейчас: %1$s</string>
++    <string name="SafeGramPackPrivacyUnrecognised">Неизвестных позиций в снимке: %1$d. Они не включены в список поддерживаемых действий.</string>
++    <string name="SafeGramPackPrivacyCollapse">Скрыть действия</string>
++    <string name="SafeGramPackPrivacyExpand">Показать запрошенные действия</string>
++    <string name="SafeGramPackPrivacyNamedAction">%1$s · %2$s</string>
++    <string name="SafeGramPackPrivacyUnknownCount">неизвестно</string>
++    <string name="SafeGramPackPrivacyScreens">Подсказки экранов</string>
++    <string name="SafeGramPackPrivacyDrafts">Инструменты черновика</string>
++    <string name="SafeGramPackPrivacyVisual">Оформление и локальные настройки</string>
++    <string name="SafeGramPackPrivacyNotConfigured">Набор не настроен по данным снимка.</string>
++    <string name="SafeGramPackPrivacyDisabled">Запросы есть, но сейчас ни одно действие не разрешено.</string>
++    <string name="SafeGramPackPrivacyPaused">Набор на подтверждённой паузе. Запросы остались, действия сейчас недоступны.</string>
++    <string name="SafeGramPackPrivacyPartial">Разрешена только часть запросов.</string>
++    <string name="SafeGramPackPrivacyActive">Все известные запросы разрешены в текущем режиме.</string>
++    <string name="SafeGramPackPrivacyStale">Снимок устарел.</string>
++    <string name="SafeGramPackPrivacyUnavailable">Нет данных об этом наборе.</string>
++    <string name="SafeGramPackPrivacyInconsistent">Данные не согласуются. Текущие права не определены.</string>
++    <string name="SafeGramPackPrivacyRowActive">Запрошено и разрешено сейчас.</string>
++    <string name="SafeGramPackPrivacyRowDisabled">Запрошено, но не разрешено.</string>
++    <string name="SafeGramPackPrivacyRowPaused">Запрошено, но поставлено на паузу.</string>
++    <string name="SafeGramPackPrivacyRowUnknown">Было запрошено. Действующее разрешение неизвестно.</string>
++    <string name="SafeGramPackPrivacyEffectHint">Встроенная подсказка при открытии экрана.</string>
++    <string name="SafeGramPackPrivacyEffectPreview">Предлагает предпросмотр правки черновика.</string>
++    <string name="SafeGramPackPrivacyEffectEdit">Может предлагать встроенную правку черновика, но не отправляет его.</string>
++    <string name="SafeGramPackPrivacyEffectAnalysis">Анализирует черновик, не заменяя его текст.</string>
++    <string name="SafeGramPackPrivacyEffectLocal">Предлагает встроенную локальную настройку. Значение выбирается в SafeGram.</string>
++    <string name="SafeGramPackPrivacyBoundaries">Чего эти наборы не получают</string>
++    <string name="SafeGramPackPrivacyBoundariesBody">Это ограничения только перечисленных декларативных наборов, а не отчёт обо всех плагинах.</string>
++    <string name="SafeGramPackPrivacyNoAccount">Доступ к данным аккаунта и файлам сессии.</string>
++    <string name="SafeGramPackPrivacyNoSensors">Доступ к камере и микрофону.</string>
++    <string name="SafeGramPackPrivacyNoLibrary">Доступ к медиатеке.</string>
++    <string name="SafeGramPackPrivacyNoNetwork">Доступ к сети.</string>
++    <string name="SafeGramPackPrivacyNoMessages">Отправку и удаление сообщений.</string>
++    <string name="SafeGramPackPrivacyNoCode">Запуск Python, DEX или другого внешнего кода.</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values/safegram_pack_privacy.xml b/TMessagesProj/src/main/res/values/safegram_pack_privacy.xml
+new file mode 100644
+index 0000000..3ce665f
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_pack_privacy.xml
+@@ -0,0 +1,46 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramPackPrivacyTitle">Recipe privacy report</string>
++    <string name="SafeGramPackPrivacyScope">What declarative packs can do</string>
++    <string name="SafeGramPackPrivacyScopeBody">This report covers screen hints, draft tools and appearance. It does not describe executable plugins or Android permissions.</string>
++    <string name="SafeGramPackPrivacyReadOnly">A request in a pack and access currently allowed by SafeGram are shown separately. This screen turns nothing on or off.</string>
++    <string name="SafeGramPackPrivacyDeveloper">Developer mode is on. Available actions do not imply each one was manually granted.</string>
++    <string name="SafeGramPackPrivacyRefresh">Refresh snapshot</string>
++    <string name="SafeGramPackPrivacyLoading">Reading pack status…</string>
++    <string name="SafeGramPackPrivacyStaleBody">The snapshot expired. Requests are shown as of the last check; current access is unknown. Refresh the snapshot.</string>
++    <string name="SafeGramPackPrivacyRequested">Requested in snapshot: %1$s</string>
++    <string name="SafeGramPackPrivacyEnabled">Currently allowed: %1$s</string>
++    <string name="SafeGramPackPrivacyUnrecognised">Unrecognized entries in snapshot: %1$d. They are not listed as supported actions.</string>
++    <string name="SafeGramPackPrivacyCollapse">Hide actions</string>
++    <string name="SafeGramPackPrivacyExpand">Show requested actions</string>
++    <string name="SafeGramPackPrivacyNamedAction">%1$s · %2$s</string>
++    <string name="SafeGramPackPrivacyUnknownCount">unknown</string>
++    <string name="SafeGramPackPrivacyScreens">Screen hints</string>
++    <string name="SafeGramPackPrivacyDrafts">Draft tools</string>
++    <string name="SafeGramPackPrivacyVisual">Appearance and local controls</string>
++    <string name="SafeGramPackPrivacyNotConfigured">The snapshot shows no configured pack.</string>
++    <string name="SafeGramPackPrivacyDisabled">The pack requests actions, but none is currently allowed.</string>
++    <string name="SafeGramPackPrivacyPaused">The pack is confirmed paused. Requests remain but actions are unavailable.</string>
++    <string name="SafeGramPackPrivacyPartial">Only some requests are allowed.</string>
++    <string name="SafeGramPackPrivacyActive">All recognized requests are allowed in the current mode.</string>
++    <string name="SafeGramPackPrivacyStale">Snapshot expired.</string>
++    <string name="SafeGramPackPrivacyUnavailable">No data for this pack.</string>
++    <string name="SafeGramPackPrivacyInconsistent">The data is inconsistent. Current access could not be determined.</string>
++    <string name="SafeGramPackPrivacyRowActive">Requested and currently allowed.</string>
++    <string name="SafeGramPackPrivacyRowDisabled">Requested but not allowed.</string>
++    <string name="SafeGramPackPrivacyRowPaused">Requested but paused.</string>
++    <string name="SafeGramPackPrivacyRowUnknown">Previously requested. Current access is unknown.</string>
++    <string name="SafeGramPackPrivacyEffectHint">Built-in hint when a screen opens.</string>
++    <string name="SafeGramPackPrivacyEffectPreview">Offers a preview of a draft change.</string>
++    <string name="SafeGramPackPrivacyEffectEdit">Can offer a built-in edit to a draft, but does not send it.</string>
++    <string name="SafeGramPackPrivacyEffectAnalysis">Analyzes a draft without replacing its text.</string>
++    <string name="SafeGramPackPrivacyEffectLocal">Offers a built-in local control. The value is chosen in SafeGram.</string>
++    <string name="SafeGramPackPrivacyBoundaries">What these packs cannot access</string>
++    <string name="SafeGramPackPrivacyBoundariesBody">These limits apply only to the declarative packs listed here, not to every plugin.</string>
++    <string name="SafeGramPackPrivacyNoAccount">Access to account data and session files.</string>
++    <string name="SafeGramPackPrivacyNoSensors">Access to the camera and microphone.</string>
++    <string name="SafeGramPackPrivacyNoLibrary">Access to the media library.</string>
++    <string name="SafeGramPackPrivacyNoNetwork">Network access.</string>
++    <string name="SafeGramPackPrivacyNoMessages">Sending and deleting messages.</string>
++    <string name="SafeGramPackPrivacyNoCode">Running Python, DEX or other external code.</string>
++</resources>
+diff --git a/Tools/safegram-tests/SafeGramPackPrivacyFrameTest.kt b/Tools/safegram-tests/SafeGramPackPrivacyFrameTest.kt
+new file mode 100644
+index 0000000..2b9f6c0
+--- /dev/null
++++ b/Tools/safegram-tests/SafeGramPackPrivacyFrameTest.kt
+@@ -0,0 +1,36 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.privacy
++
++import io.safegram.plugins.SafePackPrivacyReview.MAX_AGE_MILLIS
++import io.safegram.plugins.SafePackPrivacyReview.Snapshot
++import io.safegram.plugins.SafePackPrivacyReview.Status
++import io.safegram.plugins.SafePackPrivacyReview.RowStatus
++import io.safegram.plugins.SafePermissionReadiness.Pack
++import io.safegram.plugins.SafePermissionReadiness
++
++fun main() {
++    val time = 200L
++    val screen = SafePermissionReadiness.choices(Pack.SCREENS).first().bit
++    val draft = SafePermissionReadiness.choices(Pack.DRAFTS).first().bit
++    val visual = SafePermissionReadiness.choices(Pack.VISUAL).first().bit
++    val data = SafeGramPackPrivacyFrame(time,
++        Snapshot.of(Pack.SCREENS, screen, screen, time),
++        Snapshot.of(Pack.DRAFTS, draft, 0, time),
++        Snapshot.paused(Pack.VISUAL, visual, time))
++    val fresh = data.review(time).packs
++    check(fresh[0].status == Status.ACTIVE && fresh[0].effectiveCount == 1)
++    check(fresh[1].status == Status.DISABLED && fresh[1].configuredCount == 1 && fresh[1].effectiveCount == 0)
++    check(fresh[2].status == Status.PAUSED && fresh[2].rows.single().status == RowStatus.PAUSED)
++    check(data.remaining(time) == MAX_AGE_MILLIS)
++    check(data.remaining(time + MAX_AGE_MILLIS - 1) == 1L)
++    check(data.review(time + MAX_AGE_MILLIS - 1).packs[0].status == Status.ACTIVE)
++    check(data.remaining(time + MAX_AGE_MILLIS) == null)
++    val stale = data.review(time + MAX_AGE_MILLIS).packs
++    check(stale.all { it.status == Status.STALE && it.effectiveCount == -1 && it.configuredCount == 1 })
++    check(stale.all { it.rows.single().status == RowStatus.UNKNOWN })
++    check(data.remaining(time - 1) == null)
++    val absent = SafeGramPackPrivacyFrame(time, null, null, null)
++    check(absent.remaining(time) == null)
++    check(absent.review(time).packs.all { it.status == Status.UNAVAILABLE && it.configuredCount == -1 })
++    println("privacy frame: age threshold, separate disabled/paused, stale rights suppressed, missing snapshot")
++}
+diff --git a/Tools/safegram-tests/check-safegram-pack-privacy-ui.sh b/Tools/safegram-tests/check-safegram-pack-privacy-ui.sh
+new file mode 100644
+index 0000000..2dd3143
+--- /dev/null
++++ b/Tools/safegram-tests/check-safegram-pack-privacy-ui.sh
+@@ -0,0 +1,13 @@
++#!/usr/bin/env bash
++# SPDX-License-Identifier: GPL-3.0-or-later
++set -euo pipefail
++here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
++root="$(cd "$here/../.." && pwd)"
++src="$root/TMessagesProj/src/main/java/io/safegram/plugins"
++out="$(mktemp -d)"
++trap 'rm -rf "$out"' EXIT
++java -m jdk.compiler/com.sun.tools.javac.Main -encoding UTF-8 -d "$out" \
++    "$src"/{SafeAbilityPolicy,SafeDraftTools,SafeHookPolicy,SafeVisualCapabilities,SafePermissionReadiness,SafePackPrivacyReview}.java
++kotlinc -classpath "$out" -include-runtime -d "$out/check.jar" \
++    "$src/privacy/SafeGramPackPrivacyFrame.kt" "$here/SafeGramPackPrivacyFrameTest.kt"
++java -cp "$out:$out/check.jar" io.safegram.plugins.privacy.SafeGramPackPrivacyFrameTestKt
+
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/RecipeAccessibilityReview.java b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/RecipeAccessibilityReview.java
+new file mode 100644
+index 0000000..c0f0549
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/RecipeAccessibilityReview.java
+@@ -0,0 +1,230 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe;
++
++import io.safegram.plugins.SafeRecipeCodec;
++import io.safegram.plugins.SafeRecipeCodec.Format;
++
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.EnumSet;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++import java.util.Objects;
++import java.util.Set;
++
++/** Offline compatibility notes on the declared values of a single app-owned visual recipe. */
++public final class RecipeAccessibilityReview {
++    public enum Requirement { LESS_MOTION, LESS_TRANSPARENCY, TEXT_LABELS, QUIET_DECORATION }
++
++    public enum Profile {
++        LESS_MOTION(EnumSet.of(Requirement.LESS_MOTION)),
++        LESS_TRANSPARENCY(EnumSet.of(Requirement.LESS_TRANSPARENCY)),
++        TEXT_LABELS(EnumSet.of(Requirement.TEXT_LABELS)),
++        QUIET_DECORATION(EnumSet.of(Requirement.QUIET_DECORATION)),
++        READING_COMFORT(EnumSet.allOf(Requirement.class));
++
++        private final Set<Requirement> needs;
++        Profile(EnumSet<Requirement> needs) { this.needs = Collections.unmodifiableSet(needs); }
++        public Set<Requirement> requirements() { return needs; }
++    }
++
++    public enum Status { INVALID_RECIPE, NOT_VISUAL, NO_MATCHING_ISSUES, REVIEW }
++    public enum ReplacementState { NONE, AVAILABLE, WOULD_REMOVE_ALL_REQUESTS, REJECTED_BY_SCHEMA }
++    public enum Kind { VISUAL_VALUE, REMOVE_REQUEST, MANUAL_REVIEW }
++
++    public enum Reason {
++        GLOSSY_OUTLINE, GLASS_MENU, HEADER_BLUR_REVIEW, EDITED_ICON_ONLY,
++        REPLY_EMOJI_DECORATION, REPLY_BACKGROUND_DECORATION,
++        AVATAR_MOTION_REQUEST, SNOW_REQUEST, TRANSITION_STYLE_REQUEST, PREDICTIVE_BACK_REQUEST,
++        HIDE_NAV_LABEL_REQUEST, CHOOSE_FOLDER_LABELS
++    }
++
++    public static final class Finding {
++        public final Requirement requirement;
++        public final Reason reason;
++        public final Kind kind;
++        /** One-based line of the actual reviewed input, before canonical reordering. */
++        public final int line;
++        public final String key, currentValue, proposedValue, recommendedValue;
++
++        private Finding(Rule rule, int line, String oldValue) {
++            requirement = rule.requirement;
++            reason = rule.reason;
++            kind = rule.kind;
++            this.line = line;
++            key = rule.key;
++            currentValue = oldValue;
++            proposedValue = rule.replacement;
++            recommendedValue = rule.recommendation;
++        }
++    }
++
++    public static final class Candidate {
++        public final ReplacementState state;
++        /** Inert, validated copy, never installed or applied; null unless state is AVAILABLE. */
++        public final String source;
++        public final SafeRecipeReviewDiff.Result diff;
++
++        private Candidate(ReplacementState state, String source, SafeRecipeReviewDiff.Result diff) {
++            this.state = state;
++            this.source = source;
++            this.diff = diff;
++        }
++
++        private static Candidate empty(ReplacementState state) { return new Candidate(state, null, null); }
++    }
++
++    public static final class Report {
++        public final Status status;
++        public final Format format;
++        public final List<Finding> findings;
++        public final List<SafeRecipeCodec.Diagnostic> diagnostics;
++        public final Set<Requirement> requirements;
++        public final String original, replacement;
++        public final ReplacementState replacementState;
++        public final SafeRecipeReviewDiff.Result diff;
++
++        private Report(Status status, Format format, List<Finding> findings, List<SafeRecipeCodec.Diagnostic> diagnostics,
++                Set<Requirement> requirements, String original) {
++            this.status = status;
++            this.format = format;
++            this.findings = Collections.unmodifiableList(new ArrayList<>(findings));
++            this.diagnostics = diagnostics;
++            this.requirements = requirements;
++            this.original = original;
++            Candidate candidate = previewReplacement(EnumSet.allOf(Reason.class));
++            replacement = candidate.source;
++            replacementState = candidate.state;
++            diff = candidate.diff;
++        }
++
++        /** Keep only explicitly chosen, actionable suggestions; unrelated fields always survive. */
++        public Candidate previewReplacement(Set<Reason> included) {
++            Objects.requireNonNull(included);
++            if (original == null || findings.isEmpty() || included.isEmpty()) return Candidate.empty(ReplacementState.NONE);
++            Map<String, String> replacements = new LinkedHashMap<>();
++            for (Finding finding : findings) {
++                if (finding.proposedValue != null && included.contains(finding.reason)) {
++                    replacements.put(finding.key, finding.proposedValue);
++                }
++            }
++            if (replacements.isEmpty()) return Candidate.empty(ReplacementState.NONE);
++            LinkedHashMap<String, String> fields = readFields(original);
++            StringBuilder updated = new StringBuilder(format.header).append('\n');
++            boolean active = false;
++            for (Map.Entry<String, String> field : fields.entrySet()) {
++                String value = replacements.getOrDefault(field.getKey(), field.getValue());
++                updated.append(field.getKey()).append('=').append(value).append('\n');
++                active |= "request".equals(value);
++            }
++            // Don't insert a dummy request to make a control pack appear valid.
++            if (format == Format.CONTROLS_V1 && !active) return Candidate.empty(ReplacementState.WOULD_REMOVE_ALL_REQUESTS);
++            SafeRecipeCodec.Result validated = SafeRecipeCodec.preflight(updated.toString());
++            if (!validated.valid() || validated.format != format) return Candidate.empty(ReplacementState.REJECTED_BY_SCHEMA);
++            SafeRecipeReviewDiff.Result comparison = SafeRecipeReviewDiff.compare(original, validated.canonicalText);
++            if (!comparison.valid()) return Candidate.empty(ReplacementState.REJECTED_BY_SCHEMA);
++            return new Candidate(ReplacementState.AVAILABLE, validated.canonicalText, comparison);
++        }
++    }
++
++    private static final class Rule {
++        final Requirement requirement;
++        final Reason reason;
++        final Kind kind;
++        final String key, trigger, replacement, recommendation;
++
++        Rule(Requirement requirement, Reason reason, Kind kind, String key, String trigger,
++                String replacement, String recommendation) {
++            this.requirement = requirement;
++            this.reason = reason;
++            this.kind = kind;
++            this.key = key;
++            this.trigger = trigger;
++            this.replacement = replacement;
++            this.recommendation = recommendation;
++        }
++    }
++
++    private static final List<Rule> VISUAL = List.of(
++        visual(Requirement.LESS_TRANSPARENCY, Reason.GLOSSY_OUTLINE, "outline", "glare", "solid"),
++        visual(Requirement.LESS_TRANSPARENCY, Reason.GLASS_MENU, "menu", "glass", "flat"),
++        new Rule(Requirement.LESS_TRANSPARENCY, Reason.HEADER_BLUR_REVIEW, Kind.MANUAL_REVIEW,
++            "header", "fade", null, null),
++        new Rule(Requirement.LESS_TRANSPARENCY, Reason.HEADER_BLUR_REVIEW, Kind.MANUAL_REVIEW,
++            "header", "progressive", null, null),
++        visual(Requirement.TEXT_LABELS, Reason.EDITED_ICON_ONLY, "edited", "icon", "text"),
++        visual(Requirement.QUIET_DECORATION, Reason.REPLY_EMOJI_DECORATION, "reply_emoji", "on", "off"),
++        visual(Requirement.QUIET_DECORATION, Reason.REPLY_BACKGROUND_DECORATION, "reply_background", "on", "off"));
++
++    private static final List<Rule> CONTROLS = List.of(
++        request(Requirement.LESS_MOTION, Reason.AVATAR_MOTION_REQUEST, "avatar_animation"),
++        request(Requirement.LESS_MOTION, Reason.SNOW_REQUEST, "snow_animation"),
++        request(Requirement.LESS_MOTION, Reason.TRANSITION_STYLE_REQUEST, "transition_animation"),
++        request(Requirement.LESS_MOTION, Reason.PREDICTIVE_BACK_REQUEST, "predictive_back_intensity"),
++        request(Requirement.TEXT_LABELS, Reason.HIDE_NAV_LABEL_REQUEST, "bottom_nav_labels_hidden"),
++        new Rule(Requirement.TEXT_LABELS, Reason.CHOOSE_FOLDER_LABELS, Kind.MANUAL_REVIEW,
++            "folder_tab_labels", "request", null, "titles_only"));
++
++    private RecipeAccessibilityReview() {}
++
++    public static Report review(String input, Profile profile) {
++        return review(input, Objects.requireNonNull(profile).requirements());
++    }
++
++    public static Report review(String input, Set<Requirement> requirements) {
++        Objects.requireNonNull(requirements);
++        Set<Requirement> needs = requirements.isEmpty() ? Collections.emptySet()
++            : Collections.unmodifiableSet(EnumSet.copyOf(requirements));
++        SafeRecipeCodec.Result validated = SafeRecipeCodec.preflight(input);
++        if (!validated.valid()) {
++            return new Report(Status.INVALID_RECIPE, validated.format, Collections.emptyList(),
++                validated.diagnostics, needs, null);
++        }
++        Format format = validated.format;
++        boolean visual = format == Format.VISUAL_V1 || format == Format.VISUAL_V2 || format == Format.VISUAL_V3;
++        if (!visual && format != Format.CONTROLS_V1) {
++            return new Report(Status.NOT_VISUAL, format, Collections.emptyList(), validated.diagnostics, needs, null);
++        }
++        Map<String, String> fields = readFields(validated.canonicalText);
++        Map<String, Integer> locations = readLocations(input);
++        List<Finding> findings = new ArrayList<>();
++        for (Rule rule : visual ? VISUAL : CONTROLS) {
++            if (needs.contains(rule.requirement) && rule.trigger.equals(fields.get(rule.key))) {
++                findings.add(new Finding(rule, locations.getOrDefault(rule.key, 0), rule.trigger));
++            }
++        }
++        findings.sort(java.util.Comparator.comparingInt(finding -> finding.line));
++        Status status = findings.isEmpty() ? Status.NO_MATCHING_ISSUES : Status.REVIEW;
++        return new Report(status, format, findings, validated.diagnostics, needs, validated.canonicalText);
++    }
++
++    private static Rule visual(Requirement requirement, Reason reason, String key, String trigger, String replacement) {
++        return new Rule(requirement, reason, Kind.VISUAL_VALUE, key, trigger, replacement, null);
++    }
++
++    private static Rule request(Requirement requirement, Reason reason, String key) {
++        // This removes only the declaration of a requested control. It does not apply a local setting.
++        return new Rule(requirement, reason, Kind.REMOVE_REQUEST, key, "request", "off", null);
++    }
++
++    private static LinkedHashMap<String, String> readFields(String validated) {
++        LinkedHashMap<String, String> result = new LinkedHashMap<>();
++        String[] lines = validated.split("\n");
++        for (int i = 1; i < lines.length; i++) {
++            int equals = lines[i].indexOf('=');
++            result.put(lines[i].substring(0, equals), lines[i].substring(equals + 1));
++        }
++        return result;
++    }
++
++    private static Map<String, Integer> readLocations(String validatedInput) {
++        Map<String, Integer> result = new LinkedHashMap<>();
++        String[] lines = validatedInput.replace("\r\n", "\n").split("\n");
++        for (int i = 1; i < lines.length; i++) {
++            int equals = lines[i].indexOf('=');
++            result.put(lines[i].substring(0, equals), i + 1);
++        }
++        return result;
++    }
++}
+diff --git a/Tools/safegram/RecipeAccessibilityReviewTest.java b/Tools/safegram/RecipeAccessibilityReviewTest.java
+new file mode 100644
+index 0000000..536db4e
+--- /dev/null
++++ b/Tools/safegram/RecipeAccessibilityReviewTest.java
+@@ -0,0 +1,121 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe;
++
++import io.safegram.plugins.SafeRecipeCodec;
++import io.safegram.plugins.SafeRecipeCodec.Format;
++import io.safegram.plugins.recipe.RecipeAccessibilityReview.Finding;
++import io.safegram.plugins.recipe.RecipeAccessibilityReview.Kind;
++import io.safegram.plugins.recipe.RecipeAccessibilityReview.Profile;
++import io.safegram.plugins.recipe.RecipeAccessibilityReview.Reason;
++import io.safegram.plugins.recipe.RecipeAccessibilityReview.ReplacementState;
++import io.safegram.plugins.recipe.RecipeAccessibilityReview.Report;
++import io.safegram.plugins.recipe.RecipeAccessibilityReview.Requirement;
++import io.safegram.plugins.recipe.RecipeAccessibilityReview.Status;
++
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.EnumSet;
++import java.util.List;
++import java.util.Map;
++import java.util.Random;
++import java.util.Set;
++
++public final class RecipeAccessibilityReviewTest {
++    private static int checks;
++    private static final String STYLED = "safegram-visual-v3\nreply_background=on\nreply_emoji=on\n"
++        + "edited=icon\nreply_colors=on\nsections=round\ntitle=center\noutline=glare\n"
++        + "menu=glass\nheader=fade\nbubble_tail=show\n";
++
++    public static void main(String[] args) {
++        check(SafeRecipeCodec.preflight(STYLED).valid());
++        Report report = review(STYLED.replace("\n", "\r\n"), Profile.READING_COMFORT);
++        check(report.status == Status.REVIEW && report.format == Format.VISUAL_V3);
++        check(report.replacementState == ReplacementState.AVAILABLE);
++        check(report.findings.size() == 6 && report.diff.valid() && report.diff.changedCount == 5);
++        check(finding(report, Reason.REPLY_BACKGROUND_DECORATION).line == 2);
++        check(finding(report, Reason.GLOSSY_OUTLINE).line == 8);
++        check(finding(report, Reason.GLASS_MENU).line == 9);
++        check(finding(report, Reason.HEADER_BLUR_REVIEW).line == 10);
++        check(finding(report, Reason.HEADER_BLUR_REVIEW).kind == Kind.MANUAL_REVIEW);
++        check(report.replacement.contains("header=fade\n") && report.replacement.contains("reply_colors=on\n"));
++        check(report.replacement.contains("edited=text\n") && report.replacement.contains("menu=flat\n"));
++        check(report.replacement.contains("outline=solid\n") && report.replacement.contains("reply_background=off\n"));
++        check(report.replacement.contains("reply_emoji=off\n") && report.replacement.contains("bubble_tail=show\n"));
++        check(report.previewReplacement(Set.of(Reason.HEADER_BLUR_REVIEW)).state == ReplacementState.NONE);
++        var selected = report.previewReplacement(Set.of(Reason.EDITED_ICON_ONLY));
++        check(selected.state == ReplacementState.AVAILABLE && selected.diff.changedCount == 1);
++        check(selected.source.contains("edited=text\n") && selected.source.contains("menu=glass\n"));
++        check(review(STYLED, Profile.LESS_MOTION).status == Status.NO_MATCHING_ISSUES);
++        check(RecipeAccessibilityReview.review(STYLED, Set.of()).replacement == null);
++
++        String controls = "safegram-controls-v1\nbottom_nav_labels_hidden=request\nsnow_animation=request\n"
++            + "folder_tab_labels=request\navatar_animation=request\ntransition_animation=request\n"
++            + "predictive_back_intensity=request\nloading_style=request\n";
++        Report requests = review(controls, Profile.READING_COMFORT);
++        check(requests.findings.size() == 6 && requests.diff.requestsRemoved == 5 && requests.diff.requestsAdded == 0);
++        check(finding(requests, Reason.SNOW_REQUEST).kind == Kind.REMOVE_REQUEST);
++        check(finding(requests, Reason.SNOW_REQUEST).proposedValue.equals("off"));
++        check(finding(requests, Reason.CHOOSE_FOLDER_LABELS).kind == Kind.MANUAL_REVIEW);
++        check(finding(requests, Reason.CHOOSE_FOLDER_LABELS).recommendedValue.equals("titles_only"));
++        check(requests.replacement.contains("loading_style=request\n") && requests.replacement.contains("folder_tab_labels=request\n"));
++        Report allOff = review("safegram-controls-v1\navatar_animation=request\n", Profile.LESS_MOTION);
++        check(allOff.status == Status.REVIEW && allOff.replacementState == ReplacementState.WOULD_REMOVE_ALL_REQUESTS);
++        check(allOff.replacement == null && allOff.diff == null);
++        check(review("safegram-controls-v1\navatar_animation=off\nloading_style=request\n",
++            Profile.LESS_MOTION).status == Status.NO_MATCHING_ISSUES);
++        for (String invalid : List.of("safegram-runtime-v1\npython=request\n", "def entry(): pass\n",
++                "safegram-controls-v1\navatar_animation=on\n", STYLED + "session=request\n", STYLED.replace("edited=icon", "edited=\u202e"))) {
++            var bad = review(invalid, Profile.READING_COMFORT);
++            check(bad.status == Status.INVALID_RECIPE && bad.original == null && bad.replacement == null && bad.findings.isEmpty());
++            check(!bad.diagnostics.isEmpty());
++        }
++        Report other = review(SafeRecipeCodec.template(Format.HOOKS_V1), Profile.READING_COMFORT);
++        check(other.status == Status.NOT_VISUAL && other.format == Format.HOOKS_V1);
++        check(other.original == null && other.findings.isEmpty() && other.replacement == null);
++
++        Random random = new Random(69811);
++        int rewrites = 0;
++        for (Format format : List.of(Format.VISUAL_V1, Format.VISUAL_V2, Format.VISUAL_V3)) {
++            for (int i = 0; i < 120; ++i) {
++                List<String> shuffled = new ArrayList<>();
++                for (Map.Entry<String, List<String>> field : SafeRecipeCodec.fields(format).entrySet()) {
++                    List<String> values = field.getValue();
++                    shuffled.add(field.getKey() + "=" + values.get(random.nextInt(values.size())));
++                }
++                Collections.shuffle(shuffled, random);
++                String text = format.header + "\n" + String.join("\n", shuffled);
++                Profile profile = Profile.values()[i % Profile.values().length];
++                Report result = review(text, profile);
++                check(result.status == Status.REVIEW || result.status == Status.NO_MATCHING_ISSUES);
++                for (Finding change : result.findings) {
++                    check(profile.requirements().contains(change.requirement));
++                    check(shuffled.get(change.line - 2).equals(change.key + "=" + change.currentValue));
++                }
++                if (result.replacement != null) {
++                    rewrites++;
++                    check(SafeRecipeCodec.preflight(result.replacement).valid());
++                    check(result.diff.valid() && result.diff.addedCount == 0 && result.diff.removedCount == 0);
++                    var second = review(result.replacement, profile);
++                    check(second.replacement == null);
++                    for (Finding remain : second.findings) check(remain.kind == Kind.MANUAL_REVIEW);
++                }
++            }
++        }
++        check(rewrites > 80);
++        try { report.findings.clear(); throw new AssertionError("mutable result"); }
++        catch (UnsupportedOperationException expected) { checks++; }
++        var fromCustom = RecipeAccessibilityReview.review(STYLED, EnumSet.of(Requirement.TEXT_LABELS, Requirement.QUIET_DECORATION));
++        check(fromCustom.findings.size() == 3 && fromCustom.diff.changedCount == 3);
++        System.out.println("RecipeAccessibilityReview: " + checks + " checks passed; " + rewrites + " rewrites verified");
++    }
++
++    private static Finding finding(Report report, Reason reason) {
++        return report.findings.stream().filter(item -> item.reason == reason).findFirst().orElseThrow();
++    }
++
++    private static Report review(String text, Profile profile) { return RecipeAccessibilityReview.review(text, profile); }
++    private static void check(boolean condition) {
++        if (!condition) throw new AssertionError("check " + checks);
++        checks++;
++    }
++}
+
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/RecipeAccessibilitySample.kt
+@@ -0,0 +1,37 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe
++
++import io.safegram.plugins.SafeRecipeCodec
++
++/** Extract the small set of presentation cues displayed in the fictional sample. */
++internal data class RecipeAccessibilitySample(
++    val controlsOnly: Boolean,
++    val glossyOutline: Boolean,
++    val glassMenu: Boolean,
++    val headerBlur: Boolean,
++    val edited: String?,
++    val replyEmoji: Boolean,
++    val replyBackground: Boolean,
++    val motions: Set<String>,
++    val labelRequests: Set<String>,
++) {
++    companion object {
++        private val motions = setOf("avatar_animation", "snow_animation", "transition_animation", "predictive_back_intensity")
++        private val labels = setOf("bottom_nav_labels_hidden", "folder_tab_labels")
++
++        fun fromCanonical(source: String): RecipeAccessibilitySample? {
++            val reviewed = SafeRecipeCodec.preflight(source)
++            if (!reviewed.valid()) return null
++            val canonical = reviewed.canonicalText ?: return null
++            val fields = canonical.lineSequence().drop(1).filter { '=' in it }
++                .associate { it.substringBefore('=') to it.substringAfter('=') }
++            val controls = reviewed.format == SafeRecipeCodec.Format.CONTROLS_V1
++            if (!controls && reviewed.format !in setOf(SafeRecipeCodec.Format.VISUAL_V1,
++                    SafeRecipeCodec.Format.VISUAL_V2, SafeRecipeCodec.Format.VISUAL_V3)) return null
++            fun requested(keys: Set<String>) = if (controls) keys.filterTo(linkedSetOf()) { fields[it] == "request" } else emptySet()
++            return RecipeAccessibilitySample(controls, fields["outline"] == "glare", fields["menu"] == "glass",
++                fields["header"] in listOf("fade", "progressive"), fields["edited"], fields["reply_emoji"] == "on",
++                fields["reply_background"] == "on", requested(motions), requested(labels))
++        }
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeAccessibilityActivity.kt
+@@ -0,0 +1,280 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe
++
++import android.animation.Animator
++import android.animation.AnimatorListenerAdapter
++import android.animation.ValueAnimator
++import android.content.Context
++import androidx.core.graphics.ColorUtils
++import android.graphics.drawable.GradientDrawable
++import android.os.Build
++import android.provider.Settings
++import android.view.View
++import android.view.accessibility.AccessibilityManager
++import android.widget.LinearLayout
++import io.safegram.SafeGramStrings.format as sf
++import io.safegram.SafeGramStrings.text as sr
++import io.safegram.plugins.SafeRecipeCodec
++import io.safegram.plugins.recipe.RecipeAccessibilityReview.Kind
++import io.safegram.plugins.recipe.RecipeAccessibilityReview.Profile
++import io.safegram.plugins.recipe.RecipeAccessibilityReview.Reason
++import io.safegram.plugins.recipe.RecipeAccessibilityReview.ReplacementState
++import io.safegram.plugins.recipe.RecipeAccessibilityReview.Status
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.AlertDialog
++import org.telegram.ui.ActionBar.Theme
++
++/** Read-only accessibility guidance with a fictional preview and an optional inert draft. */
++class SafeGramRecipeAccessibilityActivity : SafeGramRecipeShelfScreen() {
++    private var body: LinearLayout? = null
++    private var shelfEntry: SafeRecipeShelf.Entry? = null
++    private var profile = Profile.READING_COMFORT
++    private var warning: String? = null
++    private var busy = false
++    private val motions = mutableListOf<ValueAnimator>()
++
++    override fun createView(context: Context): View = page(context, R.string.sg_recipe_a11y_title) {
++        body = it
++        render()
++    }
++
++    override fun clearViews() {
++        cancelMotion()
++        body = null
++        super.clearViews()
++    }
++
++    override fun onPause() {
++        cancelMotion()
++        super.onPause()
++    }
++
++    private fun render() {
++        val root = body ?: return
++        val context = root.context
++        cancelMotion()
++        root.removeAllViews()
++        root.addView(card(context).apply {
++            addView(label(context, sr(R.string.sg_recipe_a11y_intro)))
++            addView(button(context, shelfEntry?.let { sf(R.string.sg_recipe_a11y_selected, it.title) }
++                ?: sr(R.string.sg_recipe_a11y_pick)) { chooseRecipe() }.apply { isEnabled = !busy })
++            shelfEntry?.let { addView(label(context, sf(R.string.sg_recipe_a11y_revision, it.revision))) }
++            addView(button(context, sf(R.string.sg_recipe_a11y_profile_selected, profileName(profile))) { chooseProfile() })
++            addView(label(context, sr(profileDetail(profile))))
++            val message = if (busy) sr(R.string.sg_recipe_a11y_loading) else warning
++            if (message != null) addView(notice(context, message))
++        })
++        val entry = shelfEntry ?: return
++        val report = RecipeAccessibilityReview.review(entry.source, profile)
++        when (report.status) {
++            Status.INVALID_RECIPE -> { root.addView(label(context, sr(R.string.sg_recipe_a11y_invalid), true)); return }
++            Status.NOT_VISUAL -> { root.addView(label(context, sr(R.string.sg_recipe_a11y_not_visual), true)); return }
++            Status.NO_MATCHING_ISSUES -> root.addView(card(context).apply {
++                addView(label(context, sr(R.string.sg_recipe_a11y_no_issues), true))
++                addView(label(context, sr(R.string.sg_recipe_a11y_not_certified)))
++            })
++            Status.REVIEW -> Unit
++        }
++
++        val old = report.original?.let(RecipeAccessibilitySample::fromCanonical)
++        val proposed = report.replacement?.let(RecipeAccessibilitySample::fromCanonical)
++        if (old != null) {
++            root.addView(card(context).apply {
++                addView(label(context, sr(R.string.sg_recipe_a11y_demo), true))
++                addView(label(context, sr(R.string.sg_recipe_a11y_demo_note)))
++                if (old.controlsOnly) addView(label(context, sr(R.string.sg_recipe_a11y_requests_only)))
++            })
++            val targets = mutableListOf<View>()
++            root.addView(sample(context, R.string.sg_recipe_a11y_before, old, targets))
++            if (proposed != null) root.addView(sample(context, R.string.sg_recipe_a11y_after, proposed, targets))
++            if (targets.isNotEmpty()) root.addView(card(context).apply {
++                val result = notice(context, "")
++                addView(button(context, sr(R.string.sg_recipe_a11y_play)) {
++                    if (!allowMotion(context)) {
++                        cancelMotion()
++                        result.text = sr(R.string.sg_recipe_a11y_motion_off)
++                    } else {
++                        play(targets)
++                        result.text = sr(R.string.sg_recipe_a11y_motion_sample)
++                    }
++                })
++                addView(result)
++            })
++        }
++
++        if (report.findings.isNotEmpty()) root.addView(card(context).apply {
++            addView(label(context, sf(R.string.sg_recipe_a11y_findings, report.findings.size), true))
++            for (finding in report.findings) {
++                addView(label(context, sf(R.string.sg_recipe_a11y_line, finding.line, finding.key), true))
++                addView(label(context, sr(reasonName(finding.reason))))
++                val next = finding.proposedValue ?: finding.recommendedValue
++                if (next != null) addView(label(context, sf(R.string.sg_recipe_a11y_change, finding.currentValue, next)))
++                val why = when (finding.kind) {
++                    Kind.VISUAL_VALUE -> R.string.sg_recipe_a11y_value
++                    Kind.REMOVE_REQUEST -> R.string.sg_recipe_a11y_removal
++                    Kind.MANUAL_REVIEW -> R.string.sg_recipe_a11y_manual
++                }
++                addView(label(context, sr(why)))
++            }
++        })
++
++        when (report.replacementState) {
++            ReplacementState.AVAILABLE -> report.replacement?.let { safeText ->
++                root.addView(card(context).apply {
++                    addView(label(context, sr(R.string.sg_recipe_a11y_copy_note)))
++                    addView(button(context, sr(R.string.sg_recipe_a11y_copy)) {
++                        presentFragment(SafeGramRecipeSnapshotDraftActivity(safeText))
++                    })
++                })
++            }
++            ReplacementState.WOULD_REMOVE_ALL_REQUESTS -> root.addView(label(context, sr(R.string.sg_recipe_a11y_empty_replacement)))
++            ReplacementState.REJECTED_BY_SCHEMA -> root.addView(label(context, sr(R.string.sg_recipe_a11y_bad_replacement)))
++            ReplacementState.NONE -> Unit
++        }
++    }
++
++    private fun sample(context: Context, caption: Int, data: RecipeAccessibilitySample, motionTargets: MutableList<View>) :
++        View = card(context).apply {
++        addView(label(context, sr(caption), true))
++        if (data.controlsOnly) {
++            val count = data.motions.size
++            addView(label(context, sf(R.string.sg_recipe_a11y_motion_count, count)))
++            addView(label(context, sf(R.string.sg_recipe_a11y_labels_count, data.labelRequests.size)))
++            if (count > 0) {
++                val tile = label(context, sr(R.string.sg_recipe_a11y_avatar), true)
++                tile.background = bg(Theme.key_windowBackgroundGray, 12)
++                addView(tile)
++                motionTargets.add(tile)
++            }
++        } else {
++            val heading = label(context, sr(R.string.sg_recipe_a11y_chat), true)
++            heading.background = if (data.glossyOutline) gloss() else bg(Theme.key_windowBackgroundGray, 16)
++            addView(heading)
++            val quoteText = sr(R.string.sg_recipe_a11y_chat_quote) + if (data.replyEmoji) " ✦" else ""
++            val quote = label(context, quoteText)
++            if (data.replyBackground) quote.background = bg(Theme.key_windowBackgroundGray, 10)
++            addView(quote)
++            val captionText = sr(R.string.sg_recipe_a11y_chat_body) + when (data.edited) {
++                "text" -> "\n" + sr(R.string.sg_recipe_a11y_edited)
++                "icon" -> " ✎"
++                else -> ""
++            }
++            addView(label(context, captionText).apply {
++                if (data.edited == "icon") contentDescription = sr(R.string.sg_recipe_a11y_chat_body) + ". " + sr(R.string.sg_recipe_a11y_edited)
++            })
++            val menu = label(context, sr(if (data.glassMenu) R.string.sg_recipe_a11y_glass else R.string.sg_recipe_a11y_flat))
++            menu.background = bg(if (data.glassMenu) Theme.key_windowBackgroundGray else Theme.key_windowBackgroundWhite, 11)
++            addView(menu)
++            if (data.headerBlur) addView(label(context, sr(R.string.sg_recipe_a11y_header_note)))
++        }
++    }
++
++    private fun chooseRecipe() {
++        val context = parentActivity ?: return
++        if (busy) return
++        busy = true
++        render()
++        SafeGramRecipeShelfAccess.run(context, { repo ->
++            repo.load().entries.filter { it.format != SafeRecipeCodec.Format.HOOKS_V1 && it.format != SafeRecipeCodec.Format.TOOLS_V1 }
++        }) { entries, error ->
++            busy = false
++            if (!isFinished) {
++                warning = if (error != null || entries == null) {
++                    SafeGramRecipeShelfAccess.message(error ?: SafeRecipeShelf.Code.IO)
++                } else if (entries.isEmpty()) sr(R.string.sg_recipe_a11y_empty) else null
++                render()
++                if (!entries.isNullOrEmpty() && error == null) {
++                    showDialog(AlertDialog.Builder(context, resourceProvider)
++                        .setTitle(sr(R.string.sg_recipe_a11y_pick))
++                        .setItems(entries.map { it.title + " · " + it.format.header }.toTypedArray()) { _, chosen ->
++                            entries.getOrNull(chosen)?.let { shelfEntry = it; render() }
++                        }.create())
++                }
++            }
++        }
++    }
++
++    private fun chooseProfile() {
++        val context = parentActivity ?: return
++        val profiles = Profile.values()
++        showDialog(AlertDialog.Builder(context, resourceProvider)
++            .setTitle(sr(R.string.sg_recipe_a11y_profile))
++            .setItems(profiles.map(::profileName).toTypedArray()) { _, chosen ->
++                profiles.getOrNull(chosen)?.let { profile = it; render() }
++            }.create())
++    }
++
++    private fun play(targets: List<View>) {
++        cancelMotion()
++        for (tile in targets) {
++            if (!tile.isAttachedToWindow) continue
++            val animator = ValueAnimator.ofFloat(0f, -AndroidUtilities.dp(4f).toFloat(), 0f).apply {
++                duration = 270
++                addUpdateListener { tile.translationY = it.animatedValue as Float }
++                addListener(object : AnimatorListenerAdapter() {
++                    override fun onAnimationEnd(animation: Animator) { tile.translationY = 0f }
++                })
++            }
++            motions.add(animator)
++            animator.start()
++        }
++    }
++
++    private fun cancelMotion() {
++        motions.forEach(ValueAnimator::cancel)
++        motions.clear()
++    }
++
++    private fun allowMotion(context: Context): Boolean {
++        val manager = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
++        if (manager?.isTouchExplorationEnabled == true) return false
++        return if (Build.VERSION.SDK_INT >= 26) ValueAnimator.areAnimatorsEnabled()
++        else Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
++    }
++
++    private fun gloss(): GradientDrawable {
++        val surface = getThemedColor(Theme.key_windowBackgroundGray)
++        val accent = getThemedColor(Theme.key_windowBackgroundWhiteBlueText)
++        return GradientDrawable(GradientDrawable.Orientation.TL_BR,
++            intArrayOf(ColorUtils.blendARGB(surface, accent, 0.14f), surface)).apply {
++            cornerRadius = AndroidUtilities.dp(12f).toFloat()
++        }
++    }
++
++    private fun bg(role: Int, radius: Int) = GradientDrawable().apply {
++        cornerRadius = AndroidUtilities.dp(radius.toFloat()).toFloat()
++        setColor(getThemedColor(role))
++    }
++
++    private fun profileName(profile: Profile) = sr(when (profile) {
++        Profile.READING_COMFORT -> R.string.sg_recipe_a11y_reading
++        Profile.LESS_MOTION -> R.string.sg_recipe_a11y_motion
++        Profile.LESS_TRANSPARENCY -> R.string.sg_recipe_a11y_transparency
++        Profile.TEXT_LABELS -> R.string.sg_recipe_a11y_labels
++        Profile.QUIET_DECORATION -> R.string.sg_recipe_a11y_quiet
++    })
++
++    private fun profileDetail(profile: Profile): Int = when (profile) {
++        Profile.READING_COMFORT -> R.string.sg_recipe_a11y_reading_detail
++        Profile.LESS_MOTION -> R.string.sg_recipe_a11y_motion_detail
++        Profile.LESS_TRANSPARENCY -> R.string.sg_recipe_a11y_transparency_detail
++        Profile.TEXT_LABELS -> R.string.sg_recipe_a11y_labels_detail
++        Profile.QUIET_DECORATION -> R.string.sg_recipe_a11y_quiet_detail
++    }
++
++    private fun reasonName(reason: Reason): Int = when (reason) {
++        Reason.GLOSSY_OUTLINE -> R.string.sg_recipe_a11y_glossy_outline
++        Reason.GLASS_MENU -> R.string.sg_recipe_a11y_glass_menu
++        Reason.EDITED_ICON_ONLY -> R.string.sg_recipe_a11y_edited_icon
++        Reason.REPLY_EMOJI_DECORATION -> R.string.sg_recipe_a11y_reply_emoji
++        Reason.REPLY_BACKGROUND_DECORATION -> R.string.sg_recipe_a11y_reply_background
++        Reason.AVATAR_MOTION_REQUEST -> R.string.sg_recipe_a11y_avatar_request
++        Reason.SNOW_REQUEST -> R.string.sg_recipe_a11y_snow_request
++        Reason.TRANSITION_STYLE_REQUEST -> R.string.sg_recipe_a11y_transition_request
++        Reason.PREDICTIVE_BACK_REQUEST -> R.string.sg_recipe_a11y_back_request
++        Reason.HIDE_NAV_LABEL_REQUEST -> R.string.sg_recipe_a11y_nav_labels
++        Reason.CHOOSE_FOLDER_LABELS -> R.string.sg_recipe_a11y_folder_labels
++        Reason.HEADER_BLUR_REVIEW -> R.string.sg_recipe_a11y_header_blur
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_recipe_a11y.xml
+@@ -0,0 +1,66 @@
++<resources>
++    <string name="sg_recipe_a11y_title">Recipe accessibility profiles</string>
++    <string name="sg_recipe_a11y_summary">Review a local visual recipe for readability and motion, without enabling it.</string>
++    <string name="sg_recipe_a11y_intro">Choose a saved visual recipe and a review profile. Checks and previews are local. They don’t change the recipe or device settings.</string>
++    <string name="sg_recipe_a11y_selected">Recipe: %1$s</string>
++    <string name="sg_recipe_a11y_revision">Library version at selection: %1$d</string>
++    <string name="sg_recipe_a11y_pick">Choose saved visual recipe</string>
++    <string name="sg_recipe_a11y_profile_selected">Profile: %1$s</string>
++    <string name="sg_recipe_a11y_profile">Choose review profile</string>
++    <string name="sg_recipe_a11y_reading_detail">Reviews motion requests, transparency, text labels and decorative effects.</string>
++    <string name="sg_recipe_a11y_motion">Less motion</string>
++    <string name="sg_recipe_a11y_motion_detail">Looks for animation requests. It doesn’t change Android motion settings or enable animations.</string>
++    <string name="sg_recipe_a11y_transparency">Less transparency</string>
++    <string name="sg_recipe_a11y_transparency_detail">Checks shiny outlines, glass menus and header blur. The sample isn’t a screen-wide contrast measurement.</string>
++    <string name="sg_recipe_a11y_labels">Text labels</string>
++    <string name="sg_recipe_a11y_labels_detail">Checks for icons without labels and for requests to hide navigation labels.</string>
++    <string name="sg_recipe_a11y_quiet">Less decoration</string>
++    <string name="sg_recipe_a11y_quiet_detail">Checks decorative symbols and backgrounds in replies.</string>
++    <string name="sg_recipe_a11y_loading">Reading local recipes…</string>
++    <string name="sg_recipe_a11y_empty">No visual recipes in the local library.</string>
++    <string name="sg_recipe_a11y_invalid">This recipe doesn’t pass the local declarative format check.</string>
++    <string name="sg_recipe_a11y_not_visual">This format has no visual settings for these profiles.</string>
++    <string name="sg_recipe_a11y_no_issues">No matching issues for this profile</string>
++    <string name="sg_recipe_a11y_not_certified">This limited check isn’t accessibility certification.</string>
++    <string name="sg_recipe_a11y_demo">Fictional preview</string>
++    <string name="sg_recipe_a11y_demo_note">These simplified cards show selected effects, not the whole theme or your chats. Nothing is applied.</string>
++    <string name="sg_recipe_a11y_requests_only">A controls recipe contains requests, not live values. The sample counts requests and illustrates possible motion; it isn’t a preview of your live settings.</string>
++    <string name="sg_recipe_a11y_before">Before</string>
++    <string name="sg_recipe_a11y_after">Proposed</string>
++    <string name="sg_recipe_a11y_play">Play sample motion once</string>
++    <string name="sg_recipe_a11y_motion_off">Sample motion was skipped because animations are off or touch exploration is on.</string>
++    <string name="sg_recipe_a11y_motion_sample">Only the fictional card moved. No setting changed.</string>
++    <string name="sg_recipe_a11y_findings">Points to review: %1$d</string>
++    <string name="sg_recipe_a11y_line">Line %1$d · %2$s</string>
++    <string name="sg_recipe_a11y_change">Current: %1$s · proposal: %2$s</string>
++    <string name="sg_recipe_a11y_value">The suggestion changes only this declarative value in the draft.</string>
++    <string name="sg_recipe_a11y_removal">The draft drops this request. It does not change the actual app setting or permission.</string>
++    <string name="sg_recipe_a11y_manual">Review this manually. No replacement is applied for this point.</string>
++    <string name="sg_recipe_a11y_copy">Open proposed draft</string>
++    <string name="sg_recipe_a11y_copy_note">Open an editable copy in memory. The saved recipe, permissions and settings are unchanged.</string>
++    <string name="sg_recipe_a11y_empty_replacement">Removing these requests would leave an empty recipe. No replacement was made.</string>
++    <string name="sg_recipe_a11y_bad_replacement">The proposed copy did not pass the declarative format check. No replacement was made.</string>
++    <string name="sg_recipe_a11y_motion_count">Motion requests: %1$d</string>
++    <string name="sg_recipe_a11y_labels_count">Label-related requests: %1$d</string>
++    <string name="sg_recipe_a11y_avatar">Sample avatar card</string>
++    <string name="sg_recipe_a11y_chat">Lena · sample chat</string>
++    <string name="sg_recipe_a11y_chat_quote">Reply: See you at 11.</string>
++    <string name="sg_recipe_a11y_chat_body">Okay, I’ll bring the notes.</string>
++    <string name="sg_recipe_a11y_edited">Edited</string>
++    <string name="sg_recipe_a11y_glass">Glass-style menu · sample</string>
++    <string name="sg_recipe_a11y_flat">Solid menu · sample</string>
++    <string name="sg_recipe_a11y_header_note">The header blur needs a separate check.</string>
++    <string name="sg_recipe_a11y_glossy_outline">A glossy outline can add visual noise. Try a solid outline.</string>
++    <string name="sg_recipe_a11y_glass_menu">Glass menus can make text harder to separate from the background. A solid menu is suggested.</string>
++    <string name="sg_recipe_a11y_edited_icon">An edit shown only with an icon may be hard to recognize. Try a text label.</string>
++    <string name="sg_recipe_a11y_reply_emoji">Extra reply symbols can distract from the message.</string>
++    <string name="sg_recipe_a11y_reply_background">A decorative reply background can compete with the text.</string>
++    <string name="sg_recipe_a11y_avatar_request">The recipe asks for control of avatar animation.</string>
++    <string name="sg_recipe_a11y_snow_request">The recipe asks for control of decorative snow.</string>
++    <string name="sg_recipe_a11y_transition_request">The recipe asks for control of screen transition style.</string>
++    <string name="sg_recipe_a11y_back_request">The recipe asks for control of the back gesture animation.</string>
++    <string name="sg_recipe_a11y_nav_labels">The recipe asks for control of hiding bottom navigation labels.</string>
++    <string name="sg_recipe_a11y_folder_labels">Review the folder label setting manually. Text-only labels are one option.</string>
++    <string name="sg_recipe_a11y_header_blur">Either header style can use blur. This profile doesn’t automatically change it.</string>
++    <string name="sg_recipe_a11y_reading">Reading comfort</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_recipe_a11y.xml
+@@ -0,0 +1,66 @@
++<resources>
++    <string name="sg_recipe_a11y_title">Профили доступности наборов</string>
++    <string name="sg_recipe_a11y_summary">Проверьте читаемость и движение локального набора, не включая его.</string>
++    <string name="sg_recipe_a11y_intro">Выберите сохранённый набор оформления и профиль проверки. Проверка и пример локальные. Набор и настройки не меняются.</string>
++    <string name="sg_recipe_a11y_selected">Набор: %1$s</string>
++    <string name="sg_recipe_a11y_revision">Версия в библиотеке при выборе: %1$d</string>
++    <string name="sg_recipe_a11y_pick">Выбрать сохранённый набор</string>
++    <string name="sg_recipe_a11y_profile_selected">Профиль: %1$s</string>
++    <string name="sg_recipe_a11y_profile">Выбрать профиль проверки</string>
++    <string name="sg_recipe_a11y_reading_detail">Проверяет запросы анимации, прозрачность, текстовые подписи и декоративные эффекты.</string>
++    <string name="sg_recipe_a11y_motion">Меньше движения</string>
++    <string name="sg_recipe_a11y_motion_detail">Ищет запросы анимации. Не меняет настройки Android и не включает анимации.</string>
++    <string name="sg_recipe_a11y_transparency">Меньше прозрачности</string>
++    <string name="sg_recipe_a11y_transparency_detail">Проверяет блики, стеклянные меню и размытие шапки. Пример не измеряет контраст всех экранов.</string>
++    <string name="sg_recipe_a11y_labels">Текстовые подписи</string>
++    <string name="sg_recipe_a11y_labels_detail">Проверяет значки без подписей и запросы на скрытие подписей навигации.</string>
++    <string name="sg_recipe_a11y_quiet">Меньше декора</string>
++    <string name="sg_recipe_a11y_quiet_detail">Проверяет декоративные значки и фон ответов.</string>
++    <string name="sg_recipe_a11y_loading">Читаю локальные наборы…</string>
++    <string name="sg_recipe_a11y_empty">В локальной библиотеке нет наборов оформления.</string>
++    <string name="sg_recipe_a11y_invalid">Набор не прошёл локальную проверку декларативного формата.</string>
++    <string name="sg_recipe_a11y_not_visual">В этом формате нет параметров оформления для этих профилей.</string>
++    <string name="sg_recipe_a11y_no_issues">По этому профилю замечаний нет</string>
++    <string name="sg_recipe_a11y_not_certified">Это проверка по отдельным правилам, а не подтверждение полной доступности.</string>
++    <string name="sg_recipe_a11y_demo">Учебный пример</string>
++    <string name="sg_recipe_a11y_demo_note">Упрощённые карточки показывают отдельные эффекты, а не всю тему и не ваши чаты. Ничего не применяется.</string>
++    <string name="sg_recipe_a11y_requests_only">В наборе параметров есть запросы, а не действующие значения. Пример считает запросы и условно показывает движение, а не ваши настройки.</string>
++    <string name="sg_recipe_a11y_before">До</string>
++    <string name="sg_recipe_a11y_after">Предложение</string>
++    <string name="sg_recipe_a11y_play">Один раз показать условное движение</string>
++    <string name="sg_recipe_a11y_motion_off">Движение не показано: анимации выключены или включено сенсорное исследование.</string>
++    <string name="sg_recipe_a11y_motion_sample">Двигалась только учебная карточка. Настройки не изменились.</string>
++    <string name="sg_recipe_a11y_findings">Замечаний: %1$d</string>
++    <string name="sg_recipe_a11y_line">Строка %1$d · %2$s</string>
++    <string name="sg_recipe_a11y_change">Сейчас: %1$s · предложение: %2$s</string>
++    <string name="sg_recipe_a11y_value">Предложение меняет только это декларативное значение в черновике.</string>
++    <string name="sg_recipe_a11y_removal">Черновик убирает запрос. Настройка и разрешение приложения от этого не меняются.</string>
++    <string name="sg_recipe_a11y_manual">Проверьте вручную. Для этого пункта замена не делается.</string>
++    <string name="sg_recipe_a11y_copy">Открыть предложенный черновик</string>
++    <string name="sg_recipe_a11y_copy_note">Откроется редактируемая копия в памяти. Сохранённый набор, разрешения и настройки не изменятся.</string>
++    <string name="sg_recipe_a11y_empty_replacement">После удаления запросов набор стал бы пустым. Замена не создана.</string>
++    <string name="sg_recipe_a11y_bad_replacement">Предложенная копия не прошла проверку формата. Замена не создана.</string>
++    <string name="sg_recipe_a11y_motion_count">Запросов анимации: %1$d</string>
++    <string name="sg_recipe_a11y_labels_count">Запросов, связанных с подписями: %1$d</string>
++    <string name="sg_recipe_a11y_avatar">Учебная карточка аватара</string>
++    <string name="sg_recipe_a11y_chat">Лена · пример чата</string>
++    <string name="sg_recipe_a11y_chat_quote">Ответ: Встретимся в 11.</string>
++    <string name="sg_recipe_a11y_chat_body">Хорошо, принесу конспект.</string>
++    <string name="sg_recipe_a11y_edited">Изменено</string>
++    <string name="sg_recipe_a11y_glass">Стеклянное меню · пример</string>
++    <string name="sg_recipe_a11y_flat">Плотное меню · пример</string>
++    <string name="sg_recipe_a11y_header_note">Размытие шапки нужно проверить отдельно.</string>
++    <string name="sg_recipe_a11y_glossy_outline">Блики по контуру могут отвлекать. Попробуйте однотонный контур.</string>
++    <string name="sg_recipe_a11y_glass_menu">В стеклянном меню текст может сливаться с фоном. Предлагается плотное меню.</string>
++    <string name="sg_recipe_a11y_edited_icon">Изменение, показанное только значком, труднее заметить. Попробуйте текстовую подпись.</string>
++    <string name="sg_recipe_a11y_reply_emoji">Дополнительные значки в ответе могут отвлекать от текста.</string>
++    <string name="sg_recipe_a11y_reply_background">Декоративный фон ответа может отвлекать от текста.</string>
++    <string name="sg_recipe_a11y_avatar_request">Набор запрашивает управление анимацией аватаров.</string>
++    <string name="sg_recipe_a11y_snow_request">Набор запрашивает управление декоративным снегом.</string>
++    <string name="sg_recipe_a11y_transition_request">Набор запрашивает управление переходами между экранами.</string>
++    <string name="sg_recipe_a11y_back_request">Набор запрашивает управление анимацией жеста «Назад».</string>
++    <string name="sg_recipe_a11y_nav_labels">Набор запрашивает возможность скрывать подписи нижней панели.</string>
++    <string name="sg_recipe_a11y_folder_labels">Проверьте подписи папок вручную. Один вариант — оставить только текст.</string>
++    <string name="sg_recipe_a11y_header_blur">Оба варианта шапки могут использовать размытие. Профиль не меняет его автоматически.</string>
++    <string name="sg_recipe_a11y_reading">Комфорт чтения</string>
++</resources>
+--- /dev/null
++++ b/Tools/safegram-tests/RecipeAccessibilitySampleTest.kt
+@@ -0,0 +1,31 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.recipe
++
++import io.safegram.plugins.SafeRecipeCodec
++import io.safegram.plugins.recipe.RecipeAccessibilityReview.Profile
++
++fun main() {
++    val base = SafeRecipeCodec.template(SafeRecipeCodec.Format.VISUAL_V3)
++    val visual = base.replace("outline=solid", "outline=glare").replace("menu=flat", "menu=glass")
++        .replace("edited=text", "edited=icon").replace("reply_emoji=off", "reply_emoji=on")
++        .replace("reply_background=off", "reply_background=on")
++    val review = RecipeAccessibilityReview.review(visual, Profile.READING_COMFORT)
++    val before = checkNotNull(RecipeAccessibilitySample.fromCanonical(checkNotNull(review.original)))
++    val after = checkNotNull(RecipeAccessibilitySample.fromCanonical(checkNotNull(review.replacement)))
++    check(before.edited == "icon" && after.edited == "text")
++    check(before.glossyOutline && !after.glossyOutline)
++    check(before.glassMenu && !after.glassMenu)
++    check(before.replyEmoji && !after.replyEmoji)
++    check(before.replyBackground && !after.replyBackground)
++    check(before.headerBlur == after.headerBlur)
++    check(!before.controlsOnly && !after.controlsOnly)
++    val controls = "safegram-controls-v1\nsnow_animation=request\nloading_style=request\n"
++    val motions = RecipeAccessibilityReview.review(controls, Profile.LESS_MOTION)
++    val from = checkNotNull(RecipeAccessibilitySample.fromCanonical(checkNotNull(motions.original)))
++    val reduced = checkNotNull(RecipeAccessibilitySample.fromCanonical(checkNotNull(motions.replacement)))
++    check(from.controlsOnly && reduced.controlsOnly && from.motions == setOf("snow_animation"))
++    check(reduced.motions.isEmpty())
++    check(RecipeAccessibilitySample.fromCanonical(visual.replace("menu=glass", "menu=raw")) == null)
++    check(RecipeAccessibilitySample.fromCanonical(SafeRecipeCodec.template(SafeRecipeCodec.Format.HOOKS_V1)) == null)
++    println("PASS: 11 inert sample assertions for actual visual replacement, controls requests and schema invalid input")
++}
+
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -71,7 +71,7 @@
+     enum class PreferenceItem {
+         STYLE, INVENTORY, IMPORT, REMOVE_HOOKS, GRANT_HOOKS, REVOKE_HOOKS, SCREENS, DRAFTS, VISUAL,
+         REMOVE_DRAFTS, REMOVE_VISUAL, CHECK_LOCAL, CHECK_PYTHON, CHECK_DEX, REMOVE_RUNTIME,
+-        DEVELOPER, DIAGNOSTICS, WALLPAPER_PICK, WALLPAPER_REMOVE, REVOKE_DRAFTS, REVOKE_VISUAL, CATALOG, EXPLORER, RECIPE_EDITOR, PERMISSION_HISTORY, RECIPE_SHELF, RECIPE_BACKUP, TEXT_WORKSHOP, RECIPE_COMPARE, RECIPE_BUILDER, PERMISSION_MATRIX, DRAFT_OUTLINE, ANDROID_PERMISSIONS, RECIPE_SNAPSHOTS, PLUGIN_PROVENANCE, HOOK_INSPECTOR, VISUAL_LAYERS;
++        DEVELOPER, DIAGNOSTICS, WALLPAPER_PICK, WALLPAPER_REMOVE, REVOKE_DRAFTS, REVOKE_VISUAL, CATALOG, EXPLORER, RECIPE_EDITOR, PERMISSION_HISTORY, RECIPE_SHELF, RECIPE_BACKUP, TEXT_WORKSHOP, RECIPE_COMPARE, RECIPE_BUILDER, PERMISSION_MATRIX, DRAFT_OUTLINE, ANDROID_PERMISSIONS, RECIPE_SNAPSHOTS, PLUGIN_PROVENANCE, HOOK_INSPECTOR, VISUAL_LAYERS, BATCH_PREFLIGHT, PACK_PRIVACY, RECIPE_A11Y;
+         val id: Int get() = ordinal + 1
+     }
+ 
+@@ -156,26 +156,31 @@
+                 developer, safeString(if (developer) R.string.SafeGramDeveloperActive
+                     else R.string.SafeGramRuntimeDeveloperInfo), searchable = false))
+         }
++        items.add(UItem.asHeader(safeString(R.string.SafeGramCenterSafetyTools)))
++        items.add(uButton(PreferenceItem.BATCH_PREFLIGHT, safeString(R.string.SafeGramBatchTitle), R.drawable.outline_shield_check))
++        items.add(uButton(PreferenceItem.PACK_PRIVACY, safeString(R.string.SafeGramPackPrivacyTitle), R.drawable.outline_shield_check))
+         items.add(uButton(PreferenceItem.INVENTORY, safeString(R.string.SafeGramCheckPlugins),
+             R.drawable.outline_shield_check))
+         items.add(uButton(PreferenceItem.CATALOG, safeString(R.string.SafeGramCatalogTitle), R.drawable.outline_shield_check))
+         items.add(uButton(PreferenceItem.EXPLORER, safeString(R.string.SafeGramExplorerTitle), R.drawable.outline_shield_check))
++        items.add(uButton(PreferenceItem.PLUGIN_PROVENANCE, safeString(R.string.SafeGramPluginReceiptTitle), R.drawable.outline_shield_check))
++        items.add(uButton(PreferenceItem.HOOK_INSPECTOR, safeString(R.string.SafeGramInspectorTitle), R.drawable.outline_shield_check))
++        items.add(uButton(PreferenceItem.ANDROID_PERMISSIONS, safeString(R.string.SafeGramAndroidPermissionsTitle), R.drawable.outline_shield_check))
++        items.add(uButton(PreferenceItem.PERMISSION_MATRIX, safeString(R.string.SafeGramMatrixTitle), R.drawable.outline_shield_check))
++        items.add(uButton(PreferenceItem.PERMISSION_HISTORY, safeString(R.string.SafeGramPermissionHistoryTitle), R.drawable.outline_shield_check))
++        items.add(UItem.asHeader(safeString(R.string.SafeGramCenterRecipeTools)))
+         items.add(uButton(PreferenceItem.RECIPE_EDITOR, safeString(R.string.SafeGramRecipeEditorTitle), R.drawable.msg_openin))
+         items.add(uButton(PreferenceItem.RECIPE_BUILDER, safeString(R.string.SafeGramRecipeBuilderTitle), R.drawable.msg_openin))
+-        items.add(uButton(PreferenceItem.PERMISSION_MATRIX, safeString(R.string.SafeGramMatrixTitle), R.drawable.outline_shield_check))
+         if (Build.VERSION.SDK_INT >= 26) {
+             items.add(uButton(PreferenceItem.RECIPE_SHELF, safeString(R.string.SafeGramRecipeShelfTitle), R.drawable.msg_fave))
+             items.add(uButton(PreferenceItem.RECIPE_BACKUP, safeString(R.string.SafeGramRecipeBackupTitle), R.drawable.msg_openin))
++            items.add(uButton(PreferenceItem.RECIPE_A11Y, safeString(R.string.sg_recipe_a11y_title), R.drawable.outline_shield_check))
+             items.add(uButton(PreferenceItem.RECIPE_SNAPSHOTS, safeString(R.string.sg_recipe_snapshots_title), R.drawable.msg_fave))
+             items.add(uButton(PreferenceItem.RECIPE_COMPARE, safeString(R.string.SafeGramRecipeCompareTitle), R.drawable.outline_shield_check))
+         }
+-        items.add(uButton(PreferenceItem.PLUGIN_PROVENANCE, safeString(R.string.SafeGramPluginReceiptTitle), R.drawable.outline_shield_check))
+-        items.add(uButton(PreferenceItem.HOOK_INSPECTOR, safeString(R.string.SafeGramInspectorTitle), R.drawable.outline_shield_check))
+         items.add(uButton(PreferenceItem.VISUAL_LAYERS, safeString(R.string.sg_visual_layers_title), R.drawable.msg_openin))
+         items.add(uButton(PreferenceItem.DRAFT_OUTLINE, safeString(R.string.SafeGramOutlineTitle), R.drawable.msg_discussion))
+-        items.add(uButton(PreferenceItem.ANDROID_PERMISSIONS, safeString(R.string.SafeGramAndroidPermissionsTitle), R.drawable.outline_shield_check))
+         items.add(uButton(PreferenceItem.TEXT_WORKSHOP, safeString(R.string.SafeGramWorkshopTitle), R.drawable.msg_discussion))
+-        items.add(uButton(PreferenceItem.PERMISSION_HISTORY, safeString(R.string.SafeGramPermissionHistoryTitle), R.drawable.outline_shield_check))
+         parentActivity?.let { activity ->
+             val screens = CenterPack(SafeHookUi.configured(activity), SafeHookUi.enabled(activity))
+             val snapshots = listOf(Group.DRAFT, Group.VISUAL).associateWith { SafeAbilityGrants.snapshot(activity, it) }
+@@ -359,6 +364,20 @@
+             }
+             PreferenceItem.RECIPE_BUILDER.id -> {
+                 presentFragment(io.safegram.plugins.recipe.SafeGramRecipeBuilderActivity())
++                return
++            }
++            PreferenceItem.BATCH_PREFLIGHT.id -> {
++                presentFragment(io.safegram.plugins.recipe.SafeGramRecipeBatchPreflightActivity())
++                return
++            }
++            PreferenceItem.PACK_PRIVACY.id -> {
++                presentFragment(io.safegram.plugins.privacy.SafeGramPackPrivacyActivity())
++                return
++            }
++            PreferenceItem.RECIPE_A11Y.id -> {
++                if (Build.VERSION.SDK_INT >= 26) {
++                    presentFragment(io.safegram.plugins.recipe.SafeGramRecipeAccessibilityActivity())
++                }
+                 return
+             }
+             PreferenceItem.PLUGIN_PROVENANCE.id -> {
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraConfig.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraConfig.kt
+@@ -63,7 +63,7 @@
+ 
+ private const val DEFAULT_BOT_ID = 8083294286L
+ private const val DEFAULT_BOT_NAME = "exteraAuthBot"
+-private const val DEFAULT_SECTION_RADIUS_DP = 20
++private const val DEFAULT_SECTION_RADIUS_DP = 24
+ const val SECTION_RADIUS_MAX_DP = 28
+ 
+ enum class CameraType(override val prefId: Int) : PrefEnum {
+@@ -260,7 +260,7 @@
+ var dividerStyle by EnumPref(DividerStyle.LINE)
+ var forceSnow by BooleanPref(false)
+ var hideActionBarStatus by BooleanPref(false)
+-var centerTitle by BooleanPref(false)
++var centerTitle by BooleanPref(true)
+ var hideStories by BooleanPref(false)
+ var hideFloatingButton by BooleanPref(false)
+ var hideDialogsSearchBar by BooleanPref(false)
+@@ -270,7 +270,7 @@
+ var tabCounterMode by EnumPref(TabCounterMode.ALL)
+ var hideAllChats by BooleanPref(false)
+ 
+-var squareFab by BooleanPref(true)
++var squareFab by BooleanPref(false)
+ var sectionRadius by FloatPref(DEFAULT_SECTION_RADIUS_DP.toFloat())
+ private var sectionsSeparatedHeadersPreference by BooleanPref(true, "sectionsSeparatedHeaders")
+ var sectionsSeparatedHeaders: Boolean
+@@ -312,7 +312,7 @@
+ val springSwipeback get() = transitionAnimation != TransitionAnimation.DEFAULT
+ 
+ // Blur Preferences
+-var glassOutlineStyle by EnumPref(GlassOutlineStyle.GLARE)
++var glassOutlineStyle by EnumPref(GlassOutlineStyle.SOLID)
+ var glassMessageMenu by BooleanPref(true)
+ var headerBlurStyle by EnumPref(HeaderBlurStyle.PROGRESSIVE)
+ 
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_center_sections.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramCenterSafetyTools">Проверка плагинов</string>
++    <string name="SafeGramCenterRecipeTools">Мастерская рецептов</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_center_sections.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramCenterSafetyTools">Plugin checks</string>
++    <string name="SafeGramCenterRecipeTools">Recipe workshop</string>
++</resources>
