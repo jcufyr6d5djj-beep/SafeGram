@@ -209,10 +209,10 @@ index e3e9a40b..ac89d0c8 100644
          android:theme="@style/Theme.TMessages.Start"
          android:name=".ApplicationLoader"
 diff --git a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
-index 55255b77..c71d2960 100644
+index 55255b77..661b5fbb 100644
 --- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
 +++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
-@@ -14,11 +14,137 @@
+@@ -14,11 +14,148 @@
  
  package com.exteragram.messenger.plugins.ui
  
@@ -320,19 +320,26 @@ index 55255b77..c71d2960 100644
 +    companion object {
 +        @JvmStatic fun reviewVisualFile(fragment: BaseFragment, file: File) {
 +            val activity = fragment.parentActivity ?: return
-+            SafeVisualPluginClient.validate(activity, file) { style ->
++            SafeVisualPluginClient.validate(activity, file) { review ->
 +                if (activity.isFinishing || fragment.parentActivity !== activity) return@validate
++                val style = SafeVisualPolicy.styleFromReview(review)
 +                if (!SafeVisualPolicy.isApprovedStyle(style)) {
 +                    BulletinFactory.of(fragment).createSimpleBulletin(R.raw.error,
 +                        getString(R.string.SafeGramPluginRejected)).show()
 +                    return@validate
 +                }
-+                val lines = listOf(
++                val lines = mutableListOf(
++                    getString(if (SafeVisualPolicy.isReviewedCatalogPreset(review))
++                        R.string.SafeGramCatalogBadge else R.string.SafeGramUnknownPlugin),
 +                    getString(R.string.SafeGramPluginConfirm),
-+                    getString(if (style and 1 != 0) R.string.SafeGramOutlineGlare else R.string.SafeGramOutlineSolid),
-+                    getString(if (style and 2 != 0) R.string.SafeGramHeaderFade else R.string.SafeGramHeaderProgressive),
-+                    getString(if (style and 4 != 0) R.string.SafeGramMenuGlass else R.string.SafeGramMenuFlat),
++                    getString(if ((style and 1) != 0) R.string.SafeGramOutlineGlare else R.string.SafeGramOutlineSolid),
++                    getString(if ((style and 2) != 0) R.string.SafeGramHeaderFade else R.string.SafeGramHeaderProgressive),
++                    getString(if ((style and 4) != 0) R.string.SafeGramMenuGlass else R.string.SafeGramMenuFlat),
 +                )
++                if (SafeVisualPolicy.hasLayout(style)) {
++                    lines.add(getString(if ((style and 8) != 0) R.string.SafeGramTitleCenter else R.string.SafeGramTitleStart))
++                    lines.add(getString(if ((style and 16) != 0) R.string.SafeGramSectionsRound else R.string.SafeGramSectionsCompact))
++                }
 +                fragment.showDialog(AlertDialog.Builder(activity)
 +                    .setTitle(getString(R.string.SafeGramReview))
 +                    .setMessage(lines.joinToString("\n"))
@@ -340,6 +347,10 @@ index 55255b77..c71d2960 100644
 +                    .setPositiveButton(getString(R.string.SafeGramApply)) { _, _ ->
 +                        if (fragment.parentActivity === activity) {
 +                            glassMenuAndHeader(style)
++                            if (SafeVisualPolicy.hasLayout(style)) {
++                                centerTitle = (style and 8) != 0
++                                sectionRadius = if ((style and 16) != 0) 20f else 12f
++                            }
 +                            // Store approved bits only: never store executable or raw plugin bytes.
 +                            activity.applicationContext.getSharedPreferences("safegram_visual", 0)
 +                                .edit().putInt("style", style).apply()
@@ -350,9 +361,9 @@ index 55255b77..c71d2960 100644
 +
 +        private fun glassMenuAndHeader(style: Int) {
 +            if (!SafeVisualPolicy.isApprovedStyle(style)) return
-+            glassOutlineStyle = if (style and 1 != 0) GlassOutlineStyle.GLARE else GlassOutlineStyle.SOLID
-+            headerBlurStyle = if (style and 2 != 0) HeaderBlurStyle.FADE else HeaderBlurStyle.PROGRESSIVE
-+            glassMessageMenu = style and 4 != 0
++            glassOutlineStyle = if ((style and 1) != 0) GlassOutlineStyle.GLARE else GlassOutlineStyle.SOLID
++            headerBlurStyle = if ((style and 2) != 0) HeaderBlurStyle.FADE else HeaderBlurStyle.PROGRESSIVE
++            glassMessageMenu = (style and 4) != 0
 +        }
 +    }
 +}
@@ -747,7 +758,7 @@ index 00000000..1d280aa2
 +}
 diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java
 new file mode 100644
-index 00000000..99dd8925
+index 00000000..1fabeb23
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java
 @@ -0,0 +1,131 @@
@@ -853,7 +864,7 @@ index 00000000..99dd8925
 +                        && response.sendingUid > 0 && response.sendingUid != Process.myUid()
 +                        && (Build.VERSION.SDK_INT < 34 || Process.isIsolatedUid(response.sendingUid))
 +                        && response.peekData() == null
-+                        && SafeVisualPolicy.isApprovedStyle(response.arg1);
++                        && SafeVisualPolicy.isApprovedReview(response.arg1);
 +                finish(valid ? response.arg1 : SafeVisualPolicy.INVALID);
 +                return true;
 +            }));
@@ -884,7 +895,7 @@ index 00000000..99dd8925
 +}
 diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginService.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginService.java
 new file mode 100644
-index 00000000..538c6da8
+index 00000000..d9ef7aed
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginService.java
 @@ -0,0 +1,43 @@
@@ -919,7 +930,7 @@ index 00000000..538c6da8
 +            try {
 +                Bundle args = request.peekData();
 +                if (args != null && args.size() == 1) {
-+                    style = SafeVisualPolicy.parse(args.getByteArray(DATA));
++                    style = SafeVisualPolicy.review(args.getByteArray(DATA));
 +                }
 +            } catch (RuntimeException ignored) {
 +                // Dropped transport or malformed Bundle: deny.
@@ -933,10 +944,10 @@ index 00000000..538c6da8
 +}
 diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPolicy.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPolicy.java
 new file mode 100644
-index 00000000..fab3e771
+index 00000000..77006932
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPolicy.java
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,88 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +package io.safegram.plugins;
 +
@@ -946,6 +957,12 @@ index 00000000..fab3e771
 +public final class SafeVisualPolicy {
 +    public static final int MAX_BYTES = 8192;
 +    public static final int INVALID = -1;
++    private static final int V2 = 32;
++    private static final int CATALOG = 64;
++    private static final int SOFT_GLASS_V2 = V2 | 31;
++    // Match the reviewed preset by its exact bytes, not a filename, sender, or self-declared author.
++    private static final byte[] REVIEWED_PRESET = ("safegram-visual-v2\noutline=glare\nheader=fade\n"
++            + "menu=glass\ntitle=center\nsections=round\n").getBytes(StandardCharsets.US_ASCII);
 +    private SafeVisualPolicy() {}
 +
 +    public static boolean isVisualName(String name) {
@@ -967,9 +984,11 @@ index 00000000..fab3e771
 +        if (input.indexOf('\r') >= 0) return INVALID;
 +        if (input.endsWith("\n")) input = input.substring(0, input.length() - 1);
 +        String[] lines = input.split("\n", -1);
-+        if (lines.length != 4 || !"safegram-visual-v1".equals(lines[0])) return INVALID;
++        boolean v1 = lines.length == 4 && "safegram-visual-v1".equals(lines[0]);
++        boolean v2 = lines.length == 6 && "safegram-visual-v2".equals(lines[0]);
++        if (!v1 && !v2) return INVALID;
 +        int mask = 0;
-+        int style = 0;
++        int style = v2 ? V2 : 0;
 +        for (int i = 1; i < lines.length; i++) {
 +            int flag;
 +            switch (lines[i]) {
@@ -979,16 +998,42 @@ index 00000000..fab3e771
 +                case "header=progressive": flag = 2; break;
 +                case "menu=glass": flag = 4; style |= 4; break;
 +                case "menu=flat": flag = 4; break;
++                case "title=center": flag = 8; style |= 8; break;
++                case "title=start": flag = 8; break;
++                case "sections=round": flag = 16; style |= 16; break;
++                case "sections=compact": flag = 16; break;
 +                default: return INVALID;
 +            }
 +            if ((mask & flag) != 0) return INVALID;
 +            mask |= flag;
 +        }
-+        return mask == 7 ? style : INVALID;
++        return mask == (v2 ? 31 : 7) ? style : INVALID;
 +    }
 +
 +    public static boolean isApprovedStyle(int value) {
-+        return value >= 0 && value <= 7;
++        return (value >= 0 && value <= 7) || (value >= V2 && value <= V2 + 31);
++    }
++
++    static int review(byte[] bytes) {
++        int style = parse(bytes);
++        return style == SOFT_GLASS_V2 && java.util.Arrays.equals(REVIEWED_PRESET, bytes)
++                ? style | CATALOG : style;
++    }
++
++    public static boolean isApprovedReview(int result) {
++        return isApprovedStyle(result) || result == (SOFT_GLASS_V2 | CATALOG);
++    }
++
++    public static boolean isReviewedCatalogPreset(int result) {
++        return result == (SOFT_GLASS_V2 | CATALOG);
++    }
++
++    public static int styleFromReview(int result) {
++        return isApprovedReview(result) ? result & ~CATALOG : INVALID;
++    }
++
++    public static boolean hasLayout(int style) {
++        return style >= V2 && style <= V2 + 31;
 +    }
 +}
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java b/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java
@@ -1147,10 +1192,10 @@ index 9107df3f..6328d515 100644
      <!-- Главное меню -->
 diff --git a/TMessagesProj/src/main/res/values-ru/safegram.xml b/TMessagesProj/src/main/res/values-ru/safegram.xml
 new file mode 100644
-index 00000000..4d55cac7
+index 00000000..44501883
 --- /dev/null
 +++ b/TMessagesProj/src/main/res/values-ru/safegram.xml
-@@ -0,0 +1,28 @@
+@@ -0,0 +1,34 @@
 +<resources>
 +    <string name="SafeGramBasedOn">На основе exteraGram</string>
 +    <string name="SafeGramPluginProtection">Плагины и защита</string>
@@ -1178,6 +1223,12 @@ index 00000000..4d55cac7
 +    <string name="SafeGramAuditVisualInvalid">В сохранённых настройках оформления некорректная запись.</string>
 +    <string name="SafeGramAuditScope">Проверена папка плагинов этого приложения. Файлы не запускались и не удалялись. Нельзя определить, пострадало ли другое приложение или прежняя сессия.</string>
 +    <string name="SafeGramAuditPartial">Часть записей не удалось проверить. Они остаются заблокированными; ничего не запущено и не удалено.</string>
++    <string name="SafeGramCatalogBadge">Встроенный проверенный пресет · @SafeGramPlugin</string>
++    <string name="SafeGramUnknownPlugin">Сторонний файл: формат проверен, автор не подтверждён.</string>
++    <string name="SafeGramTitleCenter">Заголовок: по центру</string>
++    <string name="SafeGramTitleStart">Заголовок: по краю</string>
++    <string name="SafeGramSectionsRound">Группы настроек: крупные скругления</string>
++    <string name="SafeGramSectionsCompact">Группы настроек: компактные скругления</string>
 +</resources>
 diff --git a/TMessagesProj/src/main/res/values-v31/styles.xml b/TMessagesProj/src/main/res/values-v31/styles.xml
 index 3bb570d4..ecdac3e3 100644
@@ -1207,10 +1258,10 @@ index 3c57d0cd..950a9ee2 100644
      <!-- Main Menu -->
 diff --git a/TMessagesProj/src/main/res/values/safegram.xml b/TMessagesProj/src/main/res/values/safegram.xml
 new file mode 100644
-index 00000000..0146c2a8
+index 00000000..87b2793f
 --- /dev/null
 +++ b/TMessagesProj/src/main/res/values/safegram.xml
-@@ -0,0 +1,28 @@
+@@ -0,0 +1,34 @@
 +<resources>
 +    <string name="SafeGramBasedOn">Based on exteraGram</string>
 +    <string name="SafeGramPluginProtection">Plugins and protection</string>
@@ -1238,6 +1289,12 @@ index 00000000..0146c2a8
 +    <string name="SafeGramAuditVisualInvalid">The saved visual settings contain an invalid record.</string>
 +    <string name="SafeGramAuditScope">Checked this app’s plugin folder. No files were run or deleted. This cannot tell whether another app or an earlier session was compromised.</string>
 +    <string name="SafeGramAuditPartial">Some entries could not be checked. They remain blocked; nothing was run or deleted.</string>
++    <string name="SafeGramCatalogBadge">Built-in reviewed preset · @SafeGramPlugin</string>
++    <string name="SafeGramUnknownPlugin">External file: format checked, author not verified.</string>
++    <string name="SafeGramTitleCenter">Title: centered</string>
++    <string name="SafeGramTitleStart">Title: aligned to the start</string>
++    <string name="SafeGramSectionsRound">Settings groups: rounded</string>
++    <string name="SafeGramSectionsCompact">Settings groups: compact</string>
 +</resources>
 diff --git a/TMessagesProj/src/main/res/xml/provider_paths.xml b/TMessagesProj/src/main/res/xml/provider_paths.xml
 index 2fdcd2cc..f0b1c1f7 100644
@@ -1310,12 +1367,12 @@ index 00000000..00d7a7af
 +</manifest>
 diff --git a/Tools/safegram/VisualPolicyTest.java b/Tools/safegram/VisualPolicyTest.java
 new file mode 100644
-index 00000000..b2506f5f
+index 00000000..6e408138
 --- /dev/null
 +++ b/Tools/safegram/VisualPolicyTest.java
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,60 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
-+import io.safegram.plugins.SafeVisualPolicy;
++package io.safegram.plugins;
 +import io.safegram.plugins.SafePluginInventory;
 +import java.nio.charset.StandardCharsets;
 +import java.nio.file.*;
@@ -1344,6 +1401,16 @@ index 00000000..b2506f5f
 +        check(SafeVisualPolicy.parse(new byte[8193]) < 0, "oversize");
 +        check(!SafeVisualPolicy.isApprovedStyle(8), "host allowlist");
 +        check(SafeVisualPolicy.isLegacyName("addon.DEX "), "legacy suffix");
++        String official = valid.replace("-v1", "-v2") + "title=center\nsections=round\n";
++        int badge = SafeVisualPolicy.review(official.getBytes(StandardCharsets.US_ASCII));
++        check(SafeVisualPolicy.isReviewedCatalogPreset(badge), "exact reviewed preset");
++        check(SafeVisualPolicy.styleFromReview(badge) == 63, "approved v2 options");
++        int edited = SafeVisualPolicy.review(official.replace("round", "compact").getBytes(StandardCharsets.US_ASCII));
++        check(SafeVisualPolicy.hasLayout(edited) && !SafeVisualPolicy.isReviewedCatalogPreset(edited), "modified preset is not verified");
++        check(parse(official + "author=@SafeGramPlugin") < 0, "forged author field");
++        check(parse(official.replace("title=center", "title=start")) == 55, "beginning-aligned title");
++        check(parse(official.replace("sections=round", "session=read")) < 0, "forbidden key");
++        check(!SafeVisualPolicy.isApprovedReview(64) && !SafeVisualPolicy.isApprovedReview(126), "unknown reply tags");
 +        Path tmp = Files.createTempDirectory("safegram-test-");
 +        try {
 +            Path plugins = Files.createDirectory(tmp.resolve("plugins"));
