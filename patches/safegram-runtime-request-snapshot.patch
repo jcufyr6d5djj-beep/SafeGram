@@ -1,0 +1,222 @@
+diff --git a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+index 281168175850066b53664ee273f58b240ed805ec..a501cb1c2116ca2e544f72e1b06da4099db3785f 100644
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -101,6 +101,7 @@ class PluginsActivity : BasePreferencesActivity() {
+     private var centerFilter = CenterFilter.ALL
+     private var expandedGroup = 0
+     private val packRows = java.util.IdentityHashMap<UItem, SafeAbilityGrants.PackSnapshot>()
++    private val runtimeRows = java.util.IdentityHashMap<UItem, SafeAbilityGrants.RuntimeRequests>()
+     private val hookRows = java.util.IdentityHashMap<UItem, SafeHookUi.HookSnapshot>()
+ 
+     private fun UItem.forHooks(snapshot: SafeHookUi.HookSnapshot): UItem {
+@@ -148,6 +149,7 @@ class PluginsActivity : BasePreferencesActivity() {
+ 
+     override fun fillItems(items: ArrayList<UItem>, adapter: UniversalAdapter) {
+         packRows.clear()
++        runtimeRows.clear()
+         hookRows.clear()
+         presetHint(parentActivity, io.safegram.plugins.SafePluginEvents.Event.PLUGINS_VIEW)?.let {
+             items.add(UItem.asShadow(it))
+@@ -266,7 +268,8 @@ class PluginsActivity : BasePreferencesActivity() {
+             if (Build.VERSION.SDK_INT >= 28) {
+                 val group = Group.RUNTIME
+                 val ru = SafeGramStrings.isRussian()
+-                val requested = SafeAbilityGrants.configured(activity, group)
++                val requests = SafeAbilityGrants.runtimeRequests(activity)
++                val requested = requests.requested
+                 items.add(UItem.asHeader(abilityTitle(group)))
+                 if (Mode.LOCAL.inputs(requested) != 0L) {
+                     items.add(uButton(PreferenceItem.CHECK_LOCAL, safeString(R.string.SafeGramRuntimeLocal), searchable = false))
+@@ -275,7 +278,7 @@ class PluginsActivity : BasePreferencesActivity() {
+                 items.add(uButton(PreferenceItem.CHECK_DEX, group.label(Option.DEX.ordinal, ru), searchable = false))
+                 if (requested != 0L) {
+                     items.add(uButton(PreferenceItem.REMOVE_RUNTIME, safeString(R.string.SafeGramAbilityRemove),
+-                        R.drawable.msg_delete, searchable = false))
++                        R.drawable.msg_delete, searchable = false).also { runtimeRows[it] = requests })
+                 }
+                 items.add(uButton(PreferenceItem.DIAGNOSTICS, safeString(R.string.SafeGramRuntimeBoth),
+                     R.drawable.outline_shield_check, searchable = false))
+@@ -308,9 +311,12 @@ class PluginsActivity : BasePreferencesActivity() {
+                 return
+             }
+             PreferenceItem.REMOVE_RUNTIME.id -> {
+-                runtimeCheck.cancel()
+-                SafeAbilityGrants.remove(activity, Group.RUNTIME)
+-                listView.adapter?.update(false)
++                if (runtimeRows[item]?.remove(activity) == true) {
++                    runtimeCheck.cancel()
++                    listView.adapter?.update(false)
++                } else {
++                    runtimeRequestsChanged(this)
++                }
+                 return
+             }
+             PreferenceItem.DIAGNOSTICS.id -> return runtimeCheck.prompt(Mode.DIAGNOSTICS)
+@@ -758,13 +764,18 @@ class PluginsActivity : BasePreferencesActivity() {
+             }
+         }
+ 
+-        private fun importContext(
+-            activity: Activity, group: Group?, fromPinnedChannel: Boolean, hookSnapshot: SafeHookUi.HookSnapshot? = null,
+-        ): String = buildString {
++        private fun runtimeRequestsChanged(fragment: BaseFragment) {
++            if (fragment is PluginsActivity) fragment.listView.adapter?.update(false)
++            if (BulletinFactory.canShowBulletin(fragment)) {
++                BulletinFactory.of(fragment).createSimpleBulletin(R.raw.info,
++                    safeString(R.string.SafeGramRuntimeRequestListChanged), 2).show()
++            }
++        }
++
++        private fun importContext(fromPinnedChannel: Boolean, hasOld: Boolean, runtime: Boolean = false): String = buildString {
+             if (fromPinnedChannel) append("\n\n").append(safeString(R.string.SafeGramChannelBadge))
+-            val hasOld = if (group == null) hookSnapshot != null && hookSnapshot.configured != 0L
+-                else SafeAbilityGrants.configured(activity, group) != 0L
+-            if (hasOld) append("\n\n").append(safeString(R.string.SafeGramPluginReplaceNote))
++            if (hasOld) append("\n\n").append(safeString(if (runtime)
++                R.string.SafeGramRuntimeRequestReplaceNote else R.string.SafeGramPluginReplaceNote))
+         }
+ 
+         private fun showVisualReview(
+@@ -778,19 +789,24 @@ class PluginsActivity : BasePreferencesActivity() {
+                 val chosen = group.fromReview(review)
+                 val names = (0 until group.count()).filter { (chosen and (1L shl it)) != 0L }
+                     .joinToString("\n") { "• " + group.label(it, SafeGramStrings.isRussian()) }
+-                val previous = if (group == Group.RUNTIME) null else SafeAbilityGrants.snapshot(activity, group)
++                val runtime = if (group == Group.RUNTIME) SafeAbilityGrants.runtimeRequests(activity) else null
++                val previous = if (runtime == null) SafeAbilityGrants.snapshot(activity, group) else null
++                val hasOld = (runtime?.requested ?: previous?.requested ?: 0L) != 0L
+                 fragment.showDialog(AlertDialog.Builder(activity, fragment.resourceProvider)
+                     .setTitle(abilityTitle(group))
+                     .setMessage(safeString(when {
+                         group == Group.RUNTIME -> R.string.SafeGramRuntimeInfo
+                         else -> R.string.SafeGramAbilityImport
+-                    }) + importContext(activity, group, fromPinnedChannel) + "\n\n" + names)
++                    }) + importContext(fromPinnedChannel, hasOld, runtime != null) + "\n\n" + names)
+                     .setNegativeButton(getString(R.string.Cancel), null)
+                     .setPositiveButton(safeString(R.string.SafeGramHooksImportOff)) { _, _ ->
+                         if (origin.isCurrent()) {
+-                            if (previous != null && !previous.replace(activity, review)) return@setPositiveButton
+-                            if (previous != null && receipt != null) SafePluginReceipts.remember(activity, receipt)
+-                            if (group == Group.RUNTIME) SafeAbilityGrants.install(activity, review)
++                            val updated = runtime?.replace(activity, review) ?: previous?.replace(activity, review) ?: false
++                            if (!updated) {
++                                if (runtime != null) runtimeRequestsChanged(fragment)
++                                return@setPositiveButton
++                            }
++                            if (group != Group.RUNTIME && receipt != null) SafePluginReceipts.remember(activity, receipt)
+                             if (fragment is PluginsActivity) {
+                                 fragment.expandedGroup = when (group) {
+                                     Group.DRAFT -> PreferenceItem.DRAFTS.id
+@@ -811,7 +827,7 @@ class PluginsActivity : BasePreferencesActivity() {
+                 fragment.showDialog(AlertDialog.Builder(activity)
+                     .setTitle(safeString(R.string.SafeGramHooksTitle))
+                     .setMessage(safeString(R.string.SafeGramHooksConfirm) +
+-                        importContext(activity, null, fromPinnedChannel, previous) + "\n\n" + names)
++                        importContext(fromPinnedChannel, previous.configured != 0L) + "\n\n" + names)
+                     .setNegativeButton(getString(R.string.Cancel), null)
+                     .setPositiveButton(safeString(R.string.SafeGramHooksImportOff)) { _, _ ->
+                         if (origin.isCurrent()) {
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeAbilityGrants.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeAbilityGrants.java
+index 69bc4ca72485c24a9d8e1b95602295d771ef7733..284508cfb1c2d8b839563e93ef282376598315dd 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeAbilityGrants.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeAbilityGrants.java
+@@ -120,6 +120,39 @@ public final class SafeAbilityGrants {
+         }
+     }
+ 
++    /** An app-local input list. It neither stores nor exposes runtime grants. */
++    public static synchronized RuntimeRequests runtimeRequests(Context context) {
++        return new RuntimeRequests(runtimeInstallation, configured(context, Group.RUNTIME));
++    }
++
++    public static final class RuntimeRequests {
++        private final Object generation;
++        public final long requested;
++
++        private RuntimeRequests(Object generation, long requested) {
++            this.generation = generation;
++            this.requested = requested;
++        }
++
++        public boolean replace(Context context, long reviewed) {
++            synchronized (SafeAbilityGrants.class) {
++                if (generation != runtimeInstallation || SafeAbilityPolicy.group(reviewed) != Group.RUNTIME) {
++                    return false;
++                }
++                SafeAbilityGrants.install(context, reviewed);
++                return true;
++            }
++        }
++
++        public boolean remove(Context context) {
++            synchronized (SafeAbilityGrants.class) {
++                if (generation != runtimeInstallation || requested == 0) return false;
++                SafeAbilityGrants.remove(context, Group.RUNTIME);
++                return true;
++            }
++        }
++    }
++
+     /** Legacy same-UID mode is not available; old preferences never authorize execution. */
+     public static boolean developerMode(Context context) { return false; }
+ 
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_runtime_request_snapshot.xml b/TMessagesProj/src/main/res/values-ru/safegram_runtime_request_snapshot.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..08ceae13ddc4ab5f4999546c967f7fd244aec423
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_runtime_request_snapshot.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramRuntimeRequestListChanged">Список запросов изменился. Откройте действие заново.</string>
++    <string name="SafeGramRuntimeRequestReplaceNote">Импорт заменит список запросов. Разрешения он не выдаёт.</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values/safegram_runtime_request_snapshot.xml b/TMessagesProj/src/main/res/values/safegram_runtime_request_snapshot.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..1f40db502b9cce1cf788fc5036403ae2777c3a72
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_runtime_request_snapshot.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramRuntimeRequestListChanged">The request list has changed. Open the action again.</string>
++    <string name="SafeGramRuntimeRequestReplaceNote">This import replaces the request list. It does not grant permissions.</string>
++</resources>
+diff --git a/Tools/safegram/grant-test/RuntimeGrantUpgradeTest.java b/Tools/safegram/grant-test/RuntimeGrantUpgradeTest.java
+index 5cdbae3b151454f5a3b64b181764d519c4597261..9e656a98d83953988d1baba39b2601a230ecc68a 100644
+--- a/Tools/safegram/grant-test/RuntimeGrantUpgradeTest.java
++++ b/Tools/safegram/grant-test/RuntimeGrantUpgradeTest.java
+@@ -58,6 +58,32 @@ public final class RuntimeGrantUpgradeTest {
+         check(replacement != generation && !beforeReplacement.take(fields, fields, slot, newAccount, replacement),
+                 "same requests in a replacement pack invalidate a previous prompt");
+         check(SafeAbilityGrants.enabled(app, Group.RUNTIME) == 0, "replaced pack has no activation");
++        SafeAbilityGrants.RuntimeRequests oldImport = SafeAbilityGrants.runtimeRequests(app);
++        SafeAbilityGrants.RuntimeRequests oldRemoveRow = SafeAbilityGrants.runtimeRequests(app);
++        check(oldImport.requested == fields && SafeAbilityGrants.enabled(app, Group.RUNTIME) == 0,
++                "runtime rows describe requests without activation");
++
++        SafeAbilityGrants.RuntimeRequests newerImport = SafeAbilityGrants.runtimeRequests(app);
++        check(newerImport.replace(app, sameRequest), "explicit identical import still establishes a new generation");
++        check(!oldImport.replace(app, sameRequest) && !oldRemoveRow.remove(app),
++                "an identical mask cannot revive an old confirmation or removal row");
++        check(SafeAbilityGrants.configured(app, Group.RUNTIME) == fields, "latest request list remains unchanged");
++
++        SafeAbilityGrants.RuntimeRequests beforeRemove = SafeAbilityGrants.runtimeRequests(app);
++        check(SafeAbilityGrants.runtimeRequests(app).remove(app), "newly displayed remove row can be used");
++        check(!beforeRemove.replace(app, sameRequest), "a removed list cannot be restored by stale confirmation");
++        SafeAbilityGrants.RuntimeRequests empty = SafeAbilityGrants.runtimeRequests(app);
++        check(empty.requested == 0 && !empty.remove(app),
++                "empty list cannot claim a removal");
++        long wrongGroup = SafeAbilityPolicy.review((Group.DRAFT.header + "\n" + Group.DRAFT.key(0) + "=request\n")
++                .getBytes(StandardCharsets.US_ASCII));
++        check(wrongGroup != 0 && !empty.replace(app, wrongGroup),
++                "runtime confirmation cannot write to the draft pack");
++        check(empty.replace(app, sameRequest), "fresh empty snapshot permits a first install");
++        check(!empty.replace(app, sameRequest) && !beforeRemove.remove(app),
++                "reinstalling after removal still rejects both previously used snapshots");
++        check(SafeAbilityGrants.enabled(app, Group.RUNTIME) == 0 && !SafeAbilityGrants.developerMode(app),
++                "replacement and removal never support runtime grants or same-UID execution");
+         System.out.println("Runtime grant upgrade/separation: " + checks + " checks passed");
+     }
+ }

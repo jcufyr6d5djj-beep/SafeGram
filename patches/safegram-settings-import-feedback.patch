@@ -1,0 +1,208 @@
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/backup/PreferencesUtils.java
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/backup/PreferencesUtils.java
+@@ -560,13 +560,34 @@
+         return json;
+     }
+ 
+-    public void importSettings(File backupFile, Activity activity, INavigationLayout parentLayout) {
+-        if (!isBackup(backupFile)) {
+-            return;
+-        }
++    public enum ImportResult { APPLIED, UNCHANGED, UNREADABLE, FILE_CHANGED, NO_REVIEW }
++
++    public static final class ImportPreview {
++        private final JsonObject settings;
++        public final int difference;
++
++        private ImportPreview(JsonObject settings, int difference) {
++            this.settings = settings;
++            this.difference = difference;
++        }
++    }
++
++    @Nullable
++    public ImportPreview previewImport(File backupFile) {
++        JsonObject settings = readValidBackup(backupFile);
++        return settings == null ? null : new ImportPreview(settings, getDiff(settings));
++    }
++
++    public ImportResult importSettings(File backupFile, ImportPreview review, Activity activity, INavigationLayout parentLayout) {
++        if (review == null || review.difference <= 0 || activity == null || parentLayout == null) {
++            return ImportResult.NO_REVIEW;
++        }
++        JsonObject jsonObject = readValidBackup(backupFile);
++        if (jsonObject == null) return ImportResult.UNREADABLE;
++        if (!jsonObject.equals(review.settings)) return ImportResult.FILE_CHANGED;
++        if (getDiff(jsonObject) == 0) return ImportResult.UNCHANGED;
+ 
+         AiConfig.ensureConfigMigrated();
+-        JsonObject jsonObject = getJsonObject(backupFile);
+ 
+         for (String config : configs) {
+             importConfig(jsonObject, config);
+@@ -590,6 +611,7 @@
+         currentAccount.postNotificationName(NotificationCenter.updateInterfaces, MessagesController.UPDATE_MASK_CHAT);
+         currentAccount.postNotificationName(NotificationCenter.mainUserInfoChanged);
+         currentAccount.postNotificationName(NotificationCenter.dialogFiltersUpdated);
++        return ImportResult.APPLIED;
+     }
+ 
+     private void importConfig(JsonObject jsonObject, String configType) {
+@@ -715,15 +737,14 @@
+     }
+ 
+     public boolean isBackup(File file) {
+-        if (file == null || !isBackupFile(file.getName())) {
+-            return false;
+-        }
++        return readValidBackup(file) != null;
++    }
++
++    @Nullable
++    private JsonObject readValidBackup(File file) {
++        if (file == null || !isBackupFile(file.getName())) return null;
+         JsonObject jsonObject = getJsonObject(file);
+-        return jsonObject != null && checkKeys(jsonObject);
+-    }
+-
+-    public int getDiff(File file) {
+-        return getDiff(getJsonObject(file));
++        return jsonObject != null && checkKeys(jsonObject) ? jsonObject : null;
+     }
+ 
+     public int getDiff(JsonObject newSettings) {
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/backup/BackupBottomSheet.java
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/backup/BackupBottomSheet.java
+@@ -15,6 +15,7 @@
+ package com.exteragram.messenger.backup;
+ 
+ import android.app.Activity;
++import android.text.TextUtils;
+ import android.util.TypedValue;
+ import android.view.Gravity;
+ import android.widget.FrameLayout;
+@@ -24,6 +25,8 @@
+ 
+ import com.exteragram.messenger.ExteraConfig;
+ import com.exteragram.messenger.utils.chats.ChatUtils;
++
++import io.safegram.SafeGramStrings;
+ 
+ import org.telegram.messenger.AndroidUtilities;
+ import org.telegram.messenger.LocaleController;
+@@ -41,11 +44,16 @@
+ 
+ public class BackupBottomSheet extends BottomSheet {
+ 
+-    private final int difference;
++    private PreferencesUtils.ImportPreview preview;
+     private final BaseFragment fragment;
+ 
+     public BackupBottomSheet(BaseFragment fragment, MessageObject messageObject) {
+-        this(fragment, new File(ChatUtils.getInstance().getPathToMessage(messageObject)));
++        this(fragment, backupFile(messageObject));
++    }
++
++    private static File backupFile(MessageObject messageObject) {
++        String path = ChatUtils.getInstance().getPathToMessage(messageObject);
++        return TextUtils.isEmpty(path) ? null : new File(path);
+     }
+ 
+     public BackupBottomSheet(BaseFragment fragment, File file) {
+@@ -53,7 +61,8 @@
+         this.fragment = fragment;
+ 
+         Activity activity = fragment.getParentActivity();
+-        difference = PreferencesUtils.getInstance().getDiff(file);
++        preview = PreferencesUtils.getInstance().previewImport(file);
++        final int difference = preview == null ? 0 : preview.difference;
+ 
+         fixNavigationBar();
+ 
+@@ -87,11 +96,7 @@
+         ButtonWithCounterView button = new ButtonWithCounterView(activity, true, resourcesProvider);
+         button.setRound();
+         button.setText(LocaleController.getString(R.string.ImportConfirm), false);
+-        button.setOnClickListener(view -> {
+-            dismiss();
+-            PreferencesUtils.getInstance().importSettings(file, fragment.getParentActivity(), fragment.getParentLayout());
+-            BulletinFactory.of(fragment).createSimpleBulletin(R.raw.contact_check, LocaleController.getString(R.string.SettingsImported)).show();
+-        });
++        button.setOnClickListener(view -> confirmImport(file));
+         linearLayout.addView(button, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 48, 0, 16, 15, 16, 8));
+ 
+         ButtonWithCounterView cancel = new ButtonWithCounterView(activity, false, resourcesProvider);
+@@ -106,11 +111,43 @@
+         setCustomView(scrollView);
+     }
+ 
++    private void confirmImport(File file) {
++        if (isDismissed() || preview == null) return;
++        PreferencesUtils.ImportPreview review = preview;
++        dismiss();
++        if (fragment.isFinished) return;
++        showResult(PreferencesUtils.getInstance().importSettings(file, review,
++                fragment.getParentActivity(), fragment.getParentLayout()));
++    }
++
++    @Override
++    public void dismiss() {
++        preview = null;
++        super.dismiss();
++    }
++
++    private void showResult(PreferencesUtils.ImportResult result) {
++        if (result == PreferencesUtils.ImportResult.NO_REVIEW || fragment.isFinished
++                || !BulletinFactory.canShowBulletin(fragment)) return;
++        String message = switch (result) {
++            case APPLIED -> LocaleController.getString(R.string.SettingsImported);
++            case UNCHANGED -> LocaleController.getString(R.string.SameSettings);
++            case UNREADABLE -> SafeGramStrings.text(R.string.SafeGramSettingsRestoreUnreadable);
++            case FILE_CHANGED -> SafeGramStrings.text(R.string.SafeGramSettingsRestoreChanged);
++            default -> throw new AssertionError(result);
++        };
++        BulletinFactory.of(fragment).createSimpleBulletin(
++                result == PreferencesUtils.ImportResult.APPLIED ? R.raw.contact_check : R.raw.error, message).show();
++    }
++
+     public void showIfPossible() {
+-        if (difference > 0) {
++        if (preview != null && preview.difference > 0) {
+             show();
+         } else {
+-            AndroidUtilities.runOnUIThread(() -> BulletinFactory.of(fragment).createSimpleBulletin(R.raw.error, LocaleController.getString(R.string.SameSettings)).show());
++            final PreferencesUtils.ImportResult result = preview == null ? PreferencesUtils.ImportResult.UNREADABLE
++                    : PreferencesUtils.ImportResult.UNCHANGED;
++            preview = null;
++            AndroidUtilities.runOnUIThread(() -> showResult(result));
+         }
+     }
+ }
+\ No newline at end of file
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraFileHandler.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraFileHandler.kt
+@@ -95,7 +95,7 @@
+                 com.exteragram.messenger.plugins.ui.PluginsActivity.reviewVisualFile(fragment, file, source?.documentName ?: fileName ?: file.name, isPinnedChannelPost(source, file), source != null,
+                     (fragment as? ChatActivity)?.prepareSafeGramPluginSave(source, file))
+             }
+-            PreferencesUtils.getInstance().isBackup(file) -> BackupBottomSheet(fragment, file).showIfPossible()
++            PreferencesUtils.isBackupFile(file.name) -> BackupBottomSheet(fragment, file).showIfPossible()
+             name.endsWith(".icons") -> IconManager.handleIconPack(fragment, path)
+             CustomPillIO.isPillFile(name) -> CustomPillIO.handleFile(fragment, path)
+             else -> return false
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_settings_restore.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramSettingsRestoreUnreadable">Could not read this SafeGram settings backup. No settings were changed.</string>
++    <string name="SafeGramSettingsRestoreChanged">The settings file changed after you reviewed it. Open it again before applying.</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_settings_restore.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramSettingsRestoreUnreadable">Не удалось прочитать резервную копию настроек SafeGram. Настройки не менялись.</string>
++    <string name="SafeGramSettingsRestoreChanged">Файл настроек изменился после просмотра. Откройте его заново перед применением.</string>
++</resources>

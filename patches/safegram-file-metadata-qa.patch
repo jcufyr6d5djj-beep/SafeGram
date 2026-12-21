@@ -1,0 +1,137 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
+@@ -12008,7 +12008,10 @@
+             if (name.length() == 0) {
+                 name = getString("AttachDocument", R.string.AttachDocument);
+             }
+-            docTitleLayout = StaticLayoutEx.createStaticLayout(name, Theme.chat_docNamePaint, titleMaxWidth, Layout.Alignment.ALIGN_NORMAL, 1.0f, 0.0f, false, TextUtils.TruncateAt.MIDDLE, titleMaxWidth, 2, false);
++            titleMaxWidth = Math.max(0, titleMaxWidth);
++            docTitleLayout = titleMaxWidth > 0
++                    ? StaticLayoutEx.createStaticLayout(name, Theme.chat_docNamePaint, titleMaxWidth, Layout.Alignment.ALIGN_NORMAL, 1.0f, 0.0f, false, TextUtils.TruncateAt.MIDDLE, titleMaxWidth, 2, false)
++                    : null;
+             docTitleOffsetX = Integer.MIN_VALUE;
+             int width;
+             if (docTitleLayout != null && docTitleLayout.getLineCount() > 0) {
+@@ -12023,17 +12026,8 @@
+                 docTitleOffsetX = 0;
+             }
+ 
+-            String str = AndroidUtilities.formatFileSize(documentAttach.size) + " " + FileLoader.getDocumentExtension(documentAttach);
+-            infoWidth = Math.min(maxWidth - dp(30), (int) Math.ceil(Theme.chat_infoPaint.measureText("000.0 mm / " + AndroidUtilities.formatFileSize(documentAttach.size))));
+-            CharSequence str2 = TextUtils.ellipsize(str, Theme.chat_infoPaint, infoWidth, TextUtils.TruncateAt.END);
+-            try {
+-                if (infoWidth < 0) {
+-                    infoWidth = dp(10);
+-                }
+-                infoLayout = new StaticLayout(str2, Theme.chat_infoPaint, infoWidth + dp(6), Layout.Alignment.ALIGN_NORMAL, 1.0f, 0.0f, false);
+-            } catch (Exception e) {
+-                FileLog.e(e);
+-            }
++            createFileMetadataLayout(maxWidth - dp(30), AndroidUtilities.formatFileSize(documentAttach.size),
++                    FileLoader.getDocumentExtension(documentAttach));
+ 
+             if (drawPhotoImage) {
+                 currentPhotoObject = FileLoader.getClosestPhotoSizeWithSize(messageObject.photoThumbs, 320);
+@@ -12057,6 +12051,26 @@
+             }
+             return width;
+         }
++    }
++
++    private void createFileMetadataLayout(int textBudget, String fileSize, String extension) {
++        final String suffix = TextUtils.isEmpty(extension) ? "" : extension
++                .replace('\n', ' ').replace('\r', ' ').replace('\u2028', ' ').replace('\u2029', ' ').trim();
++        final String metadata = suffix.isEmpty() ? fileSize : fileSize + " " + suffix;
++        final TextPaint paint = Theme.chat_infoPaint;
++        // Keep the established progress reserve, but never let it shorten real file metadata.
++        final int naturalWidth = (int) Math.ceil(Math.max(paint.measureText(metadata), paint.measureText("000.0 mm / " + fileSize)));
++        final int width = Math.max(0, Math.min(textBudget, naturalWidth));
++        if (loadingProgressLayout != null && loadingProgressLayout.getWidth() > width) {
++            loadingProgressLayout = null;
++        }
++        infoWidth = width;
++        if (infoWidth == 0) {
++            infoLayout = null;
++            return;
++        }
++        final CharSequence visible = TextUtils.ellipsize(metadata, paint, infoWidth, TextUtils.TruncateAt.END);
++        infoLayout = new StaticLayout(visible, paint, infoWidth, Layout.Alignment.ALIGN_NORMAL, 1.0f, 0.0f, false);
+     }
+ 
+     private void calcBackgroundWidth(int maxWidth, int timeMore, int maxChildWidth) {
+@@ -16521,33 +16535,27 @@
+         }
+ 
+         String totalStr = AndroidUtilities.formatFileSize(totalSize);
+-        String maxAvailableString = String.format("000.0 mm / %s", totalStr);
++        if (documentAttachType == DOCUMENT_ATTACH_TYPE_DOCUMENT) {
++            final int percent = (int) (Math.max(0f, Math.min(1f, loadedSize / (float) totalSize)) * 100);
++            loadingProgressLayout = fitFileProgress(Theme.chat_infoPaint, infoWidth, AndroidUtilities.formatFileSize(loadedSize), totalStr, percent);
++            return;
++        }
+         String str;
+         int w;
+-        w = (int) Math.ceil(Theme.chat_infoPaint.measureText(maxAvailableString));
+         boolean fullWidth = true;
+-        if (documentAttachType == DOCUMENT_ATTACH_TYPE_DOCUMENT) {
+-            int max = Math.max(this.infoWidth, docTitleWidth);
+-            if (w <= max) {
+-                str = String.format("%s / %s", AndroidUtilities.formatFileSize(loadedSize), totalStr);
++        if (currentPosition != null) {
++            int mask = MessageObject.POSITION_FLAG_LEFT | MessageObject.POSITION_FLAG_RIGHT;
++            fullWidth = (currentPosition.flags & mask) == mask;
++        }
++        if (!fullWidth) {
++            int percent = (int) (Math.min(1f, loadedSize / (float) totalSize) * 100);
++            if (percent >= 100) {
++                str = "100%";
+             } else {
+-                str = AndroidUtilities.formatFileSize(loadedSize);
++                str = String.format(Locale.US, "%2d%%", percent);
+             }
+         } else {
+-            if (currentPosition != null) {
+-                int mask = MessageObject.POSITION_FLAG_LEFT | MessageObject.POSITION_FLAG_RIGHT;
+-                fullWidth = (currentPosition.flags & mask) == mask;
+-            }
+-            if (!fullWidth) {
+-                int percent = (int) (Math.min(1f, loadedSize / (float) totalSize) * 100);
+-                if (percent >= 100) {
+-                    str = "100%";
+-                } else {
+-                    str = String.format(Locale.US, "%2d%%", percent);
+-                }
+-            } else {
+-                str = String.format("%s / %s", AndroidUtilities.formatFileSize(loadedSize), totalStr);
+-            }
++            str = String.format("%s / %s", AndroidUtilities.formatFileSize(loadedSize), totalStr);
+         }
+         w = (int) Math.ceil(Theme.chat_infoPaint.measureText(str));
+         if (fullWidth && w > backgroundWidth - dp(48)) {
+@@ -16562,6 +16570,25 @@
+         loadingProgressLayout = new StaticLayout(str, Theme.chat_infoPaint, w, Layout.Alignment.ALIGN_NORMAL, 1.0f, 0.0f, false);
+     }
+ 
++
++    private static StaticLayout fitFileProgress(TextPaint paint, int textBudget, String loaded, String total, int percent) {
++        if (textBudget <= 0) {
++            return null;
++        }
++        String shown = loaded + " / " + total;
++        int width = (int) Math.ceil(paint.measureText(shown));
++        if (width > textBudget) {
++            shown = loaded;
++            width = (int) Math.ceil(paint.measureText(shown));
++        }
++        if (width > textBudget) {
++            shown = percent + "%";
++            width = (int) Math.ceil(paint.measureText(shown));
++        }
++        return width > 0 && width <= textBudget
++                ? new StaticLayout(shown, paint, width, Layout.Alignment.ALIGN_NORMAL, 1.0f, 0.0f, false)
++                : null;
++    }
+ 
+     @Override
+     public void onProvideStructure(ViewStructure structure) {
