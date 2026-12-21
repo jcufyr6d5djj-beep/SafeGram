@@ -1,0 +1,121 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/workshop/SafeGramPluginWorkshopActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/workshop/SafeGramPluginWorkshopActivity.kt
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/workshop/SafeGramPluginWorkshopActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/workshop/SafeGramPluginWorkshopActivity.kt
+@@ -74,7 +74,7 @@
+         actionBar.setItemsBackgroundColor(palette.ripple, false)
+         actionBar.setActionBarMenuOnItemClick(object : ActionBar.ActionBarMenuOnItemClick() {
+             override fun onItemClick(id: Int) {
+-                if (id == -1 && onBackPressed(true)) finishFragment()
++                if (id == -1 && navigationActive() && onBackPressed(true)) finishFragment()
+             }
+         })
+ 
+@@ -164,9 +164,15 @@
+         }
+     }
+ 
++    private fun navigationActive(): Boolean {
++        val activity = parentActivity ?: return false
++        // A child is already on the stack while this fragment briefly remains unpaused.
++        // Ignore a queued second click/back from this outgoing toolbar or row.
++        return isLastFragment() && !isFinished && !isPaused() && !activity.isFinishing && !activity.isDestroyed
++    }
++
+     private fun open(tool: Tool) {
+-        val activity = parentActivity ?: return
+-        if (Build.VERSION.SDK_INT < tool.minApi || isFinished || isPaused() || activity.isFinishing || activity.isDestroyed) return
++        if (Build.VERSION.SDK_INT < tool.minApi || !navigationActive()) return
+         presentFragment(tool.fragment())
+     }
+ 
+diff --git a/Tools/safegram-tests/check-safegram-workshop-routes.py b/Tools/safegram-tests/check-safegram-workshop-routes.py
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram-tests/check-safegram-workshop-routes.py
+@@ -0,0 +1,86 @@
++#!/usr/bin/env python3
++"""Static integration contract for the grouped Workshop. Does not run an APK."""
++import argparse
++from pathlib import Path
++import re
++
++parser = argparse.ArgumentParser()
++parser.add_argument("source", nargs="?", type=Path, default=Path("."))
++parser.add_argument("--activity", type=Path)
++parser.add_argument("--menu", type=Path)
++parser.add_argument("--resources-overlay", type=Path)
++args = parser.parse_args()
++project = args.source / "TMessagesProj"
++main = project / "src/main"
++activity = args.activity or main / "java/io/safegram/plugins/workshop/SafeGramPluginWorkshopActivity.kt"
++menu = args.menu or project / "src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt"
++source = activity.read_text()
++host = menu.read_text()
++checks = 0
++
++
++def check(condition, message):
++    global checks
++    checks += 1
++    if not condition:
++        raise AssertionError(message)
++
++
++expected = [
++    ("PREFLIGHT", "SafeGramRecipeBatchPreflightActivity", "BATCH_PREFLIGHT", 24),
++    ("MATRIX", "SafeGramPermissionMatrixActivity", "PERMISSION_MATRIX", 24),
++    ("HOOKS", "SafeGramHookInspectorActivity", "HOOK_INSPECTOR", 24),
++    ("BUILDER", "SafeGramRecipeBuilderActivity", "RECIPE_BUILDER", 24),
++    ("EDITOR", "SafeGramRecipeEditorActivity", "RECIPE_EDITOR", 24),
++    ("SHELF", "SafeGramRecipeShelfActivity", "RECIPE_SHELF", 26),
++    ("WORKBENCH", "SafeGramTextWorkshopActivity", "TEXT_WORKSHOP", 24),
++    ("OUTLINE", "SafeGramDraftOutlineActivity", "DRAFT_OUTLINE", 24),
++]
++enum = source.split("private enum class Tool", 1)[1].split("fun fragment()", 1)[0]
++declarations = re.findall(
++    r"^\s+([A-Z]+)\(R\.string\.(\w+), R\.string\.(\w+), R\.drawable\.\w+(?:, (\d+))?\)",
++    enum,
++    re.MULTILINE,
++)
++check(len(declarations) == len(expected), "workshop must have exactly eight documented rows")
++check("val minApi: Int = 24" in enum, "default API floor must follow the app")
++gates = {key: int(api) if api else 24 for key, _, _, api in declarations}
++routes = dict(re.findall(r"^\s+([A-Z]+) -> (SafeGram\w+Activity)\(\)", source, re.MULTILINE))
++check(len(routes) == len(expected), "each tool must map to one destination")
++groups = re.findall(r"addGroup\(content, palette, accessory, R\.string\.\w+,\s+listOf\(([^)]+)\)\)", source)
++check([[item.strip().removeprefix("Tool.") for item in group.split(",")] for group in groups] ==
++      [["PREFLIGHT", "MATRIX", "HOOKS"], ["BUILDER", "EDITOR", "SHELF"], ["WORKBENCH", "OUTLINE"]],
++      "review, recipes and draft groups must cover each destination exactly once")
++for tool, target, button, api in expected:
++    check(routes.get(tool) == target, f"{tool} maps to the wrong screen")
++    check(gates.get(tool) == api, f"{tool} has the wrong SDK floor")
++    imports = re.findall(rf"^import ([\w.]+\.{target})$", source, re.MULTILINE)
++    check(len(imports) == 1 and (main / "java" / (imports[0].replace(".", "/") + ".kt")).is_file(),
++          f"{target}: unresolved Kotlin destination")
++    case = re.search(rf"PreferenceItem\.{button}\.id -> \{{(.*?)\n\s*return", host, re.DOTALL)
++    check(case is not None and f"{target}()" in case[1], f"legacy/direct link {button} should agree with the workshop")
++    if api > 24:
++        check(f"Build.VERSION.SDK_INT >= {api}" in case[1], "shelf direct link bypasses the SDK gate")
++
++check(host.count("uButton(PreferenceItem.PLUGIN_WORKSHOP,") == 1, "one visible link should lead to the workshop")
++check("PreferenceItem.PLUGIN_WORKSHOP.id ->" in host and "presentFragment(io.safegram.plugins.workshop.SafeGramPluginWorkshopActivity())" in host,
++      "workshop menu entry is missing or misrouted")
++check("tools.filter { Build.VERSION.SDK_INT >= it.minApi }" in source, "unavailable rows must be filtered")
++check("Build.VERSION.SDK_INT < tool.minApi || !navigationActive()" in source, "SDK/top gate must also run when clicked")
++check("return isLastFragment() && !isFinished && !isPaused()" in source, "navigation must belong to the stack top")
++check("id == -1 && navigationActive() && onBackPressed(true)" in source, "stale toolbar callbacks must not close a child")
++check("minimumHeight = dp(58f)" in source and "addView(copy, LayoutParams(0, WRAP_CONTENT, 1f))" in source,
++      "320dp row should give bounded chrome and wrap its weighted text")
++check("setMaxLines" not in source and "ellipsize" not in source, "no silent truncation of localized row descriptions")
++
++resources = {label for _, a, b, _ in declarations for label in (a, b)} | {"SafeGramWorkshopShelfApi"}
++for locale in ("values", "values-ru"):
++    folders = [main / "res" / locale]
++    if args.resources_overlay:
++        folders.append(args.resources_overlay / locale)
++    available = set()
++    for folder in folders:
++        for xml in folder.glob("*.xml"):
++            available.update(re.findall(r'<string\s+name="([^"]+)"', xml.read_text(encoding="utf-8")))
++    check(not resources - available, f"{locale}: missing resource names {sorted(resources - available)}")
++print(f"SafeGram Workshop route contract: {checks} checks passed")

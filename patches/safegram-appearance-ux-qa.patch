@@ -1,0 +1,512 @@
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AppearancePreferencesActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AppearancePreferencesActivity.kt
+@@ -27,6 +27,8 @@
+ import com.exteragram.messenger.pillstack.ui.PillStackPreferencesActivity
+ import com.exteragram.messenger.preferences.BasePreferencesActivity
+ import com.exteragram.messenger.preferences.SwitchGroup
++import com.exteragram.messenger.preferences.appearance.components.AppearanceAdaptiveCell
++import com.exteragram.messenger.preferences.appearance.components.AppearanceMotion
+ import com.exteragram.messenger.preferences.appearance.components.AvatarCornersPreviewCell
+ import com.exteragram.messenger.preferences.appearance.components.ChatListPreviewCell
+ import com.exteragram.messenger.preferences.appearance.components.FabShapeCell
+@@ -178,8 +180,12 @@
+         // The compact pane has no interactive previews or decorative animations.
+         if (accessibilityOnly) return super.createView(context)
+         avatarCornersPreviewCell = AvatarCornersPreviewCell(context, this, resourceProvider, AvatarCornersPreviewCell.Mode.MOCK.ordinal)
+-        chatListPreviewCell = ChatListPreviewCell(context)
+-        filterTabsPreviewCell = FilterTabsPreviewCell(context)
++        chatListPreviewCell = ChatListPreviewCell(context).apply {
++            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
++        }
++        filterTabsPreviewCell = FilterTabsPreviewCell(context).apply {
++            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
++        }
+         fabShapeCell = object : FabShapeCell(context) {
+             override fun rebuildFragments() = parentLayout.rebuildFragments(0)
+         }
+@@ -218,8 +224,8 @@
+             io.safegram.SafeGramStrings.text(R.string.sg_folders_title), linkAlias = "safegramFolderStudio"))
+         items.add(uButton(AppearanceItem.APPEARANCE_PROFILES, safeString(R.string.sg_profiles_title),
+             linkAlias = "safegramAppearanceProfiles"))
+-        items.add(uButton(AppearanceItem.PALETTE_PLAYGROUND, safeString(R.string.sg_palette_title),
+-            R.drawable.msg_theme, subtext = safeString(R.string.sg_palette_summary), linkAlias = "safegramPalette"))
++        items.add(adaptiveRow(AppearanceItem.PALETTE_PLAYGROUND, safeString(R.string.sg_palette_title),
++            detail = safeString(R.string.sg_palette_summary), icon = R.drawable.msg_theme, linkAlias = "safegramPalette"))
+         items.add(uButton(AppearanceItem.TAB_TITLE, getString(R.string.TabTitleStyle), value = tabIconsOptions[TabIconsMode.entries.indexOf(tabIcons)], linkAlias = "tabTitleStyle"))
+         items.add(uButton(AppearanceItem.TAB_COUNTER, getString(R.string.TabCounter), value = tabCounterModes[tabCounterMode.ordinal], linkAlias = "tabCounter"))
+         items.add(uCheck(AppearanceItem.HIDE_ALL_CHATS, LocaleController.formatString(R.string.HideAllChats, getString(R.string.FilterAllChats)), hideAllChats, linkAlias = "hideAllChats"))
+@@ -259,10 +265,10 @@
+     }
+ 
+     private fun fillAccessibilityPane(items: ArrayList<UItem>) {
+-        items.add(uButton(AppearanceItem.COMFORT_SETUP, safeString(R.string.sg_comfort_setup_title),
+-            R.drawable.safegram_accessibility, subtext = safeString(R.string.sg_comfort_setup_summary), searchable = false))
+-        items.add(uButton(AppearanceItem.ACCESSIBILITY_PREVIEW, safeString(R.string.safegram_accessibility_preview_title),
+-            subtext = safeString(R.string.safegram_accessibility_preview_summary), searchable = false))
++        items.add(adaptiveRow(AppearanceItem.COMFORT_SETUP, safeString(R.string.sg_comfort_setup_title),
++            detail = safeString(R.string.sg_comfort_setup_summary), icon = R.drawable.safegram_accessibility))
++        items.add(adaptiveRow(AppearanceItem.ACCESSIBILITY_PREVIEW, safeString(R.string.safegram_accessibility_preview_title),
++            detail = safeString(R.string.safegram_accessibility_preview_summary)))
+         items.add(UItem.asShadow())
+         items.add(UItem.asHeader(safeString(R.string.safegram_comfort_display)))
+         items.add(comfortControl(AppearanceItem.USE_SYSTEM_FONTS))
+@@ -284,23 +290,39 @@
+     private fun comfortControl(key: AppearanceItem): UItem {
+         fun alias(value: String): String? = if (accessibilityOnly) null else value
+         return when (key) {
+-            AppearanceItem.USE_SYSTEM_FONTS -> uCheck(key, getString(R.string.UseSystemFonts),
+-                useSystemFonts, searchable = !accessibilityOnly, linkAlias = alias("useSystemFonts"))
+-            AppearanceItem.REDUCED_TRANSPARENCY -> uCheck(key, safeString(R.string.SafeGramReduceTransparency),
+-                LiteMode.isReducedTransparency(), subtext = safeString(R.string.SafeGramReduceTransparencyDetail),
+-                searchable = !accessibilityOnly, linkAlias = alias("reduceTransparency"))
+-            AppearanceItem.GOOEY_AVATAR_ANIMATION -> uCheck(key, getString(R.string.GooeyAvatarAnimation),
+-                gooeyAvatarAnimation, searchable = !accessibilityOnly, linkAlias = alias("gooeyAvatarAnimation"))
+-            AppearanceItem.FORCE_SNOW -> uCheck(key, getString(R.string.ForceSnow), forceSnow,
+-                subtext = getString(R.string.ForceSnowInfo), searchable = !accessibilityOnly, linkAlias = alias("forceSnow"))
++            AppearanceItem.USE_SYSTEM_FONTS -> adaptiveRow(key, getString(R.string.UseSystemFonts),
++                checked = useSystemFonts, linkAlias = alias("useSystemFonts"))
++            AppearanceItem.REDUCED_TRANSPARENCY -> adaptiveRow(key, safeString(R.string.SafeGramReduceTransparency),
++                checked = LiteMode.isReducedTransparency(), detail = safeString(R.string.SafeGramReduceTransparencyDetail),
++                linkAlias = alias("reduceTransparency"))
++            AppearanceItem.GOOEY_AVATAR_ANIMATION -> adaptiveRow(key, getString(R.string.GooeyAvatarAnimation),
++                checked = gooeyAvatarAnimation, linkAlias = alias("gooeyAvatarAnimation"))
++            AppearanceItem.FORCE_SNOW -> adaptiveRow(key, getString(R.string.ForceSnow), checked = forceSnow,
++                detail = getString(R.string.ForceSnowInfo), linkAlias = alias("forceSnow"))
+             AppearanceItem.SAFEGRAM_SLIDER_ANNOUNCEMENT -> {
+                 val delay = org.telegram.ui.Components.SeekBarAccessibilityDelegate.getAnnouncementDelay()
+                 val option = when (delay) { 0 -> 0; 400 -> 2; else -> 1 }
+-                uButton(key, safeString(R.string.SafeGramSeekAnnouncement), value = safeGramSeekAnnouncementOptions()[option],
+-                    searchable = !accessibilityOnly, linkAlias = alias("seekAnnouncement"))
++                adaptiveRow(key, safeString(R.string.SafeGramSeekAnnouncement), detail = safeGramSeekAnnouncementOptions()[option],
++                    linkAlias = alias("seekAnnouncement"))
+             }
+             else -> error("Not a comfort control: $key")
+         }
++    }
++
++    private fun adaptiveRow(key: AppearanceItem, title: CharSequence, detail: CharSequence? = null,
++        checked: Boolean? = null, icon: Int = 0, linkAlias: String? = null): UItem {
++        lateinit var item: UItem
++        val click = View.OnClickListener { view -> onClick(item, view, 0, 0f, 0f) }
++        val longClick = if (linkAlias == null) null else View.OnLongClickListener { view ->
++            onLongClick(item, view, 0, 0f, 0f)
++        }
++        item = AppearanceAdaptiveCell.Factory.of(key.id, title, detail, checked, click, longClick)
++        item.iconResId = icon
++        if (linkAlias != null) {
++            item.setSearchable(this)
++            item.setLinkAlias(linkAlias, this)
++        }
++        return item
+     }
+ 
+     private fun safeGramSeekAnnouncementOptions(): Array<CharSequence> = arrayOf(
+@@ -349,13 +371,14 @@
+             }
+             AppearanceItem.HIDE_ACTION_BAR_STATUS -> {
+                 toggleBooleanSettingAndRefresh(item) { hideActionBarStatus = it }
+-                chatListPreviewCell?.updateStatus(true)
++                chatListPreviewCell?.updateStatus(AppearanceMotion.allowsPreviewMotion(view.context))
+                 parentLayout.rebuildFragments(0)
+             }
+             AppearanceItem.CENTER_TITLE -> {
+                 toggleBooleanSettingAndRefresh(item) { centerTitle = it }
+-                chatListPreviewCell?.updateCentered(true)
+-                actionBar.refreshTitlePosition(true)
++                val animate = AppearanceMotion.allowsPreviewMotion(view.context)
++                chatListPreviewCell?.updateCentered(animate)
++                actionBar.refreshTitlePosition(animate)
+                 parentLayout.rebuildFragments(0)
+             }
+             AppearanceItem.HIDE_FLOATING_BUTTON -> {
+@@ -481,7 +504,7 @@
+     }
+ 
+     private fun handleActionBarTitleClick() {
+-        chatListPreviewCell?.updateStatus(true)
++        chatListPreviewCell?.let { it.updateStatus(AppearanceMotion.allowsPreviewMotion(it.context)) }
+         notificationCenter.postNotificationName(NotificationCenter.currentUserPremiumStatusChanged)
+     }
+ 
+--- /dev/null
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/components/AppearanceAdaptiveCell.kt
+@@ -0,0 +1,186 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package com.exteragram.messenger.preferences.appearance.components
++
++import android.content.Context
++import android.content.res.ColorStateList
++import android.graphics.Canvas
++import android.graphics.Typeface
++import android.graphics.drawable.ColorDrawable
++import android.graphics.drawable.RippleDrawable
++import android.text.TextUtils
++import android.view.Gravity
++import android.view.MotionEvent
++import android.view.View
++import android.view.accessibility.AccessibilityNodeInfo
++import android.widget.Button
++import android.widget.ImageView
++import android.widget.LinearLayout
++import android.widget.Switch
++import android.widget.TextView
++import androidx.core.graphics.ColorUtils
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.ui.ActionBar.Theme
++import org.telegram.ui.Components.RecyclerListView
++import org.telegram.ui.Components.UItem
++import org.telegram.ui.Components.UniversalAdapter
++import org.telegram.ui.Components.UniversalRecyclerView
++
++/** Existing settings laid out with flexible, SP-sized labels and a single accessibility target. */
++internal class AppearanceAdaptiveCell(
++    context: Context,
++    private val resourcesProvider: Theme.ResourcesProvider?,
++) : LinearLayout(context), Theme.Colorable {
++    private var rowItem: UItem? = null
++    private var toggle = false
++    private var checked = false
++    private var divider = false
++    private val touchRow = object : LinearLayout(context) {
++        override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
++            super.onInitializeAccessibilityNodeInfo(info)
++            info.className = if (toggle) Switch::class.java.name else Button::class.java.name
++            if (toggle) {
++                info.isCheckable = true
++                info.isChecked = checked
++            }
++        }
++    }.apply {
++        orientation = HORIZONTAL
++        gravity = Gravity.CENTER_VERTICAL
++        minimumHeight = dp(52)
++        setPaddingRelative(dp(16), dp(9), dp(16), dp(9))
++        isFocusable = true
++        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
++    }
++    private val icon = ImageView(context).apply {
++        scaleType = ImageView.ScaleType.CENTER_INSIDE
++        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
++    }
++    private val title = TextView(context).apply {
++        textSize = 16f
++        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
++        setSingleLine(false)
++        maxLines = Int.MAX_VALUE
++    }
++    private val detail = TextView(context).apply {
++        textSize = 14f
++        setSingleLine(false)
++        maxLines = Int.MAX_VALUE
++    }
++    private val switch = object : Switch(context) {
++        override fun onTouchEvent(event: MotionEvent): Boolean = false
++    }.apply {
++        isClickable = false
++        isFocusable = false
++        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
++    }
++
++    init {
++        orientation = VERTICAL
++        setWillNotDraw(false)
++        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
++        touchRow.addView(icon, LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(12) })
++        touchRow.addView(LinearLayout(context).apply {
++            orientation = VERTICAL
++            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
++            addView(title, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
++            addView(detail, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(3) })
++        }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
++        touchRow.addView(switch, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginStart = dp(10) })
++        addView(touchRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
++        updateColors()
++    }
++
++    override fun updateColors() {
++        val neutral = effectiveSurface()
++        title.setTextColor(ink(neutral, themed(Theme.key_windowBackgroundWhiteBlackText)))
++        detail.setTextColor(ink(neutral, themed(Theme.key_windowBackgroundWhiteGrayText)))
++        val active = ink(neutral, themed(Theme.key_windowBackgroundWhiteBlueText4))
++        val passive = ink(neutral, themed(Theme.key_windowBackgroundWhiteGrayText))
++        val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
++        icon.setColorFilter(active)
++        switch.thumbTintList = ColorStateList(states, intArrayOf(active, passive))
++        switch.trackTintList = ColorStateList(states, intArrayOf(ColorUtils.blendARGB(neutral, active, 0.34f),
++            ColorUtils.blendARGB(neutral, passive, 0.26f)))
++        touchRow.background = RippleDrawable(ColorStateList.valueOf(themed(Theme.key_listSelector)), null,
++            ColorDrawable(0xFFFFFFFF.toInt()))
++        invalidate()
++    }
++
++    fun bind(item: UItem, drawDivider: Boolean) {
++        rowItem = item
++        toggle = item.intValue == 1
++        checked = item.checked
++        divider = drawDivider
++        icon.visibility = if (item.iconResId == 0) View.GONE else View.VISIBLE
++        if (item.iconResId != 0) icon.setImageResource(item.iconResId) else icon.setImageDrawable(null)
++        title.text = item.text
++        detail.text = item.subtext
++        detail.visibility = if (item.subtext.isNullOrEmpty()) View.GONE else View.VISIBLE
++        switch.visibility = if (toggle) View.VISIBLE else View.GONE
++        switch.isChecked = checked
++        switch.jumpDrawablesToCurrentState()
++        touchRow.contentDescription = if (item.subtext.isNullOrEmpty()) item.text else
++            TextUtils.concat(item.text, ". ", item.subtext)
++        touchRow.setOnClickListener {
++            val current = rowItem ?: return@setOnClickListener
++            current.clickCallback?.onClick(this)
++            // The shared handler updates this UItem before the adapter's equality check.
++            if (toggle) {
++                checked = current.checked
++                switch.isChecked = checked
++                if (!AppearanceMotion.allowsPreviewMotion(context)) switch.jumpDrawablesToCurrentState()
++                touchRow.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
++            }
++        }
++        touchRow.setOnLongClickListener((item.object2 as? View.OnLongClickListener)?.let { action ->
++            View.OnLongClickListener { action.onLongClick(this) }
++        })
++        updateColors()
++    }
++
++    override fun onDraw(canvas: Canvas) {
++        super.onDraw(canvas)
++        if (divider) canvas.drawLine(dp(16).toFloat(), height - 1f, width - dp(16).toFloat(), height - 1f, Theme.dividerPaint)
++    }
++
++    private fun themed(key: Int) = Theme.getColor(key, resourcesProvider)
++    private fun effectiveSurface() = ColorUtils.compositeColors(
++        themed(Theme.key_windowBackgroundWhite), ColorUtils.setAlphaComponent(themed(Theme.key_windowBackgroundGray), 255),
++    )
++    private fun ink(surface: Int, preferred: Int): Int {
++        val color = ColorUtils.compositeColors(preferred, surface)
++        if (ColorUtils.calculateContrast(color, surface) >= 4.5) return color
++        return if (ColorUtils.calculateContrast(0xFF000000.toInt(), surface) >=
++            ColorUtils.calculateContrast(0xFFFFFFFF.toInt(), surface)) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
++    }
++    private fun dp(value: Int) = AndroidUtilities.dp(value.toFloat())
++
++    class Factory : UItem.UItemFactory<AppearanceAdaptiveCell>() {
++        override fun createView(context: Context, listView: RecyclerListView?, currentAccount: Int,
++            classGuid: Int, resourcesProvider: Theme.ResourcesProvider?) = AppearanceAdaptiveCell(context, resourcesProvider)
++
++        override fun bindView(view: View, item: UItem, divider: Boolean, adapter: UniversalAdapter?,
++            listView: UniversalRecyclerView?) = (view as AppearanceAdaptiveCell).bind(item, divider)
++
++        override fun isClickable(): Boolean = false
++        override fun equals(a: UItem, b: UItem): Boolean = a.id == b.id
++        override fun contentsEquals(a: UItem, b: UItem): Boolean =
++            a.id == b.id && a.checked == b.checked && a.intValue == b.intValue && a.iconResId == b.iconResId &&
++                TextUtils.equals(a.text, b.text) && TextUtils.equals(a.subtext, b.subtext)
++
++        companion object {
++            init { setup(Factory()) }
++
++            fun of(id: Int, title: CharSequence, detail: CharSequence?, checked: Boolean?, click: View.OnClickListener,
++                longClick: View.OnLongClickListener?): UItem = UItem.ofFactory(Factory::class.java).apply {
++                this.id = id
++                text = title
++                subtext = detail
++                intValue = if (checked == null) 0 else 1
++                if (checked != null) setChecked(checked)
++                clickCallback = click
++                object2 = longClick
++            }
++        }
++    }
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/components/AppearanceMotion.kt
+@@ -0,0 +1,22 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package com.exteragram.messenger.preferences.appearance.components
++
++import android.animation.ValueAnimator
++import android.content.Context
++import android.os.Build
++import android.os.PowerManager
++import android.provider.Settings
++import android.view.accessibility.AccessibilityManager
++
++internal object AppearanceMotion {
++    fun allowsPreviewMotion(animations: Boolean, touchExploration: Boolean, powerSave: Boolean) =
++        animations && !touchExploration && !powerSave
++
++    @JvmStatic fun allowsPreviewMotion(context: Context): Boolean {
++        val accessibility = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
++        val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
++        val animations = if (Build.VERSION.SDK_INT >= 26) ValueAnimator.areAnimatorsEnabled()
++        else Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0
++        return allowsPreviewMotion(animations, accessibility?.isTouchExplorationEnabled == true, power?.isPowerSaveMode == true)
++    }
++}
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/components/FabShapeCell.java
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/components/FabShapeCell.java
+@@ -14,20 +14,24 @@
+ 
+ package com.exteragram.messenger.preferences.appearance.components;
+ 
+-import android.animation.ValueAnimator;
+ import android.annotation.SuppressLint;
+ import android.content.Context;
+ import android.graphics.Canvas;
++import android.graphics.Color;
++import android.graphics.Paint;
+ import android.graphics.PorterDuff;
+ import android.graphics.PorterDuffColorFilter;
+ import android.graphics.RectF;
+ import android.graphics.drawable.Drawable;
++import android.view.accessibility.AccessibilityNodeInfo;
+ import android.widget.FrameLayout;
+ import android.widget.LinearLayout;
++import android.widget.RadioButton;
+ 
+ import androidx.annotation.NonNull;
+ import androidx.annotation.Nullable;
+ import androidx.core.content.ContextCompat;
++import androidx.core.graphics.ColorUtils;
+ 
+ import com.exteragram.messenger.ExteraConfig;
+ import com.exteragram.messenger.preferences.components.CustomPreferenceCell;
+@@ -35,12 +39,12 @@
+ import com.exteragram.messenger.preferences.components.PreviewColors;
+ import com.exteragram.messenger.utils.ui.FabUiHelper;
+ 
++import io.safegram.SafeGramStrings;
++
+ import org.telegram.messenger.AndroidUtilities;
+ import org.telegram.messenger.R;
+ import org.telegram.ui.ActionBar.Theme;
+-import org.telegram.ui.Components.Easings;
+ import org.telegram.ui.Components.LayoutHelper;
+-import org.telegram.ui.Components.ScaleStateListAnimator;
+ 
+ import java.util.Arrays;
+ 
+@@ -58,11 +62,11 @@
+         for (int a = 0; a < 2; a++) {
+             boolean square = a == 1;
+             fabShape[a] = new FabShape(context, square);
+-            ScaleStateListAnimator.apply(fabShape[a], 0.03f, 1.5f);
+-            addView(fabShape[a], LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, 0.5f, 8, 0, 8, 0));
++            addView(fabShape[a], LayoutHelper.createLinear(0, LayoutHelper.MATCH_PARENT, 1f, 8, 0, 8, 0));
+             fabShape[a].setOnClickListener(v -> {
++                if (ExteraConfig.getSquareFab() == square) return;
+                 for (int b = 0; b < 2; b++) {
+-                    fabShape[b].setSelected(v == fabShape[b], true);
++                    fabShape[b].setShapeSelected(v == fabShape[b]);
+                 }
+                 ExteraConfig.setSquareFab(square);
+                 rebuildFragments();
+@@ -104,7 +108,7 @@
+         private final RectF rect = new RectF();
+         private final PreviewBackgroundDrawable backgroundDrawable = new PreviewBackgroundDrawable(12);
+         private final boolean squareFab;
+-        private float progress;
++        private final Paint selectedOutline = new Paint(Paint.ANTI_ALIAS_FLAG);
+ 
+         public FabShape(Context context, boolean square) {
+             super(context);
+@@ -113,7 +117,11 @@
+             squareFab = square;
+             setBackground(backgroundDrawable);
+ 
+-            setSelected(square && ExteraConfig.getSquareFab() || !square && !ExteraConfig.getSquareFab(), false);
++            setFocusable(true);
++            setContentDescription(SafeGramStrings.text(square ? R.string.sg_appearance_fab_square : R.string.sg_appearance_fab_round));
++            selectedOutline.setStyle(Paint.Style.STROKE);
++            selectedOutline.setStrokeWidth(AndroidUtilities.dp(2));
++            setShapeSelected(square == ExteraConfig.getSquareFab());
+         }
+ 
+         @SuppressLint("DrawAllocation")
+@@ -129,7 +137,10 @@
+ 
+                 for (int i = 0; i < 2; i++) {
+                     Theme.dialogs_onlineCirclePaint.setColor(PreviewColors.getMockColor(i == 0));
+-                    rect.set(AndroidUtilities.dp(41), cy - AndroidUtilities.dp(7 - i * 10), getMeasuredWidth() - AndroidUtilities.dp(i == 0 ? 70 : 55), cy - AndroidUtilities.dp(7 - 4 - i * 10));
++                    int start = AndroidUtilities.dp(41);
++                    int end = getMeasuredWidth() - AndroidUtilities.dp(i == 0 ? 70 : 55);
++                    if (end <= start) continue;
++                    rect.set(start, cy - AndroidUtilities.dp(7 - i * 10), end, cy - AndroidUtilities.dp(7 - 4 - i * 10));
+                     canvas.drawRoundRect(rect, AndroidUtilities.dp(2), AndroidUtilities.dp(2), Theme.dialogs_onlineCirclePaint);
+                 }
+             }
+@@ -148,27 +159,32 @@
+                 edit.setBounds(iconLeft, iconTop, iconLeft + iconWidth, iconTop + iconHeight);
+                 edit.draw(canvas);
+             }
++            if (isSelected()) {
++                int surface = ColorUtils.setAlphaComponent(Theme.getColor(Theme.key_windowBackgroundWhite), 255);
++                int accent = ColorUtils.compositeColors(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4), surface);
++                if (ColorUtils.calculateContrast(accent, surface) < 3.0) {
++                    accent = ColorUtils.calculateContrast(Color.BLACK, surface) >= ColorUtils.calculateContrast(Color.WHITE, surface)
++                        ? Color.BLACK : Color.WHITE;
++                }
++                selectedOutline.setColor(accent);
++                float inset = AndroidUtilities.dp(2);
++                rect.set(inset, inset, getMeasuredWidth() - inset, getMeasuredHeight() - inset);
++                canvas.drawRoundRect(rect, AndroidUtilities.dp(10), AndroidUtilities.dp(10), selectedOutline);
++            }
+         }
+ 
+-        private void setProgress(float progress) {
+-            this.progress = progress;
+-            backgroundDrawable.setSelectionProgress(progress);
++        @Override
++        public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
++            super.onInitializeAccessibilityNodeInfo(info);
++            info.setClassName(RadioButton.class.getName());
++            info.setCheckable(true);
++            info.setChecked(isSelected());
+         }
+ 
+-        private void setSelected(boolean selected, boolean animate) {
+-            float to = selected ? 1 : 0;
+-            if (to == progress && animate) {
+-                return;
+-            }
+-
+-            if (animate) {
+-                ValueAnimator animator = ValueAnimator.ofFloat(progress, to).setDuration(250);
+-                animator.setInterpolator(Easings.easeInOutQuad);
+-                animator.addUpdateListener(animation -> setProgress((Float) animation.getAnimatedValue()));
+-                animator.start();
+-            } else {
+-                setProgress(to);
+-            }
++        private void setShapeSelected(boolean selected) {
++            super.setSelected(selected);
++            backgroundDrawable.setSelectionProgress(selected ? 1f : 0f);
++            invalidate();
+         }
+     }
+ }
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_appearance_ux.xml
+@@ -0,0 +1,4 @@
++<resources>
++    <string name="sg_appearance_fab_round">Round floating button</string>
++    <string name="sg_appearance_fab_square">Square floating button</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_appearance_ux.xml
+@@ -0,0 +1,4 @@
++<resources>
++    <string name="sg_appearance_fab_round">Круглая плавающая кнопка</string>
++    <string name="sg_appearance_fab_square">Квадратная плавающая кнопка</string>
++</resources>
+--- /dev/null
++++ b/Tools/safegram-tests/AppearanceMotionTest.kt
+@@ -0,0 +1,9 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package com.exteragram.messenger.preferences.appearance.components
++
++fun main() {
++    for (enabled in listOf(false, true)) for (screenReader in listOf(false, true)) for (powerSave in listOf(false, true)) {
++        check(AppearanceMotion.allowsPreviewMotion(enabled, screenReader, powerSave) == (enabled && !screenReader && !powerSave))
++    }
++    println("PASS: 8 combinations of preview motion, TalkBack touch exploration and Android power saving")
++}

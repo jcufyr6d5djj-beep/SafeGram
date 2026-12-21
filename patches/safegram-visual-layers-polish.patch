@@ -1,0 +1,417 @@
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramVisualLayersActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramVisualLayersActivity.kt
+@@ -1,12 +1,18 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ package io.safegram.plugins.recipe
+ 
++import android.app.Activity
+ import android.content.Context
++import android.graphics.Rect
++import android.os.Build
++import android.util.TypedValue
++import android.view.Gravity
+ import android.view.View
+ import android.view.accessibility.AccessibilityManager
+ import android.view.accessibility.AccessibilityNodeInfo
+ import android.widget.CheckBox
+ import android.widget.LinearLayout
++import android.widget.ScrollView
+ import android.widget.TextView
+ import io.safegram.SafeGramStrings.format as sf
+ import io.safegram.SafeGramStrings.isRussian
+@@ -35,20 +41,56 @@
+     private var counts: TextView? = null
+     private var reviewButton: View? = null
+     private var busy = false
+-
+-    override fun createView(context: Context): View = page(context, R.string.sg_visual_layers_title) {
+-        body = it
+-        if (review == null) readCurrent(context)
+-        render()
++    private var requestToken: Any? = null
++    private var pendingRecipes: List<SafeRecipeShelf.Entry>? = null
++    private var scrollPosition = 0
++
++    override fun createView(context: Context): View {
++        val root = page(context, R.string.sg_visual_layers_title) {
++            body = it
++            if (review == null) readCurrent(context)
++            render()
++        }
++        val scroll = root as? ScrollView
++        if (scroll != null && scrollPosition > 0) {
++            val saved = scrollPosition
++            scroll.post { if (fragmentView === scroll) scroll.scrollTo(0, saved) }
++        }
++        return root
++    }
++
++    override fun onResume() {
++        super.onResume()
++        val owner = parentActivity ?: return
++        if (body == null) return
++        val previous = review ?: return
++        val fresh = VisualProfileHost.snapshot(owner.applicationContext)
++        // Don't silently refresh a render/confirmation token when the same values are shown.
++        // An equivalent-looking replacement is still rechecked by VisualProfileHost on apply.
++        if (previous.developerMode != fresh.developerMode || previous.state.values != fresh.state.values ||
++            previous.state.granted != fresh.state.granted) {
++            review = fresh
++            selected.clear()
++            noticeText = sr(R.string.sg_visual_layers_return_changed)
++            render(focusNotice = true)
++        }
+     }
+ 
+     override fun clearViews() {
++        (fragmentView as? ScrollView)?.let { scrollPosition = it.scrollY }
+         body = null
+         counts = null
+         reviewButton = null
+         super.clearViews()
+     }
+ 
++    override fun onFragmentDestroy() {
++        requestToken = null
++        pendingRecipes = null
++        busy = false
++        super.onFragmentDestroy()
++    }
++
+     private fun readCurrent(context: Context) {
+         review = VisualProfileHost.snapshot(context.applicationContext)
+         selected.clear()
+@@ -57,17 +99,31 @@
+     private fun render(focusNotice: Boolean = false) {
+         val root = body ?: return
+         val context = root.context
++        val viewport = fragmentView as? ScrollView
++        val previousScroll = viewport?.scrollY ?: 0
+         root.removeAllViews()
+         counts = null
+         reviewButton = null
+         root.addView(card(context).apply {
++            addView(label(context, sr(R.string.sg_visual_layers_overview), true))
+             addView(label(context, sr(R.string.sg_visual_layers_intro)))
+             addView(label(context, sr(R.string.sg_visual_layers_scope)))
+             if (review?.developerMode == true) addView(label(context, sr(R.string.sg_visual_layers_preview_only)))
+-            addView(button(context, sr(R.string.sg_visual_layers_add)) { chooseRecipe() }.apply {
+-                isEnabled = !busy && model.layers().size < VisualProfileLayers.MAX_LAYERS
+-            })
+-            addView(button(context, sr(R.string.sg_visual_layers_refresh)) {
++            if (Build.VERSION.SDK_INT >= 26) {
++                val waiting = pendingRecipes
++                if (waiting != null) {
++                    addView(visualButton(context, sf(R.string.sg_visual_layers_recipes_ready, waiting.size)) {
++                        showPendingRecipes()
++                    }.apply { isEnabled = !busy && model.layers().size < VisualProfileLayers.MAX_LAYERS })
++                } else {
++                    addView(visualButton(context, sr(R.string.sg_visual_layers_add)) { chooseRecipe() }.apply {
++                        isEnabled = !busy && model.layers().size < VisualProfileLayers.MAX_LAYERS
++                    })
++                }
++            } else {
++                addView(label(context, sr(R.string.sg_visual_layers_android8)))
++            }
++            addView(visualButton(context, sr(R.string.sg_visual_layers_refresh)) {
+                 readCurrent(context)
+                 noticeText = sr(R.string.sg_visual_layers_refreshed)
+                 render(focusNotice = true)
+@@ -77,7 +133,8 @@
+                 val status = notice(context, message)
+                 addView(status)
+                 if (focusNotice) status.post {
+-                    if (!status.isAttachedToWindow) return@post
++                    if (body !== root || !status.isAttachedToWindow || isPaused() || isFinished) return@post
++                    status.requestRectangleOnScreen(Rect(0, 0, status.width, status.height), false)
+                     val a11y = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+                     if (a11y?.isTouchExplorationEnabled == true) {
+                         status.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null)
+@@ -97,17 +154,20 @@
+                 if (layer.ignoredRequests > 0) {
+                     addView(label(context, sf(R.string.sg_visual_layers_ignored, layer.ignoredRequests)))
+                 }
+-                addView(button(context, sr(R.string.sg_visual_layers_edit)) { editLayer(index, layer) }.apply {
++                addView(visualButton(context, sr(R.string.sg_visual_layers_edit)) { editLayer(index, layer) }.apply {
+                     isEnabled = !busy
+                     contentDescription = sf(R.string.sg_visual_layers_edit_named, name)
+                 })
+-                addView(button(context, sr(R.string.sg_visual_layers_priority)) { priority(index, layer) }.apply {
++                addView(visualButton(context, sr(R.string.sg_visual_layers_priority)) { priority(index, layer) }.apply {
+                     isEnabled = !busy
+                     contentDescription = sf(R.string.sg_visual_layers_priority_named, name)
+                 })
+             })
+         }
+         if (!busy) renderPreview(root, context)
++        if (!focusNotice && viewport != null && previousScroll > 0) viewport.post {
++            if (fragmentView === viewport && body === root) viewport.scrollTo(0, previousScroll)
++        }
+     }
+ 
+     private fun renderPreview(root: LinearLayout, context: Context) {
+@@ -120,7 +180,7 @@
+                 addView(label(context, sr(R.string.sg_visual_layers_select_note)))
+                 val differences = rows.count { it.status == Status.CHANGE }
+                 if (differences > 0) {
+-                    addView(button(context, sr(R.string.sg_visual_layers_select_all)) {
++                    addView(visualButton(context, sr(R.string.sg_visual_layers_select_all)) {
+                         selected.clear()
+                         selected.addAll(rows.filter { it.status == Status.CHANGE }.map { it.entry })
+                         render()
+@@ -133,13 +193,15 @@
+             root.addView(card(context).apply {
+                 if (rows.isNotEmpty()) {
+                     counts = notice(context, "").also(::addView)
+-                    reviewButton = button(context, sr(R.string.sg_visual_layers_review)) {
++                    reviewButton = visualButton(context, sr(R.string.sg_visual_layers_review)) {
+                         reviewApply(undo = false)
+                     }.also(::addView)
+                 }
+                 if (model.hasUndo()) {
+                     addView(label(context, sr(R.string.sg_visual_layers_undo_note)))
+-                    addView(button(context, sr(R.string.sg_visual_layers_undo)) { reviewApply(undo = true) })
++                    addView(visualButton(context, sr(R.string.sg_visual_layers_undo)) { reviewApply(undo = true) }.apply {
++                        isEnabled = review?.developerMode == false
++                    })
+                 }
+             })
+             updateCount()
+@@ -169,8 +231,11 @@
+             afterLabel.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+             addView(CheckBox(context).apply {
+                 text = sr(R.string.sg_visual_layers_include)
+-                textSize = 15f
++                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
++                setSingleLine(false)
++                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                 minHeight = AndroidUtilities.dp(52f)
++                setPaddingRelative(AndroidUtilities.dp(8f), AndroidUtilities.dp(7f), 0, AndroidUtilities.dp(7f))
+                 setTextColor(getThemedColor(Theme.key_windowBackgroundWhiteBlackText))
+                 isChecked = row.entry in selected
+                 contentDescription = sf(R.string.sg_visual_layers_include_named, name, before, after)
+@@ -183,36 +248,53 @@
+     }
+ 
+     private fun chooseRecipe() {
+-        val context = parentActivity ?: return
+-        if (busy || model.layers().size >= VisualProfileLayers.MAX_LAYERS) return
++        val activity = parentActivity ?: return
++        val startView = body ?: return
++        if (!live(activity, startView) || Build.VERSION.SDK_INT < 26 ||
++            busy || model.layers().size >= VisualProfileLayers.MAX_LAYERS) return
++        val ticket = Any()
++        requestToken = ticket
+         busy = true
++        noticeText = null
+         render()
+-        SafeGramRecipeShelfAccess.run(context, { shelf ->
++        SafeGramRecipeShelfAccess.run(activity.applicationContext, { shelf ->
+             shelf.load().entries.filter { it.format == SafeRecipeCodec.Format.CONTROLS_V1 }
+         }) { rows, error ->
++            if (isFinished || requestToken !== ticket) return@run
++            requestToken = null
+             busy = false
+-            if (!isFinished) {
+-                if (error != null || rows == null) {
+-                    noticeText = SafeGramRecipeShelfAccess.message(error ?: SafeRecipeShelf.Code.IO)
+-                    render(focusNotice = true)
+-                } else if (rows.isEmpty()) {
+-                    noticeText = sr(R.string.sg_visual_layers_no_recipes)
+-                    render(focusNotice = true)
+-                } else {
+-                    render()
+-                    showDialog(AlertDialog.Builder(context, resourceProvider)
+-                        .setTitle(sr(R.string.sg_visual_layers_choose_recipe))
+-                        .setItems(rows.map { it.title }.toTypedArray()) { _, picked ->
+-                            rows.getOrNull(picked)?.let { entry ->
+-                                val layer = Layer.fromRecipe(entry.source)
+-                                if (layer != null && model.add(layer)) {
+-                                    names.add(entry.title)
+-                                    changed(context)
+-                                } else notice(sr(R.string.sg_visual_layers_invalid))
+-                            }
+-                        }.create())
++            if (error != null || rows == null) {
++                noticeText = SafeGramRecipeShelfAccess.message(error ?: SafeRecipeShelf.Code.IO)
++                render(focusNotice = true)
++            } else if (rows.isEmpty()) {
++                noticeText = sr(R.string.sg_visual_layers_no_recipes)
++                render(focusNotice = true)
++            } else {
++                pendingRecipes = rows.toList()
++                render()
++                // Never open a chooser over a different fragment or after the user leaves.
++                startView.post {
++                    if (live(activity, startView) && visibleDialog == null) showPendingRecipes()
+                 }
+             }
++        }
++    }
++
++    private fun showPendingRecipes() {
++        val activity = parentActivity ?: return
++        val rows = pendingRecipes ?: return
++        if (busy || Build.VERSION.SDK_INT < 26 || model.layers().size >= VisualProfileLayers.MAX_LAYERS) return
++        if (chooseRows(activity, sr(R.string.sg_visual_layers_choose_recipe), rows.map { it.title }) { index ->
++                rows.getOrNull(index)?.let { entry ->
++                    val layer = Layer.fromRecipe(entry.source)
++                    if (layer != null && model.add(layer)) {
++                        names.add(entry.title)
++                        changed(activity)
++                    } else notice(sr(R.string.sg_visual_layers_invalid))
++                }
++            }) {
++            pendingRecipes = null
++            render()
+         }
+     }
+ 
+@@ -224,26 +306,20 @@
+             notice(sr(R.string.sg_visual_layers_no_values))
+             return
+         }
+-        showDialog(AlertDialog.Builder(context, resourceProvider)
+-            .setTitle(layerName(index))
+-            .setItems(requested.map { sf(R.string.sg_visual_layers_field_pick, title(it), value(layer.values[it])) }.toTypedArray()) { _, picked ->
+-                requested.getOrNull(picked)?.let { entry ->
+-                    body?.post { if (!isFinished) chooseValue(index, layer, entry) }
+-                }
+-            }.create())
++        chooseRows(context, layerName(index),
++            requested.map { sf(R.string.sg_visual_layers_field_pick, title(it), value(layer.values[it])) }) { picked ->
++            requested.getOrNull(picked)?.let { chooseValue(index, layer, it) }
++        }
+     }
+ 
+     private fun chooseValue(index: Int, layer: Layer, entry: Entry) {
+         val context = parentActivity ?: return
+         if (model.layers().getOrNull(index) !== layer) return
+         val choices = listOf<String?>(null) + entry.choices()
+-        showDialog(AlertDialog.Builder(context, resourceProvider)
+-            .setTitle(title(entry))
+-            .setItems(choices.map { it?.let(::value) ?: sr(R.string.sg_visual_layers_inherit) }.toTypedArray()) { _, picked ->
+-                if (picked in choices.indices && model.layers().getOrNull(index) === layer) {
+-                    if (model.replace(index, layer.withValue(entry, choices[picked]))) changed(context)
+-                }
+-            }.create())
++        chooseRows(context, title(entry), choices.map { it?.let(::value) ?: sr(R.string.sg_visual_layers_inherit) }) { picked ->
++            if (picked in choices.indices && model.layers().getOrNull(index) === layer &&
++                model.replace(index, layer.withValue(entry, choices[picked]))) changed(context)
++        }
+     }
+ 
+     private enum class LayerAction { HIGHER, LOWER, REMOVE }
+@@ -255,18 +331,52 @@
+         if (index < model.layers().lastIndex) actions += LayerAction.HIGHER to R.string.sg_visual_layers_raise
+         if (index > 0) actions += LayerAction.LOWER to R.string.sg_visual_layers_lower
+         actions += LayerAction.REMOVE to R.string.sg_visual_layers_remove
+-        showDialog(AlertDialog.Builder(context, resourceProvider)
+-            .setTitle(layerName(index))
+-            .setItems(actions.map { sr(it.second) }.toTypedArray()) { _, picked ->
+-                if (model.layers().getOrNull(index) !== layer) return@setItems
++        chooseRows(context, layerName(index), actions.map { sr(it.second) }) { picked ->
++                if (model.layers().getOrNull(index) !== layer) return@chooseRows
+                 when (actions.getOrNull(picked)?.first) {
+                     LayerAction.HIGHER -> if (model.move(index, 1)) swapNames(index, index + 1, context)
+                     LayerAction.LOWER -> if (model.move(index, -1)) swapNames(index, index - 1, context)
+                     LayerAction.REMOVE -> if (model.remove(index)) { names.removeAt(index); changed(context) }
+                     null -> Unit
+                 }
+-            }.create())
+-    }
++        }
++    }
++
++    /** AlertDialog scrolls this full-width list; Android's standard setItems rows are single-line. */
++    private fun chooseRows(activity: Activity, title: String, entries: List<String>, onSelect: (Int) -> Unit): Boolean {
++        val owner = body ?: return false
++        if (!live(activity, owner) || entries.isEmpty()) return false
++        val options = LinearLayout(activity).apply {
++            orientation = LinearLayout.VERTICAL
++            setPaddingRelative(AndroidUtilities.dp(18f), AndroidUtilities.dp(6f),
++                AndroidUtilities.dp(18f), AndroidUtilities.dp(12f))
++        }
++        lateinit var dialog: AlertDialog
++        entries.forEachIndexed { index, name ->
++            options.addView(visualButton(activity, name) {
++                if (live(activity, owner) && dialog.isShowing) {
++                    dialog.dismiss()
++                    owner.post { if (live(activity, owner)) onSelect(index) }
++                }
++            })
++        }
++        dialog = AlertDialog.Builder(activity, resourceProvider).setTitle(title)
++            .setView(options)
++            .setNegativeButton(sr(R.string.sg_visual_layers_cancel), null).create()
++        return showDialog(dialog) != null
++    }
++
++    private fun live(activity: Activity, owner: LinearLayout): Boolean =
++        body === owner && parentActivity === activity && owner.isAttachedToWindow &&
++            !isFinished && !isPaused() && isLastFragment && !activity.isFinishing && !activity.isDestroyed
++
++    private fun visualButton(context: Context, value: CharSequence, click: () -> Unit) =
++        button(context, value, click = click).apply {
++            setSingleLine(false)
++            gravity = Gravity.START or Gravity.CENTER_VERTICAL
++            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
++            minHeight = AndroidUtilities.dp(52f)
++        }
+ 
+     private fun swapNames(index: Int, other: Int, context: Context) {
+         val first = names[index]
+@@ -283,7 +393,9 @@
+ 
+     private fun reviewApply(undo: Boolean) {
+         val context = parentActivity ?: return
++        val owner = body ?: return
+         val baseline = review ?: return
++        if (!live(context, owner) || baseline.developerMode) return
+         val plan = (if (undo) model.undoPlan(baseline.state) else model.plan(baseline.state, selected)) ?: return
+         if (plan.blocked.isNotEmpty()) {
+             notice(sf(R.string.sg_visual_layers_blocked_named, plan.blocked.joinToString(", ", transform = ::title)))
+@@ -299,9 +411,13 @@
+         showDialog(AlertDialog.Builder(context, resourceProvider)
+             .setTitle(sr(if (undo) R.string.sg_visual_layers_undo else R.string.sg_visual_layers_review))
+             .setMessage(sr(R.string.sg_visual_layers_confirmation) + "\n\n" + lines)
++            .forceVerticalButtons()
+             .setNegativeButton(sr(R.string.sg_visual_layers_cancel), null)
+             .setPositiveButton(sr(if (undo) R.string.sg_visual_layers_undo else R.string.sg_visual_layers_apply)) { _, _ ->
+-                execute(context, baseline, plan)
++                if (live(context, owner)) {
++                    if (review === baseline) execute(context, baseline, plan)
++                    else notice(sr(R.string.sg_visual_layers_stale))
++                }
+             }.create())
+     }
+ 
+@@ -330,7 +446,7 @@
+ 
+     private fun updateCount() {
+         counts?.text = sf(R.string.sg_visual_layers_count, selected.size)
+-        reviewButton?.isEnabled = !busy && selected.isNotEmpty()
++        reviewButton?.isEnabled = !busy && review?.developerMode == false && selected.isNotEmpty()
+     }
+ 
+     private fun layerName(index: Int): String = sf(R.string.sg_visual_layers_layer, index + 1, names.getOrElse(index) { "" })
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_visual_layers_lifecycle.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="sg_visual_layers_overview">Layered appearance</string>
++    <string name="sg_visual_layers_android8">Opening local recipes requires Android 8 or newer.</string>
++    <string name="sg_visual_layers_recipes_ready">Choose a read recipe (%1$d)</string>
++    <string name="sg_visual_layers_return_changed">Appearance values or permissions changed while you were away. Review the updated preview before choosing changes.</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_visual_layers_lifecycle.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="sg_visual_layers_overview">Слой за слоем</string>
++    <string name="sg_visual_layers_android8">Открытие локальных рецептов доступно с Android 8.</string>
++    <string name="sg_visual_layers_recipes_ready">Выбрать из прочитанных рецептов (%1$d)</string>
++    <string name="sg_visual_layers_return_changed">Пока экран был закрыт, значения или разрешения изменились. Проверь обновлённый предпросмотр и выбери изменения заново.</string>
++</resources>
