@@ -1,0 +1,806 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceCompareDialog.kt b/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceCompareDialog.kt
+index 1c25c49..7cb32ae 100644
+--- a/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceCompareDialog.kt
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceCompareDialog.kt
+@@ -22,6 +22,8 @@ import io.safegram.SafeGramStrings.text as safeString
+ import io.safegram.appearance.AppearancePresetSession.Change
+ import io.safegram.appearance.AppearancePresetSession.Field
+ import io.safegram.appearance.AppearancePresetSession.Result
++import io.safegram.appearance.AppearanceProfile.LayoutDensity
++import io.safegram.navigation.SettingsLayout.Density
+ import org.telegram.messenger.AndroidUtilities
+ import org.telegram.messenger.R
+ import org.telegram.ui.ActionBar.ActionBar
+@@ -32,11 +34,17 @@ import org.telegram.ui.ActionBar.Theme
+ object AppearanceCompareDialog {
+     @JvmStatic fun show(parent: BaseFragment, title: String, preset: AppearanceProfile.Style): Boolean =
+         parent.presentFragment(AppearanceCompareActivity(title, preset))
++
++    @JvmStatic fun showLayout(parent: BaseFragment, title: String, radiusDp: Int, density: LayoutDensity): Boolean {
++        if (radiusDp !in 0..AppearanceProfile.Style.MAX_SECTION_RADIUS_DP) return false
++        return parent.presentFragment(AppearanceCompareActivity(title, null, radiusDp to density))
++    }
+ }
+ 
+ private class AppearanceCompareActivity(
+     private val profileTitle: String,
+-    private val preset: AppearanceProfile.Style,
++    private val preset: AppearanceProfile.Style?,
++    private val layoutOnly: Pair<Int, LayoutDensity>? = null,
+ ) : BaseFragment() {
+     private var session: AppearancePresetSession? = null
+     private var warning: String? = null
+@@ -44,7 +52,13 @@ private class AppearanceCompareActivity(
+     private var panel: ComparePanel? = null
+ 
+     override fun createView(context: Context): View {
+-        val model = session ?: AppearancePresetSession(AppearanceSettingsBridge.current(), preset).also { session = it }
++        val model = session ?: run {
++            val current = AppearanceSettingsBridge.current()
++            val desired = layoutOnly?.let { (radius, density) -> current.withLayout(radius, density) } ?: checkNotNull(preset)
++            (if (layoutOnly == null) AppearancePresetSession(current, desired)
++                else AppearancePresetSession(current, desired, setOf(Field.SECTION_RADIUS, Field.SETTINGS_DENSITY)))
++                .also { session = it }
++        }
+         actionBar.apply {
+             setTitle(safeString(R.string.sg_compare_title))
+             setBackButtonImage(R.drawable.ic_ab_back)
+@@ -116,6 +130,7 @@ private class AppearanceCompareActivity(
+     private inner class ComparePanel(context: Context, private val model: AppearancePresetSession) :
+         ScrollView(context), Theme.Colorable {
+         private val body = column(context)
++        private val sample = column(context)
+         private val notice = TextView(context).apply {
+             textSize = 14f
+             isFocusable = true
+@@ -177,6 +192,12 @@ private class AppearanceCompareActivity(
+                     body.addView(button(context, safeString(R.string.sg_compare_none)) { setAll(false) }, row(6))
+                 }
+                 changes.forEach { body.addView(changeCard(it, saved), row(12)) }
++                if (changes.any { it.field == Field.SECTION_RADIUS || it.field == Field.SETTINGS_DENSITY }) {
++                    body.addView(heading(context, safeString(R.string.sg_profile_layout_preview)), row(20))
++                    body.addView(copy(context, safeString(R.string.sg_profile_layout_preview_note), 13f), row(6))
++                    body.addView(sample, row(8))
++                    updateSample(saved)
++                }
+             }
+ 
+             if (saved) {
+@@ -220,6 +241,7 @@ private class AppearanceCompareActivity(
+                         textSize = 16f
+                         setTextColor(color(Theme.key_windowBackgroundWhiteBlackText))
+                         isChecked = change.selected
++                        isEnabled = change.applicable
+                         minHeight = dp(52)
+                         setPaddingRelative(0, dp(4), 0, dp(4))
+                         contentDescription = safeFormat(R.string.sg_compare_field_accessible, title, before, after)
+@@ -230,10 +252,12 @@ private class AppearanceCompareActivity(
+                             }
+                         }
+                     }
+-                    selectedBoxes[change.field] = box
++                    if (change.applicable) selectedBoxes[change.field] = box
+                     addView(box, row())
+-                    // The checkbox already speaks both values, avoiding duplicate stops.
+-                    values.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
++                    if (change.applicable) {
++                        // The checkbox already speaks both values, avoiding duplicate stops.
++                        values.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
++                    } else addView(copy(context, safeString(R.string.sg_profile_layout_unavailable), 13f), row(6))
+                 }
+                 addView(values, row(8))
+             }
+@@ -263,6 +287,54 @@ private class AppearanceCompareActivity(
+             val count = selectedBoxes.keys.count { model.selected(it) }
+             selection.text = safeFormat(R.string.sg_compare_count, count, selectedBoxes.size)
+             applyButton.isEnabled = count > 0
++            if (sample.parent === body) updateSample(false)
++        }
++
++        private fun updateSample(saved: Boolean) {
++            sample.removeAllViews()
++            val active = model.preview().associateBy { it.field }
++            val undo = if (saved) model.undoPreview().associateBy { it.field } else emptyMap()
++            fun value(field: Field, proposed: Boolean): String? {
++                val state = active[field] ?: return null
++                if (saved) {
++                    val applied = undo[field] ?: return state.beforeValue
++                    return if (proposed) applied.beforeValue else applied.afterValue
++                }
++                return if (proposed && state.selected) state.afterValue else state.beforeValue
++            }
++            val first = layoutCard(
++                safeString(if (saved) R.string.sg_compare_before else R.string.sg_compare_current),
++                value(Field.SECTION_RADIUS, false), value(Field.SETTINGS_DENSITY, false),
++            )
++            val second = layoutCard(
++                safeString(if (saved) R.string.sg_compare_after else R.string.sg_profile_layout_selection),
++                value(Field.SECTION_RADIUS, true), value(Field.SETTINGS_DENSITY, true),
++            )
++            sample.addView(AdaptiveValues(context, first, second), row())
++        }
++
++        private fun layoutCard(title: String, radius: String?, density: String?): View = column(context).apply {
++            val roundness = radius?.toIntOrNull()
++            val spacing = Density.values().firstOrNull { it.name == density }
++            addView(copy(context, title, 13f), row())
++            if (roundness == null || spacing == null) {
++                addView(copy(context, safeString(R.string.sg_compare_unknown), 14f), row(6))
++            } else {
++                val rows = column(context).apply {
++                    setPaddingRelative(dp(8), dp(3), dp(8), dp(3))
++                    background = round(color(Theme.key_windowBackgroundWhite), roundness)
++                    listOf(R.string.sg_profile_layout_sample_folders, R.string.sg_profile_layout_sample_chat).forEach { label ->
++                        addView(copy(context, safeString(label), 14f).apply {
++                            minHeight = dp(spacing.minRowDp)
++                            gravity = Gravity.CENTER_VERTICAL or Gravity.START
++                            setPaddingRelative(dp(7), dp(3), dp(7), dp(3))
++                        }, row())
++                    }
++                }
++                // Decorative mock rows are not controls; the heading and compared values remain spoken.
++                rows.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
++                addView(rows, row(6))
++            }
+         }
+     }
+ 
+@@ -300,19 +372,26 @@ private class AppearanceCompareActivity(
+         Field.HIDE_NAV_LABELS -> R.string.sg_profiles_hide_nav
+         Field.CHAT_HEADER_STYLE -> R.string.sg_profiles_header
+         Field.BOTTOM_NAV_STYLE -> R.string.sg_profiles_nav
++        Field.SECTION_RADIUS -> R.string.sg_profile_layout_radius
++        Field.SETTINGS_DENSITY -> R.string.sg_settings_layout_spacing
+     })
+ 
+-    private fun valueName(value: String): String = safeString(when (value) {
+-        "text" -> R.string.sg_folders_text
+-        "icon" -> R.string.sg_folders_icons
+-        "icon_text" -> R.string.sg_folders_both
+-        "all" -> R.string.sg_folders_all
+-        "unmuted" -> R.string.sg_folders_unmuted
+-        "hidden" -> R.string.sg_folders_hidden
+-        "on" -> R.string.sg_profiles_on
+-        "off" -> R.string.sg_profiles_off
+-        else -> R.string.sg_compare_unknown
+-    })
++    private fun valueName(value: String): String {
++        value.toIntOrNull()?.let { return safeFormat(R.string.sg_profile_layout_dp, it) }
++        return safeString(when (value) {
++            "text" -> R.string.sg_folders_text
++            "icon" -> R.string.sg_folders_icons
++            "icon_text" -> R.string.sg_folders_both
++            "all" -> R.string.sg_folders_all
++            "unmuted" -> R.string.sg_folders_unmuted
++            "hidden" -> R.string.sg_folders_hidden
++            "on" -> R.string.sg_profiles_on
++            "off" -> R.string.sg_profiles_off
++            "COMPACT" -> R.string.sg_settings_layout_compact
++            "COMFORTABLE" -> R.string.sg_settings_layout_comfortable
++            else -> R.string.sg_compare_unknown
++        })
++    }
+ 
+     private fun button(context: Context, label: String, onClick: (() -> Unit)? = null) = Button(context).apply {
+         text = label
+diff --git a/TMessagesProj/src/main/java/io/safegram/appearance/AppearancePresetSession.java b/TMessagesProj/src/main/java/io/safegram/appearance/AppearancePresetSession.java
+index 845bd15..935e45d 100644
+--- a/TMessagesProj/src/main/java/io/safegram/appearance/AppearancePresetSession.java
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/AppearancePresetSession.java
+@@ -11,7 +11,8 @@ import java.util.Set;
+ /** One local preview session; UI-thread confined. Contains no storage or account access. */
+ public final class AppearancePresetSession {
+     public enum Field {
+-        FOLDER_LABELS, FOLDER_COUNTS, CENTER_TITLE, HIDE_NAV_LABELS, CHAT_HEADER_STYLE, BOTTOM_NAV_STYLE
++        FOLDER_LABELS, FOLDER_COUNTS, CENTER_TITLE, HIDE_NAV_LABELS, CHAT_HEADER_STYLE, BOTTOM_NAV_STYLE,
++        SECTION_RADIUS, SETTINGS_DENSITY
+     }
+     public enum Write { APPLIED, UNCHANGED, STALE }
+     public enum Result { APPLIED, UNDONE, UNCHANGED, CONFLICT, STALE }
+@@ -26,13 +27,14 @@ public final class AppearancePresetSession {
+         public final String beforeValue;
+         public final String afterValue;
+         public final boolean selected;
+-        public final boolean changed;
++        public final boolean changed, applicable;
+         private Change(Field field, String before, String after, boolean selected) {
+             this.field = field;
+             beforeValue = before;
+             afterValue = after;
+-            changed = !before.equals(after);
+-            this.selected = selected;
++            changed = !before.equals(after) && !"unset".equals(after);
++            applicable = changed && !"unset".equals(before);
++            this.selected = selected && applicable;
+         }
+     }
+ 
+@@ -59,20 +61,29 @@ public final class AppearancePresetSession {
+ 
+     private AppearanceProfile.Style baseline;
+     private final AppearanceProfile.Style preset;
++    private final Set<Field> managed;
+     private EnumSet<Field> selected;
+     private long revision;
+     private Plan lastApplied;
+     private boolean writing;
+ 
+     public AppearancePresetSession(AppearanceProfile.Style baseline, AppearanceProfile.Style preset) {
++        this(baseline, preset, EnumSet.allOf(Field.class));
++    }
++
++    /** Built-in layout variants never acquire unrelated settings after a re-review. */
++    public AppearancePresetSession(AppearanceProfile.Style baseline, AppearanceProfile.Style preset, Set<Field> managed) {
+         this.baseline = Objects.requireNonNull(baseline);
+         this.preset = Objects.requireNonNull(preset);
++        this.managed = Collections.unmodifiableSet(managed.isEmpty() ? EnumSet.noneOf(Field.class) : EnumSet.copyOf(managed));
+         this.selected = differing(baseline, preset);
+     }
+ 
+     public List<Change> preview() {
+         ArrayList<Change> items = new ArrayList<>(Field.values().length);
+-        for (Field f : Field.values()) items.add(new Change(f, value(f, baseline), value(f, preset), selected(f)));
++        for (Field f : Field.values()) {
++            items.add(new Change(f, value(f, baseline), value(f, managed.contains(f) ? preset : baseline), selected(f)));
++        }
+         return Collections.unmodifiableList(items);
+     }
+ 
+@@ -90,7 +101,7 @@ public final class AppearancePresetSession {
+ 
+     public void setSelected(Field field, boolean enabled) {
+         Objects.requireNonNull(field);
+-        if (writing || value(field, baseline).equals(value(field, preset))) return;
++        if (writing || !managed.contains(field) || !canChange(field, baseline, preset)) return;
+         if (enabled ? selected.add(field) : selected.remove(field)) revision++;
+     }
+ 
+@@ -178,14 +189,19 @@ public final class AppearancePresetSession {
+         return plan != null && plan.owner == this && plan.revision == revision && (!plan.undo || lastApplied != null);
+     }
+ 
+-    private static EnumSet<Field> differing(AppearanceProfile.Style before, AppearanceProfile.Style after) {
++    private EnumSet<Field> differing(AppearanceProfile.Style before, AppearanceProfile.Style after) {
+         EnumSet<Field> fields = EnumSet.noneOf(Field.class);
+-        for (Field f : Field.values()) {
+-            if (!value(f, before).equals(value(f, after))) fields.add(f);
++        for (Field f : managed) {
++            if (canChange(f, before, after)) fields.add(f);
+         }
+         return fields;
+     }
+ 
++    private static boolean canChange(Field field, AppearanceProfile.Style before, AppearanceProfile.Style after) {
++        String from = value(field, before), to = value(field, after);
++        return !"unset".equals(from) && !"unset".equals(to) && !from.equals(to);
++    }
++
+     private static AppearanceProfile.Style overlay(AppearanceProfile.Style a, AppearanceProfile.Style b, Set<Field> changed) {
+         return new AppearanceProfile.Style(
+             changed.contains(Field.FOLDER_LABELS) ? b.labels : a.labels,
+@@ -193,7 +209,9 @@ public final class AppearancePresetSession {
+             changed.contains(Field.CENTER_TITLE) ? b.centerTitle : a.centerTitle,
+             changed.contains(Field.HIDE_NAV_LABELS) ? b.hideNavigationLabels : a.hideNavigationLabels,
+             changed.contains(Field.CHAT_HEADER_STYLE) ? b.modernChatHeader : a.modernChatHeader,
+-            changed.contains(Field.BOTTOM_NAV_STYLE) ? b.modernBottomNavigation : a.modernBottomNavigation);
++            changed.contains(Field.BOTTOM_NAV_STYLE) ? b.modernBottomNavigation : a.modernBottomNavigation,
++            changed.contains(Field.SECTION_RADIUS) ? b.sectionRadiusDp : a.sectionRadiusDp,
++            changed.contains(Field.SETTINGS_DENSITY) ? b.settingsDensity : a.settingsDensity);
+     }
+ 
+     private static String value(Field field, AppearanceProfile.Style s) {
+@@ -216,6 +234,9 @@ public final class AppearancePresetSession {
+             case HIDE_NAV_LABELS: return s.hideNavigationLabels ? "on" : "off";
+             case CHAT_HEADER_STYLE: return s.modernChatHeader ? "on" : "off";
+             case BOTTOM_NAV_STYLE: return s.modernBottomNavigation ? "on" : "off";
++            case SECTION_RADIUS: return s.sectionRadiusDp == null ? "unset" : s.sectionRadiusDp.toString();
++            case SETTINGS_DENSITY:
++                return s.settingsDensity == null ? "unset" : s.settingsDensity.name();
+             default: throw new AssertionError(field);
+         }
+     }
+diff --git a/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceProfile.java b/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceProfile.java
+index ea3725e..e8a1cda 100644
+--- a/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceProfile.java
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceProfile.java
+@@ -8,6 +8,7 @@ import java.util.Objects;
+ /** Only local display preferences. No preference keys or account objects are accepted. */
+ public final class AppearanceProfile {
+     public static final int MAX_NAME_CODE_POINTS = 32;
++    public enum LayoutDensity { COMPACT, COMFORTABLE }
+ 
+     public final String name;
+     public final Style style;
+@@ -63,21 +64,47 @@ public final class AppearanceProfile {
+     @Override public int hashCode() { return Objects.hash(name, style); }
+ 
+     public static final class Style {
++        public static final int MAX_SECTION_RADIUS_DP = 28;
+         public final FolderStyleDraft.Labels labels;
+         public final FolderStyleDraft.Counts counts;
+         public final boolean centerTitle;
+         public final boolean hideNavigationLabels;
+         public final boolean modernChatHeader;
+         public final boolean modernBottomNavigation;
++        /** Null: profile does not manage the field, or live value cannot be represented reversibly. */
++        public final Integer sectionRadiusDp;
++        public final LayoutDensity settingsDensity;
+ 
+         public Style(FolderStyleDraft.Labels labels, FolderStyleDraft.Counts counts, boolean centerTitle,
+                 boolean hideNavigationLabels, boolean modernChatHeader, boolean modernBottomNavigation) {
++            this(labels, counts, centerTitle, hideNavigationLabels, modernChatHeader, modernBottomNavigation, null, null);
++        }
++
++        public Style(FolderStyleDraft.Labels labels, FolderStyleDraft.Counts counts, boolean centerTitle,
++                boolean hideNavigationLabels, boolean modernChatHeader, boolean modernBottomNavigation,
++                Integer sectionRadiusDp, LayoutDensity settingsDensity) {
+             this.labels = Objects.requireNonNull(labels);
+             this.counts = Objects.requireNonNull(counts);
+             this.centerTitle = centerTitle;
+             this.hideNavigationLabels = hideNavigationLabels;
+             this.modernChatHeader = modernChatHeader;
+             this.modernBottomNavigation = modernBottomNavigation;
++            if (sectionRadiusDp != null && (sectionRadiusDp < 0 || sectionRadiusDp > MAX_SECTION_RADIUS_DP)) {
++                throw new IllegalArgumentException("section radius");
++            }
++            this.sectionRadiusDp = sectionRadiusDp;
++            this.settingsDensity = settingsDensity;
++        }
++
++        public Style withLayout(Integer radiusDp, LayoutDensity density) {
++            return new Style(labels, counts, centerTitle, hideNavigationLabels, modernChatHeader,
++                modernBottomNavigation, radiusDp, density);
++        }
++
++        /** Do not round a legacy/custom fractional setting: that would make undo lossy. */
++        public static Integer reversibleRadius(float raw) {
++            return Float.isFinite(raw) && raw >= 0 && raw <= MAX_SECTION_RADIUS_DP && raw == (int) raw
++                ? (int) raw : null;
+         }
+ 
+         @Override public boolean equals(Object other) {
+@@ -85,11 +112,13 @@ public final class AppearanceProfile {
+             Style s = (Style) other;
+             return labels == s.labels && counts == s.counts && centerTitle == s.centerTitle
+                 && hideNavigationLabels == s.hideNavigationLabels && modernChatHeader == s.modernChatHeader
+-                && modernBottomNavigation == s.modernBottomNavigation;
++                && modernBottomNavigation == s.modernBottomNavigation
++                && Objects.equals(sectionRadiusDp, s.sectionRadiusDp) && settingsDensity == s.settingsDensity;
+         }
+ 
+         @Override public int hashCode() {
+-            return Objects.hash(labels, counts, centerTitle, hideNavigationLabels, modernChatHeader, modernBottomNavigation);
++            return Objects.hash(labels, counts, centerTitle, hideNavigationLabels, modernChatHeader, modernBottomNavigation,
++                sectionRadiusDp, settingsDensity);
+         }
+     }
+ }
+diff --git a/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceProfileCodec.java b/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceProfileCodec.java
+index af56082..51e53da 100644
+--- a/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceProfileCodec.java
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceProfileCodec.java
+@@ -1,6 +1,8 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ package io.safegram.appearance;
+ 
++import io.safegram.appearance.AppearanceProfile.LayoutDensity;
++
+ import java.io.ByteArrayOutputStream;
+ import java.io.IOException;
+ import java.io.InputStream;
+@@ -19,15 +21,23 @@ public final class AppearanceProfileCodec {
+     public static final int MAX_PROFILES = 12;
+     public static final int MAX_BYTES = 4096;
+     public static final String FILE_EXTENSION = ".sgappearance";
+-    private static final String HEADER = "safegram-appearance-v1";
+-    private static final int RECORD_LINES = 7;
++    private static final String LEGACY_HEADER = "safegram-appearance-v1";
++    private static final String HEADER = "safegram-appearance-v2";
++    private static final int LEGACY_RECORD_LINES = 7;
++    private static final int RECORD_LINES = 9;
++    private static final String KEEP = "keep";
+ 
+     private AppearanceProfileCodec() {}
+ 
+     public static byte[] encode(List<AppearanceProfile> profiles) {
+         if (profiles == null || profiles.isEmpty() || profiles.size() > MAX_PROFILES) throw bad("count");
+         Set<String> names = new HashSet<>();
+-        StringBuilder output = new StringBuilder(HEADER).append('\n');
++        boolean layoutIncluded = false;
++        for (AppearanceProfile p : profiles) {
++            if (p == null) throw bad("profile");
++            layoutIncluded |= p.style.sectionRadiusDp != null || p.style.settingsDensity != null;
++        }
++        StringBuilder output = new StringBuilder(layoutIncluded ? HEADER : LEGACY_HEADER).append('\n');
+         for (AppearanceProfile p : profiles) {
+             if (p == null || !names.add(AppearanceProfile.key(p.name))) throw bad("duplicate name");
+             AppearanceProfile.Style s = p.style;
+@@ -38,6 +48,10 @@ public final class AppearanceProfileCodec {
+                 .append("hide_nav_labels=").append(bit(s.hideNavigationLabels)).append('\n')
+                 .append("modern_chat_header=").append(bit(s.modernChatHeader)).append('\n')
+                 .append("modern_bottom_nav=").append(bit(s.modernBottomNavigation)).append('\n');
++            if (layoutIncluded) {
++                output.append("section_radius=").append(s.sectionRadiusDp == null ? KEEP : s.sectionRadiusDp).append('\n')
++                    .append("settings_density=").append(writeDensity(s.settingsDensity)).append('\n');
++            }
+         }
+         byte[] bytes = output.toString().getBytes(StandardCharsets.UTF_8);
+         if (bytes.length > MAX_BYTES) throw bad("size");
+@@ -72,23 +86,53 @@ public final class AppearanceProfileCodec {
+         if (normalized.indexOf('\r') >= 0 || normalized.indexOf('\0') >= 0) throw bad("line ending");
+         if (normalized.endsWith("\n")) normalized = normalized.substring(0, normalized.length() - 1);
+         String[] lines = normalized.split("\n", -1);
+-        if (!HEADER.equals(lines[0])) throw bad("version");
++        boolean legacy = LEGACY_HEADER.equals(lines[0]);
++        if (!legacy && !HEADER.equals(lines[0])) throw bad("version");
++        int recordLines = legacy ? LEGACY_RECORD_LINES : RECORD_LINES;
+         int size = lines.length - 1;
+-        if (size == 0 || size % RECORD_LINES != 0 || size / RECORD_LINES > MAX_PROFILES) throw bad("count");
++        if (size == 0 || size % recordLines != 0 || size / recordLines > MAX_PROFILES) throw bad("count");
+         Set<String> names = new HashSet<>();
+-        ArrayList<AppearanceProfile> decoded = new ArrayList<>(size / RECORD_LINES);
+-        for (int i = 1; i < lines.length; i += RECORD_LINES) {
++        ArrayList<AppearanceProfile> decoded = new ArrayList<>(size / recordLines);
++        for (int i = 1; i < lines.length; i += recordLines) {
+             AppearanceProfile p = new AppearanceProfile(field(lines[i], "name"),
+                 new AppearanceProfile.Style(labels(field(lines[i + 1], "folder_labels")),
+                     counts(field(lines[i + 2], "folder_counts")),
+                     bool(field(lines[i + 3], "center_title")), bool(field(lines[i + 4], "hide_nav_labels")),
+-                    bool(field(lines[i + 5], "modern_chat_header")), bool(field(lines[i + 6], "modern_bottom_nav"))));
++                    bool(field(lines[i + 5], "modern_chat_header")), bool(field(lines[i + 6], "modern_bottom_nav")),
++                    legacy ? null : radius(field(lines[i + 7], "section_radius")),
++                    legacy ? null : density(field(lines[i + 8], "settings_density"))));
+             if (!names.add(AppearanceProfile.key(p.name))) throw bad("duplicate name");
+             decoded.add(p);
+         }
+         return Collections.unmodifiableList(decoded);
+     }
+ 
++    private static Integer radius(String value) {
++        if (KEEP.equals(value)) return null;
++        if (!value.matches("0|[1-9][0-9]?")) throw bad("radius");
++        int radius = Integer.parseInt(value);
++        if (radius > AppearanceProfile.Style.MAX_SECTION_RADIUS_DP) throw bad("radius");
++        return radius;
++    }
++
++    private static LayoutDensity density(String value) {
++        switch (value) {
++            case KEEP: return null;
++            case "compact": return LayoutDensity.COMPACT;
++            case "comfortable": return LayoutDensity.COMFORTABLE;
++            default: throw bad("density");
++        }
++    }
++
++    private static String writeDensity(LayoutDensity density) {
++        if (density == null) return KEEP;
++        switch (density) {
++            case COMPACT: return "compact";
++            case COMFORTABLE: return "comfortable";
++            default: throw bad("density");
++        }
++    }
++
+     private static String field(String line, String key) {
+         String prefix = key + "=";
+         if (!line.startsWith(prefix)) throw bad("field");
+diff --git a/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceProfilesActivity.java b/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceProfilesActivity.java
+index 55ddd33..cb287df 100644
+--- a/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceProfilesActivity.java
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceProfilesActivity.java
+@@ -16,6 +16,7 @@ import android.widget.LinearLayout;
+ import android.widget.ScrollView;
+ import android.widget.TextView;
+ import io.safegram.SafeGramStrings;
++import io.safegram.appearance.AppearanceProfile.LayoutDensity;
+ import org.telegram.messenger.AndroidUtilities;
+ import org.telegram.messenger.R;
+ import org.telegram.messenger.Utilities;
+@@ -64,6 +65,11 @@ public final class AppearanceProfilesActivity extends BaseFragment {
+         if (body == null || isFinished) return;
+         body.removeAllViews();
+         paragraph(R.string.sg_profiles_explanation);
++        paragraph(R.string.sg_profile_layout_builtins);
++        button(R.string.sg_profile_layout_soft, () -> AppearanceCompareDialog.showLayout(this,
++            text(R.string.sg_profile_layout_soft), 24, LayoutDensity.COMFORTABLE));
++        button(R.string.sg_profile_layout_compact, () -> AppearanceCompareDialog.showLayout(this,
++            text(R.string.sg_profile_layout_compact), 16, LayoutDensity.COMPACT));
+         final List<AppearanceProfile> profiles;
+         try { profiles = store.list(); }
+         catch (RuntimeException ex) {
+@@ -159,7 +165,7 @@ public final class AppearanceProfilesActivity extends BaseFragment {
+ 
+     private void confirmExport(List<AppearanceProfile> snapshot) {
+         showDialog(dialog().setTitle(text(R.string.sg_profiles_export))
+-            .setMessage(text(R.string.sg_profiles_export_detail))
++            .setMessage(text(R.string.sg_profile_layout_export))
+             .setNegativeButton(text(R.string.sg_folders_cancel), null)
+             .setPositiveButton(text(R.string.sg_profiles_choose_file),
+                 (d, w) -> openPicker(WRITE_BACKUP, AppearanceProfileCodec.encode(snapshot))).create());
+@@ -272,6 +278,15 @@ public final class AppearanceProfilesActivity extends BaseFragment {
+         append(lines, R.string.sg_profiles_hide_nav, state(chosen.hideNavigationLabels), current == null ? 0 : state(current.hideNavigationLabels));
+         append(lines, R.string.sg_profiles_header, state(chosen.modernChatHeader), current == null ? 0 : state(current.modernChatHeader));
+         append(lines, R.string.sg_profiles_nav, state(chosen.modernBottomNavigation), current == null ? 0 : state(current.modernBottomNavigation));
++        if (chosen.sectionRadiusDp != null && (current == null || !chosen.sectionRadiusDp.equals(current.sectionRadiusDp))) {
++            lines.add(SafeGramStrings.format(R.string.sg_profiles_field, text(R.string.sg_profile_layout_radius),
++                SafeGramStrings.format(R.string.sg_profile_layout_dp, chosen.sectionRadiusDp)));
++        }
++        if (chosen.settingsDensity != null && (current == null || chosen.settingsDensity != current.settingsDensity)) {
++            lines.add(SafeGramStrings.format(R.string.sg_profiles_field, text(R.string.sg_settings_layout_spacing),
++                text(chosen.settingsDensity == LayoutDensity.COMPACT ? R.string.sg_settings_layout_compact
++                    : R.string.sg_settings_layout_comfortable)));
++        }
+         return String.join("\n", lines);
+     }
+ 
+diff --git a/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceSettingsBridge.java b/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceSettingsBridge.java
+index 46c2a29..a1f854a 100644
+--- a/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceSettingsBridge.java
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/AppearanceSettingsBridge.java
+@@ -8,6 +8,10 @@ import com.exteragram.messenger.ExteraConfig;
+ import com.exteragram.messenger.TabCounterMode;
+ import com.exteragram.messenger.TabIconsMode;
+ import com.exteragram.messenger.utils.folders.FolderCounters;
++import io.safegram.navigation.SettingsLayout;
++import io.safegram.navigation.SettingsLayoutPreferences;
++import java.util.Objects;
++import org.telegram.messenger.ApplicationLoader;
+ import org.telegram.messenger.NotificationCenter;
+ 
+ /** Typed adapter for settings screens, not exposed to plugins. No generic preference getter. */
+@@ -33,11 +37,14 @@ public final class AppearanceSettingsBridge {
+ 
+     public static AppearanceProfile.Style current() {
+         requireMainThread();
++        SettingsLayout.Snapshot layout = layout().snapshot();
+         return new AppearanceProfile.Style(
+             FolderStyleDraft.Labels.valueOf(ExteraConfig.getTabIcons().name()),
+             FolderStyleDraft.Counts.valueOf(ExteraConfig.getTabCounterMode().name()),
+             ExteraConfig.getCenterTitle(), ExteraConfig.getHideNavigationBarLabels(),
+-            ExteraConfig.getNewChatHeaderStyle(), ExteraConfig.getNewNavigationBarStyle());
++            ExteraConfig.getNewChatHeaderStyle(), ExteraConfig.getNewNavigationBarStyle(),
++            AppearanceProfile.Style.reversibleRadius(ExteraConfig.getSectionRadius()),
++            layout.editable ? AppearanceProfile.LayoutDensity.valueOf(layout.density.name()) : null);
+     }
+ 
+     /** Use only after user reviews changes. The callback refreshes already visible screens. */
+@@ -45,7 +52,26 @@ public final class AppearanceSettingsBridge {
+             int currentAccount, Runnable refreshExistingViews) {
+         AppearanceProfile.Style live = current();
+         if (!live.equals(reviewedCurrent)) return Apply.STALE;
++        // A null field is keep, not factory reset. Never write a field whose prior value
++        // cannot be represented exactly (unsupported storage or legacy fractional radius).
++        if ((requested.sectionRadiusDp != null && live.sectionRadiusDp == null)
++                || (requested.settingsDensity != null && live.settingsDensity == null)) return Apply.STALE;
++        requested = requested.withLayout(
++            requested.sectionRadiusDp == null ? live.sectionRadiusDp : requested.sectionRadiusDp,
++            requested.settingsDensity == null ? live.settingsDensity : requested.settingsDensity);
+         if (live.equals(requested)) return Apply.UNCHANGED;
++        if (requested.settingsDensity != live.settingsDensity) {
++            SettingsLayout store = layout();
++            SettingsLayout.Draft draft = store.draft();
++            // Save only density; the same draft carries the exact live groups and pinned visibility.
++            if (!draft.snapshot().editable || !draft.snapshot().density.name().equals(live.settingsDensity.name())
++                    || !draft.setDensity(SettingsLayout.Density.valueOf(requested.settingsDensity.name())) || store.save(draft) != SettingsLayout.Result.SAVED) {
++                return Apply.STALE;
++            }
++        }
++        if (!Objects.equals(requested.sectionRadiusDp, live.sectionRadiusDp)) {
++            ExteraConfig.setSectionRadius(requested.sectionRadiusDp.floatValue());
++        }
+         if (requested.labels != live.labels) ExteraConfig.setTabIcons(TabIconsMode.valueOf(requested.labels.name()));
+         if (requested.counts != live.counts) ExteraConfig.setTabCounterMode(TabCounterMode.valueOf(requested.counts.name()));
+         if (requested.centerTitle != live.centerTitle) ExteraConfig.setCenterTitle(requested.centerTitle);
+@@ -60,6 +86,10 @@ public final class AppearanceSettingsBridge {
+         return Apply.APPLIED;
+     }
+ 
++    private static SettingsLayout layout() {
++        return SettingsLayoutPreferences.open(ApplicationLoader.applicationContext);
++    }
++
+     private static void requireMainThread() {
+         if (Looper.myLooper() != Looper.getMainLooper()) throw new IllegalStateException("settings thread");
+     }
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_profile_layout.xml b/TMessagesProj/src/main/res/values-ru/safegram_profile_layout.xml
+new file mode 100644
+index 0000000..8c966ff
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_profile_layout.xml
+@@ -0,0 +1,14 @@
++<resources>
++    <string name="sg_profile_layout_builtins">Пресеты скругления и плотности</string>
++    <string name="sg_profile_layout_soft">Мягкое оформление · 24 dp</string>
++    <string name="sg_profile_layout_compact">Компактное оформление · 16 dp</string>
++    <string name="sg_profile_layout_preview">Предпросмотр оформления</string>
++    <string name="sg_profile_layout_preview_note">Пример строк настроек. Применятся только выбранные изменения.</string>
++    <string name="sg_profile_layout_radius">Скругление разделов</string>
++    <string name="sg_profile_layout_dp">%1$d dp</string>
++    <string name="sg_profile_layout_unavailable">Текущее значение нельзя восстановить точно, поэтому этот параметр не изменится.</string>
++    <string name="sg_profile_layout_selection">С выбранными изменениями</string>
++    <string name="sg_profile_layout_sample_folders">Папки чатов</string>
++    <string name="sg_profile_layout_sample_chat">Настройки чатов</string>
++    <string name="sg_profile_layout_export">В файл попадут названия профилей и их визуальные настройки. Сообщения и данные аккаунта не экспортируются.</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values/safegram_profile_layout.xml b/TMessagesProj/src/main/res/values/safegram_profile_layout.xml
+new file mode 100644
+index 0000000..b66d196
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_profile_layout.xml
+@@ -0,0 +1,14 @@
++<resources>
++    <string name="sg_profile_layout_builtins">Corner and spacing presets</string>
++    <string name="sg_profile_layout_soft">Soft layout · 24 dp</string>
++    <string name="sg_profile_layout_compact">Compact layout · 16 dp</string>
++    <string name="sg_profile_layout_preview">Layout preview</string>
++    <string name="sg_profile_layout_preview_note">Mock settings rows. Only the changes you select are applied.</string>
++    <string name="sg_profile_layout_radius">Section corner radius</string>
++    <string name="sg_profile_layout_dp">%1$d dp</string>
++    <string name="sg_profile_layout_unavailable">The current value cannot be restored exactly, so this setting will not change.</string>
++    <string name="sg_profile_layout_selection">With selected changes</string>
++    <string name="sg_profile_layout_sample_folders">Chat folders</string>
++    <string name="sg_profile_layout_sample_chat">Chat settings</string>
++    <string name="sg_profile_layout_export">The file contains profile names and their selected visual settings. It does not include messages or account data.</string>
++</resources>
+diff --git a/Tools/safegram/AppearanceLayoutProfileTest.java b/Tools/safegram/AppearanceLayoutProfileTest.java
+new file mode 100644
+index 0000000..235f220
+--- /dev/null
++++ b/Tools/safegram/AppearanceLayoutProfileTest.java
+@@ -0,0 +1,113 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++import io.safegram.appearance.AppearanceProfile;
++import io.safegram.appearance.AppearanceProfile.Style;
++import io.safegram.appearance.AppearanceProfileCodec;
++import io.safegram.appearance.AppearancePresetSession;
++import io.safegram.appearance.AppearancePresetSession.Field;
++import io.safegram.appearance.AppearancePresetSession.Result;
++import io.safegram.appearance.AppearancePresetSession.Write;
++import io.safegram.appearance.FolderStyleDraft.Counts;
++import io.safegram.appearance.FolderStyleDraft.Labels;
++import io.safegram.appearance.AppearanceProfile.LayoutDensity;
++import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Set;
++
++public final class AppearanceLayoutProfileTest {
++    private static final Style LEGACY = new Style(Labels.TITLES_ONLY, Counts.ALL, false, false, false, false);
++    private static final Style LIVE = LEGACY.withLayout(18, LayoutDensity.COMPACT);
++    private static final Style SOFT = LIVE.withLayout(24, LayoutDensity.COMFORTABLE);
++    private static final Set<Field> LAYOUT = Set.of(Field.SECTION_RADIUS, Field.SETTINGS_DENSITY);
++    private static int checked;
++
++    public static void main(String[] args) {
++        check(Style.reversibleRadius(0f) == 0 && Style.reversibleRadius(28f) == 28);
++        for (float invalid : new float[]{-1f, 29f, 16.75f, Float.NaN, Float.POSITIVE_INFINITY}) {
++            check(Style.reversibleRadius(invalid) == null);
++        }
++        rejects(() -> LIVE.withLayout(-1, LayoutDensity.COMPACT));
++        rejects(() -> LIVE.withLayout(29, LayoutDensity.COMPACT));
++        var first = new AppearanceProfile("Старый", LEGACY);
++        var second = new AppearanceProfile("Мягкий", SOFT);
++        byte[] old = AppearanceProfileCodec.encode(List.of(first));
++        check(new String(old, StandardCharsets.UTF_8).startsWith("safegram-appearance-v1\n"));
++        check(AppearanceProfileCodec.decode(old).equals(List.of(first)));
++        byte[] fresh = AppearanceProfileCodec.encode(List.of(first, second));
++        String text = new String(fresh, StandardCharsets.UTF_8);
++        check(text.startsWith("safegram-appearance-v2\n"));
++        check(text.contains("section_radius=keep\nsettings_density=keep\n"));
++        check(text.contains("section_radius=24\nsettings_density=comfortable\n"));
++        check(AppearanceProfileCodec.decode(fresh).equals(List.of(first, second)));
++        for (String broken : List.of(text.replace("radius=24", "radius=29"), text.replace("radius=24", "radius=-1"),
++            text.replace("radius=24", "radius=024"), text.replace("radius=24", "radius=24.1"),
++            text.replace("density=comfortable", "density=wide"), text.replace("appearance-v2", "appearance-v3"),
++            text.replace("settings_density=keep\n", ""), text.replace("settings_density=comfortable", "account=comfortable"))) {
++            rejects(() -> AppearanceProfileCodec.decode(broken.getBytes(StandardCharsets.UTF_8)));
++        }
++        ArrayList<AppearanceProfile> max = new ArrayList<>();
++        for (int i = 0; i < AppearanceProfileCodec.MAX_PROFILES; i++) {
++            max.add(new AppearanceProfile("𠀀".repeat(30) + i, SOFT));
++        }
++        check(AppearanceProfileCodec.decode(AppearanceProfileCodec.encode(max)).equals(max));
++
++        var oldPlan = new AppearancePresetSession(LIVE, LEGACY).plan(LIVE);
++        check(oldPlan.changedFields.isEmpty() && oldPlan.requested.equals(LIVE));
++        Style unsupported = LIVE.withLayout(null, null);
++        var locked = new AppearancePresetSession(unsupported, SOFT, LAYOUT);
++        check(locked.preview().stream().filter(c -> c.changed && !c.applicable).count() == 2);
++        locked.setSelected(Field.SECTION_RADIUS, true);
++        locked.setSelected(Field.SETTINGS_DENSITY, true);
++        check(locked.plan(unsupported).changedFields.isEmpty());
++
++        var model = new AppearancePresetSession(LIVE, SOFT, LAYOUT);
++        MutableWriter writer = new MutableWriter(LIVE);
++        var plan = model.plan(writer.current);
++        check(plan.changedFields.equals(LAYOUT) && model.execute(plan, writer::write) == Result.APPLIED);
++        check(writer.current.equals(SOFT) && model.hasUndo());
++        // A real manual radius change is neither the saved before nor the applied value.
++        writer.current = SOFT.withLayout(20, LayoutDensity.COMFORTABLE);
++        var conflicting = model.undoPlan(writer.current);
++        check(conflicting.conflicts.equals(Set.of(Field.SECTION_RADIUS)));
++        check(model.execute(conflicting, writer::write) == Result.CONFLICT && writer.current.sectionRadiusDp == 20
++            && writer.current.settingsDensity == LayoutDensity.COMFORTABLE);
++        // Apply no defaults or unrelated writes when the underlying setting requires a safe existing value.
++        writer.current = SOFT.withLayout(null, LayoutDensity.COMFORTABLE);
++        check(model.execute(model.undoPlan(writer.current), writer::write) == Result.CONFLICT);
++        // Manual edit to an unrelated existing choice is retained when undo of layout is possible.
++        writer.current = new Style(Labels.ICONS_ONLY, Counts.ALL, true, false, false, false, 24, LayoutDensity.COMFORTABLE);
++        var undo = model.undoPlan(writer.current);
++        check(undo.changedFields.equals(LAYOUT));
++        check(model.execute(undo, writer::write) == Result.UNDONE && !model.hasUndo());
++        check(writer.current.labels == Labels.ICONS_ONLY && writer.current.centerTitle && writer.current.sectionRadiusDp == 18
++            && writer.current.settingsDensity == LayoutDensity.COMPACT);
++        model.reviewCurrent(writer.current);
++        check(model.preview().stream().noneMatch(c -> c.field == Field.CENTER_TITLE && c.changed));
++        model.setSelected(Field.CENTER_TITLE, true);
++        check(!model.plan(writer.current).changedFields.contains(Field.CENTER_TITLE));
++
++        var single = new AppearancePresetSession(LIVE, SOFT, LAYOUT);
++        single.setSelected(Field.SETTINGS_DENSITY, false);
++        check(single.plan(LIVE).changedFields.equals(Set.of(Field.SECTION_RADIUS)));
++        check(single.plan(LIVE).requested.settingsDensity == LayoutDensity.COMPACT);
++        System.out.println("AppearanceLayoutProfile: " + checked + " checks passed, including handmade changes between Apply and Undo");
++    }
++
++    private static void rejects(Runnable action) {
++        try { action.run(); throw new AssertionError("invalid layout accepted"); }
++        catch (IllegalArgumentException expected) { checked++; }
++    }
++
++    private static void check(boolean ok) { if (!ok) throw new AssertionError("check " + checked); checked++; }
++
++    private static final class MutableWriter {
++        Style current;
++        MutableWriter(Style initial) { current = initial; }
++        Write write(Style expected, Style wanted) {
++            if (!current.equals(expected)) return Write.STALE;
++            if (current.equals(wanted)) return Write.UNCHANGED;
++            current = wanted;
++            return Write.APPLIED;
++        }
++    }
++}
+diff --git a/Tools/safegram/AppearancePresetSessionTest.java b/Tools/safegram/AppearancePresetSessionTest.java
+index 47f5244..06d6dad 100644
+--- a/Tools/safegram/AppearancePresetSessionTest.java
++++ b/Tools/safegram/AppearancePresetSessionTest.java
+@@ -20,7 +20,8 @@ public final class AppearancePresetSessionTest {
+ 
+     public static void main(String[] unused) {
+         AppearancePresetSession session = new AppearancePresetSession(START, TARGET);
+-        check(session.preview().size() == 6);
++        check(session.preview().size() == Field.values().length);
++        check(session.preview().stream().filter(c -> c.changed).count() == 6);
+         check(session.preview().get(0).beforeValue.equals("text"));
+         check(session.preview().get(0).afterValue.equals("icon"));
+         check(session.undoPreview().isEmpty() && session.undoPlan(START) == null);
+@@ -92,15 +93,15 @@ public final class AppearancePresetSessionTest {
+             var p = s.plan(live);
+             boolean anyConflicts = false;
+             for (Field field : fields) {
+-                boolean conflictField = s.selected(field) && !value(live, field).equals(value(target, field))
+-                    && !value(live, field).equals(value(start, field));
++                boolean conflictField = s.selected(field) && !java.util.Objects.equals(value(live, field), value(target, field))
++                    && !java.util.Objects.equals(value(live, field), value(start, field));
+                 check(p.conflicts.contains(field) == conflictField);
+                 anyConflicts |= conflictField;
+             }
+             check(p.expected.equals(live));
+             for (Field field : fields) {
+                 Object want = anyConflicts || !s.selected(field) ? value(live, field) : value(target, field);
+-                check(want.equals(value(p.requested, field)));
++                check(java.util.Objects.equals(want, value(p.requested, field)));
+             }
+             scenarios++;
+         }
+@@ -115,6 +116,8 @@ public final class AppearancePresetSessionTest {
+             case HIDE_NAV_LABELS: return style.hideNavigationLabels;
+             case CHAT_HEADER_STYLE: return style.modernChatHeader;
+             case BOTTOM_NAV_STYLE: return style.modernBottomNavigation;
++            case SECTION_RADIUS: return style.sectionRadiusDp;
++            case SETTINGS_DENSITY: return style.settingsDensity;
+             default: throw new AssertionError(field);
+         }
+     }

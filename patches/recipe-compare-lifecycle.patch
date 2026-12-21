@@ -1,0 +1,241 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeCompareActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeCompareActivity.kt
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeCompareActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/recipe/SafeGramRecipeCompareActivity.kt
+@@ -18,7 +18,9 @@
+     private var after: SafeRecipeShelf.Entry? = null
+     private var report: SafeRecipeReviewDiff.Result? = null
+     private var filter = SafeGramRecipeCompareFilter.ALL
+-    private var busy = false
++    private var pendingCompare: Any? = null
++    private val busy get() = pendingCompare != null
++    private var renderOnResume = false
+     private var status: String? = null
+ 
+     override fun createView(context: Context): View = page(context, R.string.SafeGramRecipeCompareTitle) {
+@@ -26,9 +28,39 @@
+         render()
+     }
+ 
++    override fun onResume() {
++        super.onResume()
++        if (renderOnResume) render()
++    }
++
++    override fun onPause() {
++        discardPendingCompare()
++        super.onPause()
++    }
++
+     override fun clearViews() {
++        discardPendingCompare()
+         body = null
+         super.clearViews()
++    }
++
++    override fun onBackPressed(invoked: Boolean): Boolean {
++        if (invoked && !active() || !super.onBackPressed(invoked)) return false
++        if (invoked) discardPendingCompare()
++        return true
++    }
++
++    private fun active(): Boolean {
++        val activity = parentActivity ?: return false
++        return isLastFragment() && !isFinished && !isPaused() && !isFinishing() && !isRemovingFromStack
++                && !activity.isFinishing && !activity.isDestroyed
++    }
++
++    private fun discardPendingCompare() {
++        if (pendingCompare == null) return
++        pendingCompare = null
++        status = null
++        renderOnResume = true
+     }
+ 
+     private fun invalidateReport() {
+@@ -39,6 +71,7 @@
+ 
+     private fun render() {
+         val root = body ?: return
++        renderOnResume = false
+         val context = root.context
+         root.removeAllViews()
+         val intro = card(context)
+@@ -51,7 +84,7 @@
+         val ready = !busy && before != null && after != null
+         actions.addView(button(context, text(R.string.SafeGramRecipeCompareRun)) { compare() }.apply { isEnabled = ready })
+         actions.addView(button(context, text(R.string.SafeGramRecipeCompareSwap)) {
+-            if (!busy) {
++            if (!busy && active() && before != null && after != null) {
+                 val first = before
+                 before = after
+                 after = first
+@@ -78,10 +111,14 @@
+     }
+ 
+     private fun choose(baseline: Boolean) {
+-        if (busy) return
++        val activity = parentActivity ?: return
++        if (busy || !active()) return
+         val oppositeId = (if (baseline) after else before)?.id
+         presentFragment(SafeGramRecipeComparePicker(baseline, oppositeId) { entry ->
+-            if (!isFinished) {
++            // The picker is still top during its one-shot reply. The parent must not also be top.
++            val oppositeNow = (if (baseline) after else before)?.id
++            if (!isFinished && !isFinishing() && parentActivity === activity && !busy
++                && oppositeId == oppositeNow && oppositeNow != entry.id) {
+                 if (baseline) before = entry else after = entry
+                 invalidateReport()
+                 render()
+@@ -93,9 +130,10 @@
+         val context = parentActivity ?: return
+         val lhs = before ?: return
+         val rhs = after ?: return
+-        if (busy || lhs.id == rhs.id) return
++        if (busy || !active() || lhs.id == rhs.id) return
+         invalidateReport()
+-        busy = true
++        val ticket = Any()
++        pendingCompare = ticket
+         status = text(R.string.SafeGramRecipeCompareWorking)
+         render()
+         SafeGramRecipeShelfAccess.run(context, { storage ->
+@@ -105,21 +143,24 @@
+             if (l == null || r == null) throw SafeRecipeShelf.Failure(SafeRecipeShelf.Code.STALE)
+             SafeRecipeReviewDiff.compare(l.source, r.source)
+         }) { result, error ->
+-            busy = false
+-            if (!isFinished) {
+-                report = result?.takeIf { it.valid() }
+-                status = when {
+-                    result != null && !result.valid() -> text(R.string.SafeGramRecipeCompareInvalid)
+-                    error == SafeRecipeShelf.Code.STALE -> {
+-                        before = null
+-                        after = null
+-                        text(R.string.SafeGramRecipeCompareStale)
+-                    }
+-                    result == null -> SafeGramRecipeShelfAccess.message(error ?: SafeRecipeShelf.Code.IO)
+-                    else -> text(R.string.SafeGramRecipeCompareReady)
++            if (pendingCompare !== ticket) return@run
++            if (!active() || parentActivity !== context || before !== lhs || after !== rhs) {
++                discardPendingCompare()
++                return@run
++            }
++            pendingCompare = null
++            report = result?.takeIf { it.valid() }
++            status = when {
++                result != null && !result.valid() -> text(R.string.SafeGramRecipeCompareInvalid)
++                error == SafeRecipeShelf.Code.STALE -> {
++                    before = null
++                    after = null
++                    text(R.string.SafeGramRecipeCompareStale)
+                 }
+-                render()
+-            }
++                result == null -> SafeGramRecipeShelfAccess.message(error ?: SafeRecipeShelf.Code.IO)
++                else -> text(R.string.SafeGramRecipeCompareReady)
++            }
++            render()
+         }
+     }
+ 
+@@ -159,12 +200,15 @@
+ 
+     private fun selectFilter() {
+         val activity = parentActivity ?: return
++        val shownReport = report ?: return
++        if (!active()) return
+         val options = SafeGramRecipeCompareFilter.values()
+         val labels = Array<CharSequence>(options.size) { text(filterName(options[it])) }
+         showDialog(AlertDialog.Builder(activity, resourceProvider)
+             .setTitle(text(R.string.SafeGramRecipeCompareTypes))
+             .setItems(labels) { _, index ->
+-                options.getOrNull(index)?.let { filter = it; render() }
++                if (active() && parentActivity === activity && report === shownReport)
++                    options.getOrNull(index)?.let { filter = it; render() }
+             }
+             .setNegativeButton(text(R.string.SafeGramRecipeCompareCancel), null)
+             .create())
+@@ -211,7 +255,10 @@
+     private var snapshot: SafeRecipeShelf.Snapshot? = null
+     private var query = ""
+     private var error: SafeRecipeShelf.Code? = null
+-    private var busy = false
++    private var pendingRefresh: Any? = null
++    private val busy get() = pendingRefresh != null
++    private var listTicket = Any()
++    private var selectionConsumed = false
+ 
+     override fun createView(context: Context): View = page(context, if (baseline) R.string.SafeGramRecipeCompareChooseBefore
+         else R.string.SafeGramRecipeCompareChooseAfter) { root ->
+@@ -234,20 +281,47 @@
+         refresh()
+     }
+ 
++    override fun onPause() {
++        invalidateListing()
++        super.onPause()
++    }
++
+     override fun clearViews() {
++        invalidateListing()
+         body = null
+         super.clearViews()
+     }
+ 
++    override fun onBackPressed(invoked: Boolean): Boolean {
++        if (invoked && !active() || !super.onBackPressed(invoked)) return false
++        if (invoked) invalidateListing()
++        return true
++    }
++
++    private fun active(): Boolean {
++        val activity = parentActivity ?: return false
++        return isLastFragment() && !selectionConsumed && !isFinished && !isPaused()
++                && !isFinishing() && !isRemovingFromStack && !activity.isFinishing && !activity.isDestroyed
++    }
++
++    private fun invalidateListing() {
++        pendingRefresh = null
++        snapshot = null
++        listTicket = Any()
++    }
++
+     private fun refresh() {
+         val context = parentActivity ?: return
+-        if (busy) return
+-        busy = true
++        if (busy || !active()) return
++        val ticket = Any()
++        pendingRefresh = ticket
++        snapshot = null
+         error = null
+         listing()
+         SafeGramRecipeShelfAccess.run(context, { it.load() }) { value, trouble ->
+-            busy = false
+-            if (!isFinished) {
++            if (pendingRefresh !== ticket) return@run
++            pendingRefresh = null
++            if (active() && parentActivity === context) {
+                 snapshot = value
+                 error = trouble
+                 listing()
+@@ -256,6 +330,8 @@
+     }
+ 
+     private fun listing() {
++        val ticket = Any()
++        listTicket = ticket
+         val root = body ?: return
+         val context = root.context
+         root.removeAllViews()
+@@ -276,7 +352,9 @@
+             val row = card(context)
+             row.addView(label(context, entry.title, true))
+             row.addView(label(context, meta(entry)))
+-            row.addView(button(context, text(R.string.SafeGramRecipeComparePick)) {
++            row.addView(button(context, text(R.string.SafeGramRecipeComparePick)) choose@{
++                if (!active() || busy || listTicket !== ticket || snapshot !== data) return@choose
++                selectionConsumed = true
+                 selected(entry)
+                 finishFragment()
+             }.apply { contentDescription = format(R.string.SafeGramRecipeComparePickNamed, entry.title) })

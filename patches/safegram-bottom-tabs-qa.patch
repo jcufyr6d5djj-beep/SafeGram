@@ -1,0 +1,580 @@
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AppNavigationPreferencesActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AppNavigationPreferencesActivity.kt
+@@ -30,6 +30,8 @@
+ import com.exteragram.messenger.plugins.PluginsController
+ import com.exteragram.messenger.preferences.BasePreferencesActivity
+ import com.exteragram.messenger.preferences.components.AltSeekbar
++import com.exteragram.messenger.preferences.appearance.components.AppearanceAdaptiveCell
++import com.exteragram.messenger.preferences.appearance.components.BottomTabsPreviewCell
+ import org.telegram.messenger.AndroidUtilities
+ import org.telegram.messenger.LocaleController.getString
+ import org.telegram.messenger.MediaDataController
+@@ -39,6 +41,7 @@
+ import org.telegram.messenger.SharedConfig
+ import org.telegram.ui.ActionBar.ActionBarMenuItem
+ import org.telegram.ui.Components.BulletinFactory
++import org.telegram.ui.Components.LayoutHelper
+ import org.telegram.ui.Components.UItem
+ import org.telegram.ui.Components.UniversalAdapter
+ import java.util.ArrayList
+@@ -56,6 +59,7 @@
+     private var reorderIcon: Drawable? = null
+     private var resetItem: ActionBarMenuItem? = null
+     private var predictiveBackSeekbar: AltSeekbar? = null
++    private var bottomPreview: BottomTabsPreviewCell? = null
+ 
+     enum class AppNavigationItem {
+         DRAWER,
+@@ -143,6 +147,7 @@
+     override fun getTitle(): String = getString(R.string.AppNavigation)
+ 
+     override fun createView(context: Context): View {
++        bottomPreview = BottomTabsPreviewCell(context, resourceProvider)
+         val view = super.createView(context)
+ 
+         if (Build.VERSION.SDK_INT >= 34) {
+@@ -199,8 +204,14 @@
+ 
+         items.add(UItem.asHeader(getString(R.string.General)))
+         items.add(uButton(AppNavigationItem.TABLET_MODE.id, getString(R.string.TabletMode), value = tabletModeOptions[tabletMode], linkAlias = "tabletMode"))
+-        items.add(uButton(AppNavigationItem.BOTTOM_NAVIGATION_BAR_MODE.id, getString(R.string.BottomNavigationBarMode), value = bottomNavigationModes[getMode()], linkAlias = "bottomNavigationBarMode"))
+-        items.addIf(visible(), uCheck(AppNavigationItem.HIDE_NAVIGATION_BAR_LABELS.id, getString(R.string.HideNavigationBarLabels), hideNavigationBarLabels, linkAlias = "hideNavigationBarLabels"))
++        items.add(adaptiveTabRow(AppNavigationItem.BOTTOM_NAVIGATION_BAR_MODE, getString(R.string.BottomNavigationBarMode),
++            bottomNavigationModes[getMode()], null, "bottomNavigationBarMode"))
++        if (visible()) items.add(adaptiveTabRow(AppNavigationItem.HIDE_NAVIGATION_BAR_LABELS,
++            getString(R.string.HideNavigationBarLabels), null, hideNavigationBarLabels, "hideNavigationBarLabels"))
++        bottomPreview?.let { preview ->
++            preview.bind(getMode(), hideNavigationBarLabels, newNavigationBarStyle)
++            items.add(UItem.asCustomShadow(preview, LayoutHelper.WRAP_CONTENT))
++        }
+         items.add(uButton(AppNavigationItem.TRANSITION_ANIMATION.id, getString(R.string.TransitionAnimation), value = transitionAnimations[transitionAnimation.ordinal], linkAlias = "transitionAnimation"))
+         items.add(UItem.asShadow(getString(R.string.TransitionAnimationInfo)))
+ 
+@@ -219,6 +230,15 @@
+             addMenuSection(items, adapter, getString(R.string.MainMenuHiddenItems), mainMenuHiddenItems, false)
+             items.add(UItem.asShadow(null))
+         }
++    }
++
++    private fun adaptiveTabRow(key: AppNavigationItem, title: CharSequence, detail: CharSequence?,
++        checked: Boolean?, alias: String): UItem {
++        lateinit var item: UItem
++        item = AppearanceAdaptiveCell.Factory.of(key.id, title, detail, checked,
++            View.OnClickListener { view -> onClick(item, view, 0, 0f, 0f) },
++            View.OnLongClickListener { view -> onLongClick(item, view, 0, 0f, 0f) })
++        return item.setSearchable(this).setLinkAlias(alias, this)
+     }
+ 
+     private fun addMenuSection(items: ArrayList<UItem>, adapter: UniversalAdapter, header: String, ids: ArrayList<Int>, mainSection: Boolean) {
+--- /dev/null
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/components/BottomTabsPreviewCell.kt
+@@ -0,0 +1,132 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package com.exteragram.messenger.preferences.appearance.components
++
++import android.content.Context
++import android.graphics.Typeface
++import android.graphics.drawable.GradientDrawable
++import android.view.Gravity
++import android.view.View
++import android.widget.ImageView
++import android.widget.LinearLayout
++import android.widget.TextView
++import androidx.core.graphics.ColorUtils
++import androidx.core.view.ViewCompat
++import com.exteragram.messenger.config.FLOATING
++import com.exteragram.messenger.config.HIDE
++import com.exteragram.messenger.config.SHOW
++import com.exteragram.messenger.preferences.SettingsLayoutPresentation
++import com.exteragram.messenger.utils.ui.tabs.MainTabAccessibilityMath
++import io.safegram.SafeGramStrings.format as sf
++import io.safegram.SafeGramStrings.text as sr
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.LocaleController.getString
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.Theme
++
++/** An inert illustration of the existing bottom-bar switches, not a second navigation surface. */
++internal class BottomTabsPreviewCell(context: Context, private val provider: Theme.ResourcesProvider?) :
++    LinearLayout(context), Theme.Colorable {
++    private var mode = SHOW
++    private var hiddenLabels = false
++    private var material3 = false
++    private val caption = TextView(context).apply {
++        text = sr(R.string.sg_bottom_tabs_preview)
++        setSingleLine(false)
++        textSize = 16f
++        setTypeface(typeface, Typeface.BOLD)
++        ViewCompat.setAccessibilityHeading(this, true)
++    }
++    private val status = TextView(context).apply {
++        setSingleLine(false)
++        textSize = 14f
++        ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
++    }
++    private val illustration = LinearLayout(context).apply {
++        orientation = HORIZONTAL
++        gravity = Gravity.CENTER
++        setPaddingRelative(dp(5), dp(5), dp(5), dp(5))
++        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
++    }
++
++    init {
++        orientation = VERTICAL
++        setPaddingRelative(dp(12), dp(12), dp(12), dp(12))
++        addView(caption, row())
++        addView(status, row(5))
++        addView(illustration, row(9))
++        updateColors()
++    }
++
++    fun bind(mode: Int, hideLabels: Boolean, material3: Boolean) {
++        if (this.mode == mode && hiddenLabels == hideLabels && this.material3 == material3) return
++        this.mode = mode
++        hiddenLabels = hideLabels
++        this.material3 = material3
++        render()
++    }
++
++    override fun updateColors() = render()
++
++    private fun render() {
++        val surface = themed(Theme.key_windowBackgroundWhite) or 0xFF000000.toInt()
++        val backdrop = themed(Theme.key_windowBackgroundGray) or 0xFF000000.toInt()
++        val baseInk = themed(Theme.key_windowBackgroundWhiteBlackText)
++        val accent = themed(Theme.key_windowBackgroundWhiteBlueText4) or 0xFF000000.toInt()
++        val palette = SettingsLayoutPresentation.palette(surface, backdrop, baseInk, accent)
++        caption.setTextColor(SettingsLayoutPresentation.ink(backdrop, baseInk))
++        status.setTextColor(SettingsLayoutPresentation.ink(backdrop, baseInk))
++        val statusText = if (mode == HIDE) sr(R.string.sg_bottom_tabs_hidden) else sf(
++            if (hiddenLabels) R.string.sg_bottom_tabs_icons_only else R.string.sg_bottom_tabs_labels_shown,
++            getString(R.string.MainTabsChats),
++        )
++        if (status.text.toString() != statusText) status.text = statusText
++        val inset = if (mode == FLOATING && !material3) dp(11) else dp(5)
++        illustration.setPaddingRelative(inset, dp(5), inset, dp(5))
++        illustration.removeAllViews()
++        illustration.visibility = if (mode == HIDE) View.GONE else View.VISIBLE
++        if (mode == HIDE) return
++        illustration.background = round(palette.surface, if (material3) 12 else 25, palette.border)
++        val labels = intArrayOf(R.string.MainTabsChats, R.string.MainTabsContacts, R.string.MainTabsCalls, R.string.Settings)
++        val icons = intArrayOf(R.drawable.tabs_chats_active_24, R.drawable.tabs_contacts_24, R.drawable.tabs_calls_24,
++            R.drawable.outline_profile_settings)
++        for (index in labels.indices) {
++            val active = index == 0
++            val tabSurface = if (active) ColorUtils.blendARGB(palette.surface, accent, 0.16f) else palette.surface
++            val iconInk = SettingsLayoutPresentation.ink(tabSurface, if (active) accent else baseInk)
++            val sample = LinearLayout(context).apply {
++                orientation = VERTICAL
++                gravity = Gravity.CENTER_HORIZONTAL or Gravity.CENTER_VERTICAL
++                minimumHeight = dp(MainTabAccessibilityMath.MIN_TOUCH_DP)
++                setPaddingRelative(dp(2), dp(6), dp(2), dp(6))
++                if (active) background = round(tabSurface, 16, 0)
++                addView(ImageView(context).apply {
++                    setImageResource(icons[index])
++                    setColorFilter(iconInk)
++                }, LayoutParams(dp(21), dp(21)))
++                if (!hiddenLabels) addView(TextView(context).apply {
++                    text = getString(labels[index])
++                    textSize = 12f
++                    setTextColor(iconInk)
++                    gravity = Gravity.CENTER
++                    setSingleLine(false)
++                    maxLines = 2
++                    ellipsize = android.text.TextUtils.TruncateAt.END
++                }, row(3))
++            }
++            illustration.addView(sample, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
++                if (index > 0) marginStart = dp(2)
++            })
++        }
++    }
++
++    private fun row(top: Int = 0) = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
++        topMargin = dp(top)
++    }
++    private fun round(fill: Int, radius: Int, stroke: Int) = GradientDrawable().apply {
++        setColor(fill)
++        cornerRadius = dp(radius).toFloat()
++        if (stroke != 0) setStroke(dp(1), stroke)
++    }
++    private fun themed(key: Int) = Theme.getColor(key, provider)
++    private fun dp(value: Int) = AndroidUtilities.dp(value.toFloat())
++}
+--- /dev/null
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/utils/ui/tabs/MainTabAccessibilityMath.java
+@@ -0,0 +1,54 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package com.exteragram.messenger.utils.ui.tabs;
++
++/** Geometry shared by the main bar and its settings preview. No settings or Android dependencies. */
++public final class MainTabAccessibilityMath {
++    public static final int MIN_TOUCH_DP = 48;
++
++    private MainTabAccessibilityMath() {}
++
++    public static int labelLines(float fontScale) {
++        return fontScale >= 1.25f ? 2 : 1;
++    }
++
++    /** Add space only when the system asks for larger text; default bar geometry stays intact. */
++    public static int labelExtraDp(float fontScale, float textSizePx, float density) {
++        if (fontScale <= 1f || density <= 0f || !Float.isFinite(textSizePx)) return 0;
++        return Math.max(0, (int) Math.ceil(textSizePx / density * 1.35f * labelLines(fontScale) + 2f) - 16);
++    }
++
++    /**
++     * Keep at least one minimum-width target per tab where the viewport permits.
++     * In a physically narrower pane, equal widths maximize the smallest target.
++     */
++    public static int[] distribute(float[] preferred, int available, int minimum) {
++        final int count = preferred.length;
++        final int[] result = new int[count];
++        if (count == 0 || available <= 0) return result;
++        if ((long) count * minimum > available) {
++            for (int i = 0; i < count; i++) result[i] = available / count + (i < available % count ? 1 : 0);
++            return result;
++        }
++        double sum = 0;
++        double extraSum = 0;
++        for (float width : preferred) {
++            if (!Float.isFinite(width) || width <= 0) continue;
++            sum += width;
++            extraSum += Math.max(0, width - minimum);
++        }
++        final int base = count * minimum;
++        final int budget = (int) Math.min(available, Math.max(base, Math.round(sum)));
++        final int extra = budget - base;
++        double cumulative = 0;
++        int previous = 0;
++        for (int i = 0; i < count; i++) {
++            final float width = preferred[i];
++            if (Float.isFinite(width) && width > minimum) cumulative += width - minimum;
++            final int spent = i == count - 1 ? extra : extraSum == 0 ? extra * (i + 1) / count :
++                    (int) Math.round(extra * cumulative / extraSum);
++            result[i] = minimum + spent - previous;
++            previous = spent;
++        }
++        return result;
++    }
++}
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/utils/ui/tabs/MainTabsUiHelper.java
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/utils/ui/tabs/MainTabsUiHelper.java
+@@ -24,6 +24,8 @@
+ import android.graphics.drawable.Drawable;
+ import android.graphics.drawable.ShapeDrawable;
+ import android.graphics.drawable.shapes.Shape;
++import android.content.res.Resources;
++import android.util.TypedValue;
+ import android.view.Gravity;
+ import android.view.View;
+ import android.view.ViewGroup;
+@@ -38,6 +40,7 @@
+ import com.exteragram.messenger.utils.ui.material.Material3Tokens;
+ 
+ import org.telegram.messenger.AndroidUtilities;
++import org.telegram.messenger.ApplicationLoader;
+ import org.telegram.ui.ActionBar.Theme;
+ import org.telegram.ui.Components.LayoutHelper;
+ import org.telegram.ui.DialogsActivity;
+@@ -64,7 +67,6 @@
+     private static final int MATERIAL3_NAV_BAR_ACTIVE_INDICATOR_HEIGHT_DP = 32;
+     private static final int MATERIAL3_NAV_BAR_ACTIVE_INDICATOR_MARGIN_HORIZONTAL_DP = 4;
+     private static final int MATERIAL3_NAV_BAR_ACTIVE_INDICATOR_LABEL_PADDING_DP = 4;
+-    private static final int MATERIAL3_NAV_BAR_LABEL_HEIGHT_DP = 16;
+     private static final float MATERIAL3_NAV_BAR_LABEL_LETTER_SPACING = 0.04166667f;
+     private static final float MATERIAL3_NAV_BAR_ACTIVE_INDICATOR_ALPHA = 0.125f;
+     private static final float MATERIAL3_NAV_BAR_SPRING_MIN_VISIBLE_CHANGE = 0.01f;
+@@ -77,16 +79,27 @@
+         return ExteraConfig.getNewNavigationBarStyle();
+     }
+ 
++    public static int mainLabelLines(Resources resources) {
++        return MainTabAccessibilityMath.labelLines(resources.getConfiguration().fontScale);
++    }
++
++    private static int getLabelExtraDp() {
++        if (ExteraConfig.getHideNavigationBarLabels() || ApplicationLoader.applicationContext == null) return 0;
++        final Resources resources = ApplicationLoader.applicationContext.getResources();
++        final float px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12f, resources.getDisplayMetrics());
++        return MainTabAccessibilityMath.labelExtraDp(resources.getConfiguration().fontScale, px, resources.getDisplayMetrics().density);
++    }
++
+     private static int getMaterial3ContainerHeightDp() {
+-        return ExteraConfig.getHideNavigationBarLabels() ? MATERIAL3_NAV_BAR_ICON_ONLY_CONTAINER_HEIGHT_DP : MATERIAL3_NAV_BAR_CONTAINER_HEIGHT_DP;
++        return ExteraConfig.getHideNavigationBarLabels() ? MATERIAL3_NAV_BAR_ICON_ONLY_CONTAINER_HEIGHT_DP : MATERIAL3_NAV_BAR_CONTAINER_HEIGHT_DP + getLabelExtraDp();
+     }
+ 
+     public static int getTabsViewHeightDp() {
+-        return isMaterial3NavigationBar() ? getMaterial3ContainerHeightDp() : DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS;
++        return isMaterial3NavigationBar() ? getMaterial3ContainerHeightDp() : DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS + getLabelExtraDp();
+     }
+ 
+     public static int getTabsFabOffsetDp() {
+-        return isMaterial3NavigationBar() ? getMaterial3ContainerHeightDp() : FLOATING_TABS_FAB_OFFSET_DP;
++        return isMaterial3NavigationBar() ? getMaterial3ContainerHeightDp() : FLOATING_TABS_FAB_OFFSET_DP + getLabelExtraDp();
+     }
+ 
+     public static int getAdditionalNavigationBarHeight(boolean hasMainTabs) {
+@@ -104,7 +117,7 @@
+     private static int getTabsViewHeight(int bottomInset) {
+         return isMaterial3NavigationBar()
+                 ? dp(getMaterial3ContainerHeightDp()) + bottomInset
+-                : dp(DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS);
++                : dp(DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS + getLabelExtraDp());
+     }
+ 
+     private static int getTabsInnerPaddingVertical() {
+@@ -118,6 +131,7 @@
+         tabsView.setPadding(tabsPaddingH, tabsPaddingV, tabsPaddingH, tabsPaddingV);
+         tabsView.setMaxWidth(material3NavigationBar ? 0 : dp(FLOATING_TABS_MAX_WIDTH_DP));
+         tabsView.setFillAvailableWidth(material3NavigationBar);
++        tabsView.setMainTabMinimumWidth(dp(MainTabAccessibilityMath.MIN_TOUCH_DP));
+         tabsView.setSwipeSelectionEnabled(!material3NavigationBar);
+         tabsView.setDrawTopDivider(material3NavigationBar);
+     }
+@@ -156,7 +170,7 @@
+             background = new ShapeDrawable(new MainTabIndicatorShape());
+             background.getPaint().setColor(backgroundColor);
+         } else {
+-            background = Theme.createRoundRectDrawable(dp(28), backgroundColor);
++            background = Theme.createRoundRectDrawable(Math.round(getBackgroundRadius()), backgroundColor);
+         }
+         background.getPaint().setShadowLayer(
+                 dp(6), 0, dp(1), Theme.multAlpha(0xFF000000, 0.15f)
+@@ -175,7 +189,7 @@
+     }
+ 
+     public static float getBackgroundRadius() {
+-        return isMaterial3NavigationBar() ? 0 : dp(DialogsActivity.MAIN_TABS_HEIGHT / 2f);
++        return isMaterial3NavigationBar() ? 0 : dp((DialogsActivity.MAIN_TABS_HEIGHT + getLabelExtraDp()) / 2f);
+     }
+ 
+     public static int getBackgroundInset() {
+@@ -210,7 +224,7 @@
+         label.setLetterSpacing(MATERIAL3_NAV_BAR_LABEL_LETTER_SPACING);
+         label.setLayoutParams(LayoutHelper.createFrame(
+                 LayoutHelper.MATCH_PARENT,
+-                MATERIAL3_NAV_BAR_LABEL_HEIGHT_DP,
++                LayoutHelper.WRAP_CONTENT,
+                 Gravity.CENTER_HORIZONTAL | Gravity.TOP,
+                 0,
+                 MATERIAL3_NAV_BAR_ITEM_PADDING_VERTICAL_DP
+@@ -286,7 +300,7 @@
+             top = bottom - dp(getMaterial3ContainerHeightDp()) - bottomInset;
+         } else {
+             bottom = rootView.getMeasuredHeight() - bottomInset - dp(DialogsActivity.MAIN_TABS_MARGIN);
+-            top = bottom - dp(DialogsActivity.MAIN_TABS_HEIGHT);
++            top = bottom - dp(DialogsActivity.MAIN_TABS_HEIGHT + getLabelExtraDp());
+         }
+         out.set(0, top, rootView.getMeasuredWidth(), bottom);
+     }
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/glass/GlassTabView.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/glass/GlassTabView.java
+@@ -317,6 +317,7 @@
+     }
+ 
+     public void setSelected(boolean selected, boolean animated) {
++        if (mainNavigationTab) super.setSelected(selected);
+         if (useMainTabSelectedIndicator) {
+             isSelectedAnimator.setValue(selected, false);
+             final float target = selected ? 1f : 0f;
+@@ -592,6 +593,13 @@
+ 
+     private void setMainTabStyle() {
+         mainNavigationTab = true;
++        setContentDescription(textView.getText());
++        textView.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
++        textView.setSingleLine(false);
++        textView.setMaxLines(MainTabsUiHelper.mainLabelLines(getResources()));
++        textView.setIncludeFontPadding(false);
++        textView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
++        defaultTextPaint.set(textView.getPaint());
+         imageView.setLayoutParams(LayoutHelper.createFrame(
+                 24, 24, Gravity.CENTER_HORIZONTAL | Gravity.TOP, 0, MainTabsUiHelper.getMainTabIconTopDp(), 0, 0
+         ));
+@@ -686,6 +694,10 @@
+ 
+     @Override
+     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
++        if (mainNavigationTab) {
++            final int lines = MainTabsUiHelper.mainLabelLines(getResources());
++            if (textView.getMaxLines() != lines) textView.setMaxLines(lines);
++        }
+         if (selfMeasure) {
+             final int width = (int) (measureAttachTabWidth()) + additionalWidth;
+             super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), heightMeasureSpec);
+@@ -709,15 +721,21 @@
+         if (scaledTextPaint == null) {
+             scaledTextPaint = new TextPaint(defaultTextPaint);
+         }
+-        scaledTextPaint.setTextSize(dp(textSizeDp));
++        if (mainNavigationTab) scaledTextPaint.set(textView.getPaint());
++        scaledTextPaint.setTextSize(textSizePx(textSizeDp));
+         return scaledTextPaint.measureText(textView.getText().toString());
+     }
+ 
++    private float textSizePx(float size) {
++        return mainNavigationTab ? TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, size,
++                getResources().getDisplayMetrics()) : dp(size);
++    }
++
+     @Override
+     public void setTextSizeDp(float textSizeDp) {
+-        final float px = dp(textSizeDp);
++        final float px = textSizePx(textSizeDp);
+         if (textView.getTextSize() != px) {
+-            textView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, textSizeDp);
++            textView.setTextSize(mainNavigationTab ? TypedValue.COMPLEX_UNIT_SP : TypedValue.COMPLEX_UNIT_DIP, textSizeDp);
+             defaultTextPaint.setTextSize(px);
+         }
+     }
+@@ -833,6 +851,7 @@
+ 
+     public void setText(CharSequence text) {
+         textView.setText(text);
++        if (mainNavigationTab) setContentDescription(text);
+     }
+ 
+ 
+--- a/TMessagesProj/src/main/java/org/telegram/ui/MainTabsLayout.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/MainTabsLayout.java
+@@ -22,6 +22,8 @@
+ 
+ import android.util.Log;
+ 
++import com.exteragram.messenger.utils.ui.tabs.MainTabAccessibilityMath;
++
+ import org.telegram.messenger.AndroidUtilities;
+ import org.telegram.ui.ActionBar.Theme;
+ import org.telegram.ui.Components.AnimatedLinearLayout;
+@@ -53,6 +55,14 @@
+     private boolean fillAvailableWidth;
+     private boolean swipeSelectionEnabled = true;
+     private boolean drawTopDivider;
++    private int mainTabMinimumWidth;
++
++    public void setMainTabMinimumWidth(int px) {
++        if (mainTabMinimumWidth != px) {
++            mainTabMinimumWidth = px;
++            requestLayout();
++        }
++    }
+ 
+     public void setMaxWidth(int maxWidthPx) {
+         if (this.maxWidthPx != maxWidthPx) {
+@@ -89,12 +99,16 @@
+             width = maxWidthPx;
+         }
+ 
+-        final int maxTotalWidthForTabs = width - getPaddingLeft() - getPaddingRight();
++        final int maxTotalWidthForTabs = Math.max(0, width - getPaddingLeft() - getPaddingRight());
+         final int minTotalWidthForTabs = Math.min(dp(320), maxTotalWidthForTabs);
+ 
+-        int chosenPass = PASS_TEXT_SIZES_DP.length - 1;
++        // Keep the nominal 12sp when large text is requested; allow wrapping instead of shrinking it.
++        final int passCount = mainTabMinimumWidth > 0 &&
++                MainTabAccessibilityMath.labelLines(getResources().getConfiguration().fontScale) > 1
++                ? 2 : PASS_TEXT_SIZES_DP.length;
++        int chosenPass = passCount - 1;
+         float lastMeasuredTextSize = -1;
+-        for (int pass = 0; pass < PASS_TEXT_SIZES_DP.length; pass++) {
++        for (int pass = 0; pass < passCount; pass++) {
+             if (PASS_TEXT_SIZES_DP[pass] != lastMeasuredTextSize) {
+                 measureTabTexts(PASS_TEXT_SIZES_DP[pass]);
+                 lastMeasuredTextSize = PASS_TEXT_SIZES_DP[pass];
+@@ -107,7 +121,7 @@
+                 total += withMargin;
+             }
+             final boolean fits = total <= maxTotalWidthForTabs;
+-            if (fits || pass == PASS_TEXT_SIZES_DP.length - 1) {
++            if (fits || pass == passCount - 1) {
+                 chosenPass = pass;
+                 break;
+             }
+@@ -207,13 +221,25 @@
+             }
+         }
+ 
++        int[] accessibleWidths = null;
++        if (mainTabMinimumWidth > 0 && visibleChildCount > 0) {
++            final float[] preferred = new float[visibleChildCount];
++            int index = 0;
++            for (int a = 0; a < getChildCount(); a++) {
++                if (isViewVisible(getChildAt(a))) preferred[index++] = tabsTextWidthWithMargin[a];
++            }
++            accessibleWidths = MainTabAccessibilityMath.distribute(preferred, maxTotalWidthForTabs, mainTabMinimumWidth);
++        }
++
+         int l = 0;
++        int visibleIndex = 0;
+         for (int a = 0, N = getChildCount(); a < N; a++) {
+             if (!isViewVisible(getChildAt(a))) {
++                tabsWidth[a] = 0;
+                 continue;
+             }
+ 
+-            tabsWidth[a] = Math.round(tabsTextWidthWithMargin[a]);
++            tabsWidth[a] = accessibleWidths == null ? Math.round(tabsTextWidthWithMargin[a]) : accessibleWidths[visibleIndex++];
+             tabsLeftPos[a] = l;
+             l += tabsWidth[a];
+         }
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_bottom_tabs.xml
+@@ -0,0 +1,6 @@
++<resources>
++    <string name="sg_bottom_tabs_preview">Bottom bar preview</string>
++    <string name="sg_bottom_tabs_hidden">The bottom bar is hidden.</string>
++    <string name="sg_bottom_tabs_labels_shown">Example: %1$s is selected; titles are shown.</string>
++    <string name="sg_bottom_tabs_icons_only">Example: %1$s is selected; icons only.</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_bottom_tabs.xml
+@@ -0,0 +1,6 @@
++<resources>
++    <string name="sg_bottom_tabs_preview">Предпросмотр нижней панели</string>
++    <string name="sg_bottom_tabs_hidden">Нижняя панель скрыта.</string>
++    <string name="sg_bottom_tabs_labels_shown">Пример: выбраны «%1$s», подписи видны.</string>
++    <string name="sg_bottom_tabs_icons_only">Пример: выбраны «%1$s», только значки.</string>
++</resources>
+--- /dev/null
++++ b/Tools/safegram-tests/MainTabAccessibilityMathTest.java
+@@ -0,0 +1,38 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++import com.exteragram.messenger.utils.ui.tabs.MainTabAccessibilityMath;
++import java.util.Arrays;
++import java.util.Random;
++
++public final class MainTabAccessibilityMathTest {
++    private static void check(boolean valid) {
++        if (!valid) throw new AssertionError();
++    }
++
++    public static void main(String[] args) {
++        check(MainTabAccessibilityMath.labelLines(1f) == 1);
++        check(MainTabAccessibilityMath.labelExtraDp(1f, 12f, 1f) == 0);
++        check(MainTabAccessibilityMath.labelLines(1.24f) == 1);
++        check(MainTabAccessibilityMath.labelLines(2f) == 2);
++        check(MainTabAccessibilityMath.labelExtraDp(2f, 24f, 1f) >= 48);
++        check(MainTabAccessibilityMath.labelExtraDp(2f, 48f, 2f) == MainTabAccessibilityMath.labelExtraDp(2f, 24f, 1f));
++        final int[] at320 = MainTabAccessibilityMath.distribute(new float[] {81, 15, 51, 93, 9, 35}, 296, 48);
++        check(Arrays.stream(at320).min().orElse(0) >= 48 && Arrays.stream(at320).sum() <= 296);
++        final int[] cramped = MainTabAccessibilityMath.distribute(new float[] {400, 10, 1, 19, 25, 12}, 251, 48);
++        check(Arrays.stream(cramped).sum() == 251);
++        check(Arrays.stream(cramped).max().orElse(0) - Arrays.stream(cramped).min().orElse(0) <= 1);
++        check(Arrays.equals(MainTabAccessibilityMath.distribute(new float[] {1, 2, 3}, 144, 48), new int[] {48, 48, 48}));
++        check(MainTabAccessibilityMath.distribute(new float[0], 320, 48).length == 0);
++        final Random random = new Random(176);
++        for (int i = 0; i < 1000; i++) {
++            final int available = random.nextInt(540);
++            final int tabs = 1 + random.nextInt(6);
++            final float[] sample = new float[tabs];
++            for (int a = 0; a < tabs; a++) sample[a] = random.nextFloat() * 190;
++            final int[] w = MainTabAccessibilityMath.distribute(sample, available, 48);
++            check(Arrays.stream(w).allMatch(x -> x >= 0));
++            check(Arrays.stream(w).sum() <= available);
++            if (available >= tabs * 48) check(Arrays.stream(w).allMatch(x -> x >= 48));
++        }
++        System.out.println("PASS: 1000 tab-width allocations, 320dp six-tab floor, narrow fallback, default and large-font metrics");
++    }
++}

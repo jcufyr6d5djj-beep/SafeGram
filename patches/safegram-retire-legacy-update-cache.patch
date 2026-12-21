@@ -1,0 +1,345 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/FileRefController.java b/TMessagesProj/src/main/java/org/telegram/messenger/FileRefController.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/FileRefController.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/FileRefController.java
+@@ -1258,7 +1258,7 @@
+                     bots.bots = newBotsList;
+                     getMediaDataController().processLoadedMenuBots(bots, bots.hash, (int) (System.currentTimeMillis() / 1000), false);
+                 }
+-            } else if (response instanceof TLRPC.TL_help_appUpdate) {
++            } else if (BuildVars.SAFEGRAM_UPSTREAM_UPDATER && response instanceof TLRPC.TL_help_appUpdate) {
+                 TLRPC.TL_help_appUpdate appUpdate = (TLRPC.TL_help_appUpdate) response;
+                 try {
+                     SharedConfig.pendingAppUpdate = appUpdate;
+@@ -1617,7 +1617,7 @@
+                     break;
+                 }
+             }
+-        } else if (response instanceof TLRPC.TL_help_appUpdate) {
++        } else if (BuildVars.SAFEGRAM_UPSTREAM_UPDATER && response instanceof TLRPC.TL_help_appUpdate) {
+             TLRPC.TL_help_appUpdate appUpdate = (TLRPC.TL_help_appUpdate) response;
+             try {
+                 SharedConfig.pendingAppUpdate = appUpdate;
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java b/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java
+@@ -437,21 +437,25 @@
+                 editor.putBoolean("proxyRotationEnabled", proxyRotationEnabled);
+                 editor.putInt("proxyRotationTimeout", proxyRotationTimeout);
+ 
+-                if (pendingAppUpdate != null) {
+-                    try {
+-                        SerializedData data = new SerializedData(pendingAppUpdate.getObjectSize());
+-                        pendingAppUpdate.serializeToStream(data);
+-                        String str = Base64.encodeToString(data.toByteArray(), Base64.DEFAULT);
+-                        editor.putString("appUpdate", str);
+-                        editor.putInt("appUpdateBuild", pendingAppUpdateBuildVersion);
+-                        data.cleanup();
+-                    } catch (Exception ignore) {
+-
++                if (BuildVars.SAFEGRAM_UPSTREAM_UPDATER) {
++                    if (pendingAppUpdate != null) {
++                        try {
++                            SerializedData data = new SerializedData(pendingAppUpdate.getObjectSize());
++                            pendingAppUpdate.serializeToStream(data);
++                            String str = Base64.encodeToString(data.toByteArray(), Base64.DEFAULT);
++                            editor.putString("appUpdate", str);
++                            editor.putInt("appUpdateBuild", pendingAppUpdateBuildVersion);
++                            data.cleanup();
++                        } catch (Exception ignore) {
++
++                        }
++                    } else {
++                        editor.remove("appUpdate");
+                     }
++                    editor.putLong("appUpdateCheckTime", lastUpdateCheckTime);
+                 } else {
+-                    editor.remove("appUpdate");
++                    io.safegram.SafeGramLegacyUpdateCache.removeFrom(editor);
+                 }
+-                editor.putLong("appUpdateCheckTime", lastUpdateCheckTime);
+ 
+                 editor.apply();
+ 
+@@ -536,41 +540,48 @@
+             } else {
+                 passcodeSalt = new byte[0];
+             }
+-            lastUpdateCheckTime = preferences.getLong("appUpdateCheckTime", 0L);
+-            try {
+-                String update = preferences.getString("appUpdate", null);
+-                if (update != null) {
+-                    pendingAppUpdateBuildVersion = preferences.getInt("appUpdateBuild", buildVersion());
+-                    byte[] arr = Base64.decode(update, Base64.DEFAULT);
+-                    if (arr != null) {
+-                        SerializedData data = new SerializedData(arr);
+-                        pendingAppUpdate = (TLRPC.TL_help_appUpdate) TLRPC.help_AppUpdate.TLdeserialize(data, data.readInt32(false), false);
+-                        data.cleanup();
++            if (BuildVars.SAFEGRAM_UPSTREAM_UPDATER) {
++                lastUpdateCheckTime = preferences.getLong("appUpdateCheckTime", 0L);
++                try {
++                    String update = preferences.getString("appUpdate", null);
++                    if (update != null) {
++                        pendingAppUpdateBuildVersion = preferences.getInt("appUpdateBuild", buildVersion());
++                        byte[] arr = Base64.decode(update, Base64.DEFAULT);
++                        if (arr != null) {
++                            SerializedData data = new SerializedData(arr);
++                            pendingAppUpdate = (TLRPC.TL_help_appUpdate) TLRPC.help_AppUpdate.TLdeserialize(data, data.readInt32(false), false);
++                            data.cleanup();
++                        }
+                     }
++                    if (pendingAppUpdate != null) {
++                        int updateVersion = 0;
++                        String updateVersionString = null;
++                        try {
++                            PackageInfo packageInfo = ApplicationLoader.applicationContext.getPackageManager().getPackageInfo(ApplicationLoader.applicationContext.getPackageName(), 0);
++                            updateVersion = packageInfo.versionCode;
++                            updateVersionString = packageInfo.versionName;
++                        } catch (Exception e) {
++                            FileLog.e(e);
++                        }
++                        if (updateVersion == 0) {
++                            updateVersion = buildVersion();
++                        }
++                        if (updateVersionString == null) {
++                            updateVersionString = BuildVars.BUILD_VERSION_STRING;
++                        }
++                        if (pendingAppUpdateBuildVersion != updateVersion || pendingAppUpdate.version == null || updateVersionString.compareTo(pendingAppUpdate.version) >= 0 || BuildVars.DEBUG_PRIVATE_VERSION) {
++                            pendingAppUpdate = null;
++                            AndroidUtilities.runOnUIThread(SharedConfig::saveConfig);
++                        }
++                    }
++                } catch (Exception e) {
++                    FileLog.e(e);
+                 }
+-                if (pendingAppUpdate != null) {
+-                    int updateVersion = 0;
+-                    String updateVersionString = null;
+-                    try {
+-                        PackageInfo packageInfo = ApplicationLoader.applicationContext.getPackageManager().getPackageInfo(ApplicationLoader.applicationContext.getPackageName(), 0);
+-                        updateVersion = packageInfo.versionCode;
+-                        updateVersionString = packageInfo.versionName;
+-                    } catch (Exception e) {
+-                        FileLog.e(e);
+-                    }
+-                    if (updateVersion == 0) {
+-                        updateVersion = buildVersion();
+-                    }
+-                    if (updateVersionString == null) {
+-                        updateVersionString = BuildVars.BUILD_VERSION_STRING;
+-                    }
+-                    if (pendingAppUpdateBuildVersion != updateVersion || pendingAppUpdate.version == null || updateVersionString.compareTo(pendingAppUpdate.version) >= 0 || BuildVars.DEBUG_PRIVATE_VERSION) {
+-                        pendingAppUpdate = null;
+-                        AndroidUtilities.runOnUIThread(SharedConfig::saveConfig);
+-                    }
+-                }
+-            } catch (Exception e) {
+-                FileLog.e(e);
++            } else {
++                pendingAppUpdate = null;
++                pendingAppUpdateBuildVersion = 0;
++                lastUpdateCheckTime = 0L;
++                io.safegram.SafeGramLegacyUpdateCache.discardIfPresent(preferences);
+             }
+ 
+             preferences = ApplicationLoader.applicationContext.getSharedPreferences("mainconfig", Activity.MODE_PRIVATE);
+diff --git a/Tools/safegram/legacy-update-cache-test/SafeGramLegacyUpdateCacheTest.java b/Tools/safegram/legacy-update-cache-test/SafeGramLegacyUpdateCacheTest.java
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/legacy-update-cache-test/SafeGramLegacyUpdateCacheTest.java
+@@ -0,0 +1,88 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram;
++
++import android.content.SharedPreferences;
++import java.util.HashSet;
++import java.util.Set;
++
++public final class SafeGramLegacyUpdateCacheTest {
++    private static int checks;
++    private static final Set<String> RETIRED = Set.of("appUpdate", "appUpdateBuild", "appUpdateCheckTime");
++    private static void check(boolean ok, String message) {
++        checks++;
++        if (!ok) throw new AssertionError(message);
++    }
++
++    private static final class FakePreferences implements SharedPreferences {
++        final Set<String> existing = new HashSet<>();
++        final Set<String> seen = new HashSet<>();
++        final Set<String> removed = new HashSet<>();
++        int edits, applies;
++        boolean unavailable;
++        boolean applyFails;
++
++        FakePreferences(String... present) { existing.addAll(Set.of(present)); }
++
++        @Override public boolean contains(String key) {
++            if (!RETIRED.contains(key)) throw new AssertionError("read outside updater cache");
++            seen.add(key);
++            if (unavailable) throw new IllegalStateException("test prefs unavailable");
++            return existing.contains(key);
++        }
++
++        @Override public Editor edit() {
++            edits++;
++            return new Editor() {
++                final Set<String> pending = new HashSet<>();
++                @Override public Editor remove(String key) {
++                    if (!RETIRED.contains(key)) throw new AssertionError("removal outside updater cache");
++                    pending.add(key);
++                    return this;
++                }
++                @Override public void apply() {
++                    if (applyFails) throw new IllegalStateException("test atomic apply failed");
++                    removed.addAll(pending);
++                    existing.removeAll(pending);
++                    applies++;
++                }
++            };
++        }
++    }
++
++    public static void main(String[] ignored) {
++        FakePreferences untouched = new FakePreferences("account_pref", "theme_pref", "remote_config_value");
++        SafeGramLegacyUpdateCache.discardIfPresent(untouched);
++        check(untouched.edits == 0 && untouched.applies == 0 && untouched.seen.equals(RETIRED),
++                "nothing to remove means no preference write");
++        check(untouched.existing.equals(Set.of("account_pref", "theme_pref", "remote_config_value")),
++                "unrelated preferences remain");
++
++        for (String key : RETIRED) {
++            FakePreferences present = new FakePreferences(key, "local_settings");
++            SafeGramLegacyUpdateCache.discardIfPresent(present);
++            check(present.applies == 1 && present.removed.equals(RETIRED), "scoped cleanup even for one residual key");
++            check(present.existing.equals(Set.of("local_settings")), "retired key removed without touching local settings");
++            SafeGramLegacyUpdateCache.discardIfPresent(present);
++            check(present.applies == 1 && present.edits == 1, "cleanup does not keep rewriting");
++        }
++
++        FakePreferences withSave = new FakePreferences("appUpdate", "appUpdateBuild", "appUpdateCheckTime", "unrelated");
++        SharedPreferences.Editor transaction = withSave.edit();
++        SafeGramLegacyUpdateCache.removeFrom(transaction);
++        check(withSave.applies == 0 && withSave.seen.isEmpty(), "save path does not read or commit independently");
++        transaction.apply();
++        check(withSave.existing.equals(Set.of("unrelated")) && withSave.applies == 1, "uses existing transaction");
++
++        FakePreferences broken = new FakePreferences("appUpdate");
++        broken.unavailable = true;
++        SafeGramLegacyUpdateCache.discardIfPresent(broken);
++        check(broken.edits == 0 && broken.applies == 0, "unavailable preference cache does not abort caller");
++
++        FakePreferences blockedWrite = new FakePreferences("appUpdate");
++        blockedWrite.applyFails = true;
++        SafeGramLegacyUpdateCache.discardIfPresent(blockedWrite);
++        check(blockedWrite.edits == 1 && blockedWrite.applies == 0 && blockedWrite.existing.contains("appUpdate"),
++                "cannot delete on failed write, no broader fallback");
++        System.out.println("SafeGram retired updater cache: " + checks + " checks passed");
++    }
++}
+diff --git a/Tools/safegram/legacy-update-cache-test/android/content/SharedPreferences.java b/Tools/safegram/legacy-update-cache-test/android/content/SharedPreferences.java
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/legacy-update-cache-test/android/content/SharedPreferences.java
+@@ -0,0 +1,12 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package android.content;
++
++/** Only key presence and scoped removals are exposed to the cleanup helper. */
++public interface SharedPreferences {
++    boolean contains(String key);
++    Editor edit();
++    interface Editor {
++        Editor remove(String key);
++        void apply();
++    }
++}
+diff --git a/Tools/safegram/legacy-update-cache-test/check.sh b/Tools/safegram/legacy-update-cache-test/check.sh
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/legacy-update-cache-test/check.sh
+@@ -0,0 +1,13 @@
++#!/usr/bin/env bash
++# SPDX-License-Identifier: GPL-3.0-or-later
++set -eu
++here=$(cd "$(dirname "$0")" && pwd)
++root=$(cd "$here/../../.." && pwd)
++src="$root/TMessagesProj/src/main/java/io/safegram"
++out=$(mktemp -d)
++trap 'rm -rf -- "$out"' EXIT
++if command -v javac >/dev/null; then compiler=(javac); else compiler=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
++"${compiler[@]}" -encoding UTF-8 -d "$out" "$here/android/content/SharedPreferences.java" \
++    "$src/SafeGramLegacyUpdateCache.java" "$here/SafeGramLegacyUpdateCacheTest.java"
++java -cp "$out" io.safegram.SafeGramLegacyUpdateCacheTest
++python3 "$here/check_callsites.py" "$root"
+diff --git a/Tools/safegram/legacy-update-cache-test/check_callsites.py b/Tools/safegram/legacy-update-cache-test/check_callsites.py
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/legacy-update-cache-test/check_callsites.py
+@@ -0,0 +1,32 @@
++# SPDX-License-Identifier: GPL-3.0-or-later
++"""Static checks for the tiny guarded routes in Android host code; doesn't run the app."""
++from pathlib import Path
++import re
++import sys
++
++base = Path(sys.argv[1]) / "TMessagesProj/src/main/java"
++messenger = base / "org/telegram/messenger"
++shared = (messenger / "SharedConfig.java").read_text(encoding="utf-8")
++ref = (messenger / "FileRefController.java").read_text(encoding="utf-8")
++build = (messenger / "BuildVars.java").read_text(encoding="utf-8")
++services = (base / "com/exteragram/messenger/ExteraServices.kt").read_text(encoding="utf-8")
++launch = (base / "org/telegram/ui/LaunchActivity.java").read_text(encoding="utf-8")
++assert "public static final boolean SAFEGRAM_UPSTREAM_UPDATER = false;" in build
++guard = "if (BuildVars.SAFEGRAM_UPSTREAM_UPDATER) {"
++read_first = 'lastUpdateCheckTime = preferences.getLong("appUpdateCheckTime", 0L);'
++assert re.search(re.escape(guard) + r"\s*" + re.escape(read_first), shared)
++read = shared.split(read_first, 1)[1].split('io.safegram.SafeGramLegacyUpdateCache.discardIfPresent(preferences);', 1)[0]
++assert 'String update = preferences.getString("appUpdate", null);' in read
++assert 'pendingAppUpdateBuildVersion = preferences.getInt("appUpdateBuild", buildVersion());' in read
++assert "Base64.decode(update, Base64.DEFAULT)" in read
++assert re.search(r"} else \{\s*pendingAppUpdate = null;\s*pendingAppUpdateBuildVersion = 0;\s*lastUpdateCheckTime = 0L;\s*$", read)
++assert shared.count('preferences.getString("appUpdate"') == 1
++assert shared.count('preferences.getLong("appUpdateCheckTime"') == 1
++assert shared.count('pendingAppUpdate.serializeToStream(data);') == 1
++assert re.search(re.escape(guard) + r"\s*if \(pendingAppUpdate != null\)", shared)
++assert re.search(r'editor\.putLong\("appUpdateCheckTime", lastUpdateCheckTime\);\s*} else \{\s*'
++                 r'io\.safegram\.SafeGramLegacyUpdateCache\.removeFrom\(editor\);', shared)
++assert ref.count("response instanceof TLRPC.TL_help_appUpdate") == 2
++assert ref.count("BuildVars.SAFEGRAM_UPSTREAM_UPDATER && response instanceof TLRPC.TL_help_appUpdate") == 2
++assert "RemoteUtils.init()" in services and "RemoteUtils.init();" in launch
++print("SafeGram updater restore/save/reply callsites guarded; startup and resume remote config still present")
+diff --git a/TMessagesProj/src/main/java/io/safegram/SafeGramLegacyUpdateCache.java b/TMessagesProj/src/main/java/io/safegram/SafeGramLegacyUpdateCache.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/SafeGramLegacyUpdateCache.java
+@@ -0,0 +1,31 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram;
++
++import android.content.SharedPreferences;
++
++/** Cache cleanup for the disabled inherited APK updater, not the live app configuration. */
++public final class SafeGramLegacyUpdateCache {
++    private static final String UPDATE = "appUpdate";
++    private static final String BUILD = "appUpdateBuild";
++    private static final String CHECK_TIME = "appUpdateCheckTime";
++
++    private SafeGramLegacyUpdateCache() {}
++
++    /** Adds only the retired updater's removals to an existing preference transaction. */
++    public static void removeFrom(SharedPreferences.Editor editor) {
++        editor.remove(UPDATE).remove(BUILD).remove(CHECK_TIME);
++    }
++
++    /** Does not open, decode, copy, cast or log any stale update value. */
++    public static void discardIfPresent(SharedPreferences preferences) {
++        try {
++            if (!preferences.contains(UPDATE) && !preferences.contains(BUILD)
++                    && !preferences.contains(CHECK_TIME)) return;
++            SharedPreferences.Editor editor = preferences.edit();
++            removeFrom(editor);
++            editor.apply();
++        } catch (RuntimeException unavailable) {
++            // The disabled updater still cannot read or act on an inaccessible cache.
++        }
++    }
++}
