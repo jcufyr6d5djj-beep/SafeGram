@@ -1,0 +1,257 @@
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/appicons/ui/AppIconsActivity.java b/TMessagesProj/src/main/java/com/exteragram/messenger/appicons/ui/AppIconsActivity.java
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/appicons/ui/AppIconsActivity.java
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/appicons/ui/AppIconsActivity.java
+@@ -27,6 +27,7 @@
+ import android.graphics.RadialGradient;
+ import android.graphics.Shader;
+ import android.graphics.drawable.Drawable;
++import android.util.TypedValue;
+ import android.view.Gravity;
+ import android.view.MotionEvent;
+ import android.view.View;
+@@ -110,9 +111,17 @@
+ 
+     @Override
+     public View createView(Context context) {
++        if (colorAnimator != null) {
++            colorAnimator.cancel();
++            colorAnimator = null;
++        }
++        scrolled = 0;
++        collapse = topFade = 0f;
+         applyingIcon = false;
+         appliedIcon = AppIconController.getSelectedIcon();
+-        previewIcon = appliedIcon;
++        if (previewIcon == null || (previewIcon != appliedIcon && !previewIcon.isAvailable())) {
++            previewIcon = appliedIcon;
++        }
+         backgroundColor = AppIconPreviewLoader.getAccentTint(previewIcon);
+ 
+         actionBar.setBackButtonImage(R.drawable.ic_ab_back);
+@@ -143,7 +152,7 @@
+         heroView.set(previewIcon);
+         contentView.addView(heroView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP));
+ 
+-        listView = new UniversalRecyclerView(this, this::fillItems, this::onItemClick, null);
++        listView = new UniversalRecyclerView(this, this::fillItems, null, null);
+         listView.setSpanCount(getSpanCount(getGridWidth(AndroidUtilities.displaySize.x, AndroidUtilities.displaySize.y)));
+         listView.adapter.setApplyBackground(false);
+         listView.setDrawSelection(false);
+@@ -204,9 +213,19 @@
+     }
+ 
+     private int getSpanCount(int gridWidth) {
+-        final int content = gridWidth - dp(LIST_PADDING_DP) * 2;
+-        int columns = Math.max(3, Math.min(8, Math.round(content / (float) dp(COLUMN_WIDTH_DP))));
+-        if (columns < 8 && content / (float) columns > dp(CELL_MAX_WIDTH_DP)) {
++        final float labelSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, AppIconCell.TITLE_SIZE_SP,
++                contentView.getResources().getDisplayMetrics());
++        return getSpanCount(gridWidth, labelSize / dp(AppIconCell.TITLE_SIZE_SP));
++    }
++
++    static int getSpanCount(int gridWidth, float labelScale) {
++        final int content = Math.max(0, gridWidth - dp(LIST_PADDING_DP) * 2);
++        if (!Float.isFinite(labelScale)) labelScale = 1f;
++        final float scale = Math.max(1f, Math.min(1.60f, labelScale));
++        final int maximum = Math.max(1, Math.min(8, content / dp(72)));
++        int columns = Math.max(1, Math.min(maximum, Math.round(content / (dp(COLUMN_WIDTH_DP) * scale))));
++        if (columns < maximum && content / (float) columns > dp(CELL_MAX_WIDTH_DP) * scale
++                && content / (float) (columns + 1) >= dp(88) * scale) {
+             columns++;
+         }
+         return columns;
+@@ -220,18 +239,22 @@
+ 
+     private void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
+         final List<AppIcon> icons = AppIconController.getAvailableIcons();
+-        if (previewIcon == null || !icons.contains(previewIcon)) {
+-            appliedIcon = AppIconController.getSelectedIcon();
+-            previewIcon = appliedIcon;
++        if (appliedIcon != null && !icons.contains(appliedIcon)) {
++            // Keep the current icon visible even after its seasonal offer ends.
++            icons.add(0, appliedIcon);
+         }
+-
++        final ContentView owner = contentView;
+         for (AppIcon icon : icons) {
+-            items.add(AppIconCell.Factory.asAppIcon(icon, icon == previewIcon));
++            items.add(AppIconCell.Factory.asAppIcon(icon, icon == previewIcon, view -> {
++                if (contentView == owner && !isFinished && !isPaused()) {
++                    selectPreview(icon);
++                }
++            }));
+         }
+     }
+ 
+-    private void onItemClick(UItem item, View view, int position, float x, float y) {
+-        if (!(item.object instanceof AppIcon icon) || icon == previewIcon) {
++    private void selectPreview(AppIcon icon) {
++        if (icon == previewIcon || (icon != appliedIcon && !icon.isAvailable()) || heroView == null || listView == null) {
+             return;
+         }
+         previewIcon = icon;
+@@ -255,8 +278,14 @@
+     public void onResume() {
+         super.onResume();
+         if (contentView == null || applyingIcon) return;
++        final AppIcon before = appliedIcon;
+         appliedIcon = AppIconController.getSelectedIcon();
+-        updateButton(false);
++        if (previewIcon != null && previewIcon != appliedIcon && !previewIcon.isAvailable()) {
++            selectPreview(appliedIcon);
++        } else {
++            updateButton(false);
++            if (before != appliedIcon && listView != null) listView.adapter.update(false);
++        }
+     }
+ 
+     private void onButtonClick() {
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/appicons/ui/components/AppIconCell.java b/TMessagesProj/src/main/java/com/exteragram/messenger/appicons/ui/components/AppIconCell.java
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/appicons/ui/components/AppIconCell.java
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/appicons/ui/components/AppIconCell.java
+@@ -21,10 +21,13 @@
+ import android.content.Context;
+ import android.graphics.Canvas;
+ import android.graphics.Paint;
++import android.os.Build;
+ import android.text.TextUtils;
+ import android.util.TypedValue;
+ import android.view.Gravity;
+ import android.view.View;
++import android.view.accessibility.AccessibilityNodeInfo;
++import android.widget.Button;
+ import android.widget.FrameLayout;
+ import android.widget.LinearLayout;
+ import android.widget.TextView;
+@@ -49,11 +52,13 @@
+ public class AppIconCell extends LinearLayout implements Theme.Colorable {
+ 
+     public static final int PREVIEW_SIZE_DP = 68;
++    public static final int TITLE_SIZE_SP = 13;
+     private static final int CHECKBOX_SIZE_DP = 21;
+     private static final float SELECTION_BLEND = 0.07f;
+ 
+     private final Theme.ResourcesProvider resourcesProvider;
+     private final Paint selectionPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final Paint focusPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+     private final FrameLayout previewContainer;
+     private final AppIconPreviewView previewView;
+     private final CheckBox2 checkBox;
+@@ -71,10 +76,15 @@
+         setClipChildren(false);
+         setOrientation(VERTICAL);
+         setGravity(Gravity.CENTER_HORIZONTAL);
++        setFocusable(true);
++        setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
++        focusPaint.setStyle(Paint.Style.STROKE);
++        focusPaint.setStrokeWidth(dp(2));
+         setPadding(dp(4), dp(10), dp(4), dp(12));
+ 
+         previewContainer = new FrameLayout(context);
+         previewContainer.setClipChildren(false);
++        previewContainer.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+         previewView = new AppIconPreviewView(context, resourcesProvider);
+         previewContainer.addView(previewView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+ 
+@@ -90,16 +100,16 @@
+         addView(previewContainer, LayoutHelper.createLinear(PREVIEW_SIZE_DP, PREVIEW_SIZE_DP, Gravity.CENTER_HORIZONTAL));
+ 
+         titleView = new TextView(context);
+-        titleView.setMaxLines(2);
++        titleView.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
++        titleView.setMaxLines(3);
+         titleView.setGravity(Gravity.CENTER);
+         titleView.setEllipsize(TextUtils.TruncateAt.END);
+         titleView.setTypeface(AndroidUtilities.regular());
+-        titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+-        titleView.setLineSpacing(0, 0.95f);
++        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, TITLE_SIZE_SP);
+         titleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider));
+         addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 0, 8, 0, 0));
+ 
+-        ScaleStateListAnimator.apply(this, 0.05f, 1.2f);
++        if (animationsEnabled()) ScaleStateListAnimator.apply(this, 0.05f, 1.2f);
+     }
+ 
+     @Override
+@@ -111,7 +121,7 @@
+     @Override
+     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+         final int available = MeasureSpec.getSize(widthMeasureSpec) - getPaddingLeft() - getPaddingRight();
+-        final int size = Math.max(dp(40), Math.min(dp(PREVIEW_SIZE_DP), available));
++        final int size = Math.max(0, Math.min(dp(PREVIEW_SIZE_DP), available));
+         final LayoutParams params = (LayoutParams) previewContainer.getLayoutParams();
+         if (params.width != size) {
+             params.width = params.height = size;
+@@ -127,19 +137,44 @@
+ 
+     @Override
+     protected void onDraw(@NonNull Canvas canvas) {
+-        if (selection <= 0f) {
+-            return;
++        if (selection > 0f || hasFocus()) {
++            AndroidUtilities.rectTmp.set(dp(2), dp(2), getWidth() - dp(2), getHeight() - dp(2));
++            if (selection > 0f) {
++                selectionPaint.setColor(getSelectionColor());
++                canvas.drawRoundRect(AndroidUtilities.rectTmp, dp(16), dp(16), selectionPaint);
++            }
++            if (hasFocus()) {
++                focusPaint.setColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider));
++                canvas.drawRoundRect(AndroidUtilities.rectTmp, dp(16), dp(16), focusPaint);
++            }
+         }
+-        selectionPaint.setColor(getSelectionColor());
+-        AndroidUtilities.rectTmp.set(dp(2), dp(2), getWidth() - dp(2), getHeight() - dp(2));
+-        canvas.drawRoundRect(AndroidUtilities.rectTmp, dp(16), dp(16), selectionPaint);
++    }
++
++    @Override
++    protected void drawableStateChanged() {
++        super.drawableStateChanged();
++        invalidate();
++    }
++
++    @Override
++    public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
++        super.onInitializeAccessibilityNodeInfo(info);
++        info.setClassName(Button.class.getName());
++        info.setSelected(isSelected());
+     }
+ 
+     public void set(AppIcon icon, boolean selected, boolean animated) {
+         this.icon = icon;
+         previewView.setIcon(icon);
+-        titleView.setText(icon.getTitle());
+-        setSelected(selected, animated);
++        CharSequence title = icon.getTitle();
++        titleView.setText(title);
++        setContentDescription(title);
++        super.setSelected(selected);
++        setSelected(selected, animated && animationsEnabled());
++    }
++
++    private static boolean animationsEnabled() {
++        return Build.VERSION.SDK_INT < 26 || ValueAnimator.areAnimatorsEnabled();
+     }
+ 
+     public AppIcon getIcon() {
+@@ -185,6 +220,7 @@
+         public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
+             if (view instanceof AppIconCell cell && item.object instanceof AppIcon icon) {
+                 cell.set(icon, item.checked, cell.getIcon() == icon);
++                cell.setOnClickListener(item.clickCallback);
+             }
+         }
+ 
+@@ -198,9 +234,10 @@
+             return a.object == b.object && a.checked == b.checked;
+         }
+ 
+-        public static UItem asAppIcon(AppIcon icon, boolean selected) {
++        public static UItem asAppIcon(AppIcon icon, boolean selected, View.OnClickListener select) {
+             UItem item = UItem.ofFactory(Factory.class);
+             item.object = icon;
++            item.clickCallback = select;
+             item.checked = selected;
+             item.spanCount = 1;
+             item.transparent = true;

@@ -1,0 +1,235 @@
+diff --git a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+index 91482e7..71bb034 100644
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -37,6 +37,8 @@ import com.exteragram.messenger.replaceEditedWithIcon
+ import com.exteragram.messenger.replyColors
+ import com.exteragram.messenger.replyEmoji
+ import com.exteragram.messenger.replyBackground
++import io.safegram.plugins.SafeClassicVisualConfirmation
++import io.safegram.plugins.SafeClassicVisualState
+ import io.safegram.plugins.SafePluginInventory
+ import io.safegram.plugins.SafePluginReview
+ import io.safegram.plugins.review.SafeGramImportReviewDialog
+@@ -59,6 +61,7 @@ import java.io.File
+ import java.util.ArrayList
+ import org.telegram.messenger.AndroidUtilities
+ import org.telegram.messenger.LocaleController.getString
++import org.telegram.messenger.UserConfig
+ import org.telegram.messenger.Utilities
+ import org.telegram.messenger.R
+ import org.telegram.ui.ActionBar.AlertDialog
+@@ -475,7 +478,7 @@ class PluginsActivity : BasePreferencesActivity() {
+                 .setMessage(safeString(R.string.SafeGramHooksGrantBody))
+                 .setNegativeButton(getString(R.string.Cancel), null)
+                 .setPositiveButton(safeString(R.string.SafeGramHooksGrantAll)) { _, _ ->
+-                    if (canConfirmHooks(this, activity)) {
++                    if (canConfirmLocalImport(this, activity)) {
+                         if (snapshot.setAllEnabled(activity, true)) listView.adapter?.update(false)
+                         else hooksChanged(this)
+                     }
+@@ -741,7 +744,7 @@ class PluginsActivity : BasePreferencesActivity() {
+             dialog.show(save, null, null)
+         }
+ 
+-        private fun canConfirmHooks(fragment: BaseFragment, activity: Activity): Boolean =
++        private fun canConfirmLocalImport(fragment: BaseFragment, activity: Activity): Boolean =
+             fragment.parentActivity === activity && !fragment.isPaused() && !fragment.isFinished &&
+                 fragment.isLastFragment() && !activity.isFinishing && !activity.isDestroyed
+ 
+@@ -807,7 +810,7 @@ class PluginsActivity : BasePreferencesActivity() {
+                         importContext(activity, null, fromPinnedChannel, previous) + "\n\n" + names)
+                     .setNegativeButton(getString(R.string.Cancel), null)
+                     .setPositiveButton(safeString(R.string.SafeGramHooksImportOff)) { _, _ ->
+-                        if (canConfirmHooks(fragment, activity)) {
++                        if (canConfirmLocalImport(fragment, activity)) {
+                             if (!previous.replace(activity, review)) {
+                                 hooksChanged(fragment)
+                                 return@setPositiveButton
+@@ -823,6 +826,14 @@ class PluginsActivity : BasePreferencesActivity() {
+                 showRejectedReview(fragment, activity, review.toInt(), inChat, save, documentNameUnavailable)
+                 return
+             }
++            if (!canConfirmLocalImport(fragment, activity)) return
++            val account = fragment.currentAccount
++            if (UserConfig.selectedAccount != account) return
++            val baseline = classicVisualState(activity, style) ?: run {
++                classicVisualChanged(fragment)
++                return
++            }
++            val confirmation = SafeClassicVisualConfirmation(baseline)
+             val lines = mutableListOf(
+                 safeString(when {
+                     fromPinnedChannel -> R.string.SafeGramChannelBadge
+@@ -855,7 +866,10 @@ class PluginsActivity : BasePreferencesActivity() {
+                 .setMessage(lines.joinToString("\n"))
+                 .setNegativeButton(getString(R.string.Cancel), null)
+                 .setPositiveButton(safeString(R.string.SafeGramApply)) { _, _ ->
+-                    if (fragment.parentActivity === activity) {
++                    val visible = canConfirmLocalImport(fragment, activity) &&
++                        fragment.currentAccount == account && UserConfig.selectedAccount == account
++                    val current = if (visible) classicVisualState(activity, style) else null
++                    val applied = confirmation.applyIfCurrent(current) {
+                         glassMenuAndHeader(style)
+                         if (SafeVisualPolicy.hasLayout(style)) {
+                             centerTitle = (style and 8) != 0
+@@ -873,9 +887,32 @@ class PluginsActivity : BasePreferencesActivity() {
+                             .edit().putInt("style", style).apply()
+                         if (receipt != null) SafePluginReceipts.remember(activity, receipt)
+                     }
++                    if (!applied && visible) classicVisualChanged(fragment)
+                 }.create())
+         }
+ 
++        private fun classicVisualState(activity: Activity, style: Int): SafeClassicVisualState? = try {
++            SafeClassicVisualState(
++                activity.applicationContext.getSharedPreferences("safegram_visual", 0).getInt("style", -1),
++                glassOutlineStyle.ordinal,
++                headerBlurStyle.ordinal,
++                glassMessageMenu,
++                if (SafeVisualPolicy.hasLayout(style)) SafeClassicVisualState.Layout(centerTitle, sectionRadius) else null,
++                if (SafeVisualPolicy.hasChatAppearance(style)) SafeClassicVisualState.Chat(
++                    removeMessageTail, replaceEditedWithIcon, replyColors, replyEmoji, replyBackground,
++                ) else null,
++            )
++        } catch (_: RuntimeException) {
++            null
++        }
++
++        private fun classicVisualChanged(fragment: BaseFragment) {
++            if (BulletinFactory.canShowBulletin(fragment)) {
++                BulletinFactory.of(fragment).createSimpleBulletin(R.raw.info,
++                    safeString(R.string.SafeGramClassicVisualChanged), 2).show()
++            }
++        }
++
+         private fun glassMenuAndHeader(style: Int) {
+             if (!SafeVisualPolicy.isApprovedStyle(style)) return
+             glassOutlineStyle = if ((style and 1) != 0) GlassOutlineStyle.GLARE else GlassOutlineStyle.SOLID
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeClassicVisualConfirmation.kt b/TMessagesProj/src/main/java/io/safegram/plugins/SafeClassicVisualConfirmation.kt
+new file mode 100644
+index 0000000..cf3739f
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeClassicVisualConfirmation.kt
+@@ -0,0 +1,34 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins
++
++/** A snapshot of only the existing appearance values an approved classic preset would touch. */
++internal data class SafeClassicVisualState(
++    val marker: Int,
++    val outline: Int,
++    val header: Int,
++    val glassMenu: Boolean,
++    val layout: Layout?,
++    val chat: Chat?,
++) {
++    data class Layout(val titleCentered: Boolean, val sectionRadius: Float)
++    data class Chat(
++        val removeTail: Boolean,
++        val editedIcon: Boolean,
++        val replyColors: Boolean,
++        val replyEmoji: Boolean,
++        val replyBackground: Boolean,
++    )
++}
++
++/** One confirmation on the UI thread. A failed attempt is never replayed. */
++internal class SafeClassicVisualConfirmation(private val baseline: SafeClassicVisualState) {
++    private var consumed = false
++
++    fun applyIfCurrent(current: SafeClassicVisualState?, apply: () -> Unit): Boolean {
++        if (consumed) return false
++        consumed = true
++        if (current != baseline) return false
++        apply()
++        return true
++    }
++}
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_classic_visual_confirmation.xml b/TMessagesProj/src/main/res/values-ru/safegram_classic_visual_confirmation.xml
+new file mode 100644
+index 0000000..32174cb
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_classic_visual_confirmation.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramClassicVisualChanged">Настройки оформления изменились или их не удалось прочитать. Пресет не применён. Откройте его заново.</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values/safegram_classic_visual_confirmation.xml b/TMessagesProj/src/main/res/values/safegram_classic_visual_confirmation.xml
+new file mode 100644
+index 0000000..ef8558b
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_classic_visual_confirmation.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramClassicVisualChanged">Appearance settings changed or could not be read. Nothing was applied. Open the preset again.</string>
++</resources>
+diff --git a/Tools/safegram/classic-visual-confirmation-test/Check.kt b/Tools/safegram/classic-visual-confirmation-test/Check.kt
+new file mode 100644
+index 0000000..eb1632c
+--- /dev/null
++++ b/Tools/safegram/classic-visual-confirmation-test/Check.kt
+@@ -0,0 +1,44 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins
++
++private val base = SafeClassicVisualState(
++    1, 0, 1, true, SafeClassicVisualState.Layout(false, 12f),
++    SafeClassicVisualState.Chat(true, false, true, false, true),
++)
++
++fun main() {
++    var applied = 0
++    var checks = 0
++    fun verify(ok: Boolean, message: String) {
++        checks++
++        check(ok) { message }
++    }
++    val success = SafeClassicVisualConfirmation(base)
++    verify(success.applyIfCurrent(base.copy()) { applied++ }, "unchanged current appearance can apply")
++    verify(!success.applyIfCurrent(base) { applied++ }, "same confirmation cannot apply twice")
++    val rejected = SafeClassicVisualConfirmation(base)
++    verify(!rejected.applyIfCurrent(null) { applied++ }, "unavailable/hidden state cannot apply")
++    verify(!rejected.applyIfCurrent(base) { applied++ }, "a rejected confirmation cannot be replayed")
++    val layout = requireNotNull(base.layout)
++    val chat = requireNotNull(base.chat)
++    listOf(
++        base.copy(marker = 2), base.copy(outline = 1), base.copy(header = 2),
++        base.copy(glassMenu = false),
++        base.copy(layout = layout.copy(titleCentered = true)),
++        base.copy(layout = layout.copy(sectionRadius = 20f)),
++        base.copy(chat = chat.copy(removeTail = false)),
++        base.copy(chat = chat.copy(editedIcon = true)),
++        base.copy(chat = chat.copy(replyColors = false)),
++        base.copy(chat = chat.copy(replyEmoji = true)),
++        base.copy(chat = chat.copy(replyBackground = false)),
++    ).forEachIndexed { index, change ->
++        verify(!SafeClassicVisualConfirmation(base).applyIfCurrent(change) { applied++ },
++            "reject overlapping changed appearance field $index")
++    }
++    val v1 = base.copy(layout = null, chat = null)
++    val v2 = base.copy(chat = null)
++    verify(SafeClassicVisualConfirmation(v1).applyIfCurrent(v1.copy()) { applied++ }, "V1 does not record layout or chat")
++    verify(SafeClassicVisualConfirmation(v2).applyIfCurrent(v2.copy()) { applied++ }, "V2 does not record chat")
++    verify(applied == 3, "all other checks were nonmutating")
++    println("Classic visual confirmation: $checks checks passed")
++}
+diff --git a/Tools/safegram/classic-visual-confirmation-test/check.sh b/Tools/safegram/classic-visual-confirmation-test/check.sh
+new file mode 100755
+index 0000000..36cc4a2
+--- /dev/null
++++ b/Tools/safegram/classic-visual-confirmation-test/check.sh
+@@ -0,0 +1,11 @@
++#!/usr/bin/env bash
++# SPDX-License-Identifier: GPL-3.0-or-later
++set -euo pipefail
++here="$(cd -- "$(dirname -- "$0")" && pwd -P)"
++root="$(cd -- "$here/../../.." && pwd -P)"
++out="$(mktemp -d)"
++trap 'rm -rf -- "$out"' EXIT
++"${KOTLINC:-kotlinc}" -Werror -include-runtime \
++    "$root/TMessagesProj/src/main/java/io/safegram/plugins/SafeClassicVisualConfirmation.kt" "$here/Check.kt" \
++    -d "$out/confirmation.jar"
++java -jar "$out/confirmation.jar"

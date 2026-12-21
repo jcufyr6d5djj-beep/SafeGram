@@ -1,0 +1,272 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/NotificationsCheckCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/NotificationsCheckCell.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/NotificationsCheckCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/NotificationsCheckCell.java
+@@ -12,8 +12,8 @@
+ 
+ import android.content.Context;
+ import android.graphics.Canvas;
++import android.graphics.Color;
+ import android.graphics.PorterDuff;
+-import android.graphics.PorterDuffColorFilter;
+ import android.text.TextUtils;
+ import android.util.TypedValue;
+ import android.view.Gravity;
+@@ -21,7 +21,12 @@
+ import android.view.accessibility.AccessibilityNodeInfo;
+ import android.widget.FrameLayout;
+ import android.widget.ImageView;
++import android.widget.LinearLayout;
+ import android.widget.TextView;
++
++import androidx.core.graphics.ColorUtils;
++
++import java.util.HashSet;
+ 
+ import org.telegram.messenger.AndroidUtilities;
+ import org.telegram.messenger.LocaleController;
+@@ -32,7 +37,7 @@
+ import org.telegram.ui.Components.LayoutHelper;
+ import org.telegram.ui.Components.Switch;
+ 
+-public class NotificationsCheckCell extends FrameLayout {
++public class NotificationsCheckCell extends FrameLayout implements Theme.Colorable {
+ 
+     private TextView textView;
+     private AnimatedTextView valueTextView;
+@@ -43,6 +48,7 @@
+     private boolean needDivider;
+     private boolean drawLine = true;
+     private boolean isMultiline;
++    private boolean readableLabels;
+     private int currentHeight;
+     private boolean animationsEnabled;
+     private Theme.ResourcesProvider resourcesProvider;
+@@ -124,6 +130,77 @@
+         setClipChildren(false);
+     }
+ 
++    /** Keeps the existing switch and its click zones; only the labels can grow. */
++    public void enableReadableLabels() {
++        if (readableLabels) {
++            return;
++        }
++        readableLabels = true;
++        final LayoutParams margins = (LayoutParams) textView.getLayoutParams();
++        removeView(textView);
++        removeView(multilineValueTextView);
++
++        final LinearLayout labels = new LinearLayout(getContext());
++        labels.setOrientation(LinearLayout.VERTICAL);
++        labels.setPadding(0, dp(10), 0, dp(10));
++        // The existing switch row announces the complete label and value once.
++        labels.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
++        textView.setSingleLine(false);
++        textView.setMinLines(0);
++        textView.setMaxLines(Integer.MAX_VALUE);
++        textView.setEllipsize(null);
++        textView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
++        multilineValueTextView.setMinLines(0);
++        multilineValueTextView.setMaxLines(Integer.MAX_VALUE);
++        multilineValueTextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
++
++        labels.addView(textView, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
++        final LinearLayout.LayoutParams detail = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
++        detail.topMargin = dp(3);
++        labels.addView(multilineValueTextView, detail);
++        final LayoutParams column = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL);
++        column.leftMargin = margins.leftMargin;
++        column.rightMargin = margins.rightMargin;
++        addView(labels, column);
++        setMinimumHeight(dp(currentHeight));
++        setMultiline(isMultiline);
++        updateColors();
++    }
++
++    @Override
++    public void addColorKeys(HashSet<Integer> colors) {
++        if (!readableLabels) return;
++        colors.add(Theme.key_windowBackgroundWhiteGrayText2);
++        colors.add(Theme.key_windowBackgroundWhite);
++        colors.add(Theme.key_windowBackgroundGray);
++    }
++
++    @Override
++    public void updateColors() {
++        if (!readableLabels) return;
++        final int surface = ColorUtils.compositeColors(
++                Theme.getColor(Theme.key_windowBackgroundWhite, resourcesProvider),
++                ColorUtils.setAlphaComponent(Theme.getColor(Theme.key_windowBackgroundGray, resourcesProvider), 255));
++        final int preferred = ColorUtils.compositeColors(
++                Theme.getColor(Theme.key_windowBackgroundWhiteGrayText2, resourcesProvider), surface);
++        int ink = preferred;
++        if (ColorUtils.calculateContrast(preferred, surface) < 4.5) {
++            final int pole = ColorUtils.calculateContrast(Color.BLACK, surface) >=
++                    ColorUtils.calculateContrast(Color.WHITE, surface) ? Color.BLACK : Color.WHITE;
++            int low = 0, high = 256;
++            while (high - low > 1) {
++                int middle = (high + low) / 2;
++                if (ColorUtils.calculateContrast(ColorUtils.blendARGB(preferred, pole, middle / 256f), surface) >= 4.5) {
++                    high = middle;
++                } else {
++                    low = middle;
++                }
++            }
++            ink = ColorUtils.blendARGB(preferred, pole, high / 256f);
++        }
++        multilineValueTextView.setTextColor(ink);
++    }
++
+     public Switch getCheckBox() {
+         return checkBox;
+     }
+@@ -134,7 +211,7 @@
+ 
+     @Override
+     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+-        if (isMultiline) {
++        if (readableLabels || isMultiline) {
+             super.onMeasure(MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+         } else {
+             super.onMeasure(MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(currentHeight), MeasureSpec.EXACTLY));
+@@ -165,22 +242,23 @@
+         }
+         checkBox.setChecked(checked, iconType, animationsEnabled);
+         setMultiline(multiline);
+-        if (isMultiline) {
++        if (readableLabels || isMultiline) {
+             multilineValueTextView.setText(value);
++            multilineValueTextView.setVisibility(readableLabels && TextUtils.isEmpty(value) ? View.GONE : View.VISIBLE);
+         } else {
+             valueTextView.setText(value, animated);
+-        }
+-        (isMultiline ? multilineValueTextView : valueTextView).setVisibility(VISIBLE);
++            valueTextView.setVisibility(View.VISIBLE);
++        }
+         checkBox.setContentDescription(text);
+         needDivider = divider;
+     }
+ 
+     public void setMultiline(boolean multiline) {
+         isMultiline = multiline;
+-        if (multiline) {
+-            multilineValueTextView.setVisibility(View.VISIBLE);
++        if (readableLabels || multiline) {
++            multilineValueTextView.setVisibility(readableLabels && TextUtils.isEmpty(multilineValueTextView.getText()) ? View.GONE : View.VISIBLE);
+             valueTextView.setVisibility(View.GONE);
+-            multilineValueTextView.setPadding(0, 0, 0, dp(8));
++            multilineValueTextView.setPadding(0, 0, 0, readableLabels ? 0 : dp(8));
+         } else {
+             multilineValueTextView.setVisibility(View.GONE);
+             valueTextView.setVisibility(View.VISIBLE);
+@@ -189,8 +267,11 @@
+     }
+ 
+     public void setValue(CharSequence value) {
+-        if (isMultiline) {
++        if (readableLabels || isMultiline) {
+             multilineValueTextView.setText(value);
++            if (readableLabels) {
++                multilineValueTextView.setVisibility(TextUtils.isEmpty(value) ? View.GONE : View.VISIBLE);
++            }
+         } else {
+             valueTextView.setText(value, true);
+         }
+@@ -240,7 +321,7 @@
+         info.setClassName("android.widget.Switch");
+         StringBuilder sb = new StringBuilder();
+         sb.append(textView.getText());
+-        if (isMultiline) {
++        if (readableLabels || isMultiline) {
+             if (multilineValueTextView != null && !TextUtils.isEmpty(multilineValueTextView.getText())) {
+                 sb.append("\n");
+                 sb.append(multilineValueTextView.getText());
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/NotificationsSettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/NotificationsSettingsActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/NotificationsSettingsActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/NotificationsSettingsActivity.java
+@@ -967,9 +967,12 @@
+                 case 2:
+                     view = new TextDetailSettingsCell(mContext);
+                     break;
+-                case 3:
+-                    view = new NotificationsCheckCell(mContext, 21, 64, true, resourceProvider);
+-                    break;
++                case 3: {
++                    NotificationsCheckCell cell = new NotificationsCheckCell(mContext, 21, 64, true, resourceProvider);
++                    cell.enableReadableLabels();
++                    view = cell;
++                    break;
++                }
+                 case 4:
+                     view = new ShadowSectionCell(mContext, resourceProvider);
+                     break;
+diff --git a/Tools/safegram-tests/check-safegram-notification-labels.py b/Tools/safegram-tests/check-safegram-notification-labels.py
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram-tests/check-safegram-notification-labels.py
+@@ -0,0 +1,66 @@
++"""Source contract for adaptive notification category labels; not a runtime/delivery test."""
++import math
++import pathlib
++import sys
++
++def check_source(repo):
++    source = repo / "TMessagesProj/src/main/java/org/telegram/ui"
++    cell = (source / "Cells/NotificationsCheckCell.java").read_text()
++    host = (source / "NotificationsSettingsActivity.java").read_text()
++    assert host.count("cell.enableReadableLabels();") == 1
++    assert "NotificationsCheckCell(mContext, 21, 64, true, resourceProvider)" in host
++    assert "LocaleController.isRTL && x <= dp(76) || !LocaleController.isRTL && x >= view.getMeasuredWidth() - dp(76)" in host
++
++    wrapped = cell.split("public void enableReadableLabels()", 1)[1].split("public Switch getCheckBox()", 1)[0]
++    assert "labels.setOrientation(LinearLayout.VERTICAL)" in wrapped
++    assert wrapped.count("TypedValue.COMPLEX_UNIT_SP") == 2
++    assert "textView.setMaxLines(Integer.MAX_VALUE)" in wrapped
++    assert "multilineValueTextView.setMaxLines(Integer.MAX_VALUE)" in wrapped
++    assert "labels.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS)" in wrapped
++    assert "column.leftMargin = margins.leftMargin" in wrapped
++    assert "column.rightMargin = margins.rightMargin" in wrapped
++    assert "setMinimumHeight(dp(currentHeight))" in wrapped
++    assert "Theme.key_windowBackgroundWhiteGrayText2" in wrapped
++    assert "ColorUtils.calculateContrast(preferred, surface) < 4.5" in wrapped
++
++    measure = cell.split("protected void onMeasure(", 1)[1].split("public void setTextAndValueAndCheck", 1)[0]
++    assert "readableLabels || isMultiline" in measure
++    assert "MeasureSpec.UNSPECIFIED" in measure
++    a11y = cell.split("public void onInitializeAccessibilityNodeInfo", 1)[1]
++    assert 'info.setClassName("android.widget.Switch")' in a11y
++    assert "sb.append(multilineValueTextView.getText())" in a11y
++    assert "info.setChecked(checkBox.isChecked())" in a11y
++
++def check_geometry():
++    fixtures = [
++        ("Уведомления о реакциях", "Отключены до 23 декабря в 18:00, 123 исключения"),
++        ("Notifications", "Off until Dec 23, 18:00, 123 exceptions"),
++        ("الإشعارات", "متوقفة حتى ٢٣ ديسمبر، ١٢٣ استثناء"),
++    ]
++    count = 0
++    for density in (1, 1.25, 1.5, 2, 2.625, 3, 4):
++        dp = lambda value: math.ceil(density * value)
++        for width in (240, 320, 360, 412):
++            for rtl in (False, True):
++                left = dp(88 if rtl else 64)
++                right = dp(width) - dp(64 if rtl else 88)
++                assert right > left
++                assert dp(76) <= left if rtl else right <= dp(width) - dp(76)
++                for font_scale in (1, 1.3, 1.5, 2, 2.5):
++                    for title, detail in fixtures:
++                        # Conservative line-width model; Android TextView does actual shaping.
++                        title_lines = math.ceil(len(title) * dp(16 * font_scale * .56) / (right - left))
++                        detail_lines = math.ceil(len(detail) * dp(13 * font_scale * .56) / (right - left))
++                        text_height = title_lines * dp(20 * font_scale) + dp(3) + detail_lines * dp(17 * font_scale)
++                        row = max(dp(64), text_height + 2 * dp(10))
++                        assert row >= dp(48)
++                        assert row - text_height >= 2 * dp(10)
++                        if width == 320 and font_scale >= 1.3:
++                            assert detail_lines >= 2
++                        count += 1
++    return count
++
++if __name__ == "__main__":
++    root = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else pathlib.Path(__file__).resolve().parents[2]
++    check_source(root)
++    print(f"Notification source contract and {check_geometry()} narrow-width/RTL/font-scale samples passed")
