@@ -1,0 +1,123 @@
+diff --git a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+index a501cb1c2116ca2e544f72e1b06da4099db3785f..d25bd28a2d10becef6ad22193c8a0bcc2f2ce32d 100644
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -660,7 +660,7 @@ class PluginsActivity : BasePreferencesActivity() {
+             SafeVisualPluginClient.inspectVisualOrExteraWithReceipt(origin.activity, file, name, fromPinnedChannel) { review, program, receipt ->
+                 if (origin.isCurrent()) {
+                     if (program != null && PluginLauncher.canLaunch(program, review))
+-                        PluginLauncher.confirm(fragment, program, review, copy, fromPinnedChannel)
++                        PluginLauncher.confirm(origin, program, review, copy, fromPinnedChannel)
+                     else showVisualReview(origin, review, fromPinnedChannel, inChat, copy, receipt)
+                 }
+             }
+@@ -671,7 +671,7 @@ class PluginsActivity : BasePreferencesActivity() {
+             val copy = origin.guardCopy(save)
+             SafeVisualPluginClient.inspectLegacy(origin.activity, file, name) { review, program ->
+                 if (origin.isCurrent()) {
+-                    if (program != null && PluginLauncher.canLaunch(program, review)) PluginLauncher.confirm(fragment, program, review, copy)
++                    if (program != null && PluginLauncher.canLaunch(program, review)) PluginLauncher.confirm(origin, program, review, copy, false)
+                     else showRejectedReview(fragment, origin.activity, review.toInt(), inChat, copy)
+                 }
+             }
+@@ -683,7 +683,7 @@ class PluginsActivity : BasePreferencesActivity() {
+                 if (origin.isCurrent()) {
+                     if (documentName == SafeVisualPluginClient.DocumentNameStatus.AVAILABLE &&
+                         program != null && PluginLauncher.canLaunch(program, review)) {
+-                        PluginLauncher.confirm(fragment, program, review, null)
++                        PluginLauncher.confirm(origin, program, review, null, false)
+                     } else {
+                         showVisualReview(origin, review, false, false, null, receipt,
+                             documentName == SafeVisualPluginClient.DocumentNameStatus.UNAVAILABLE)
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/PluginLauncher.java b/TMessagesProj/src/main/java/io/safegram/plugins/PluginLauncher.java
+index f83357032fdd66bfeb5b4d64ae2d9341ad7dcc3e..60ba48c2937e648e6b8e9b056b15c44fa64a84d8 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/PluginLauncher.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/PluginLauncher.java
+@@ -33,6 +33,7 @@ public final class PluginLauncher implements ServiceConnection {
+     private static PluginLauncher active;
+     private final Handler ui = new Handler(Looper.getMainLooper());
+     private final Runnable timeout = this::onDeadline;
++    private final SafePluginReviewOrigin origin;
+     private final BaseFragment fragment;
+     private final Activity activity;
+     private final PluginProgram program;
+@@ -45,25 +46,24 @@ public final class PluginLauncher implements ServiceConnection {
+     private boolean repeatNoticeShown;
+     private long startedAt;
+ 
+-    private PluginLauncher(BaseFragment fragment, Activity activity, PluginProgram program) {
+-        this.fragment = fragment;
+-        this.activity = activity;
++    private PluginLauncher(SafePluginReviewOrigin origin, PluginProgram program) {
++        this.origin = origin;
++        fragment = origin.getFragment();
++        activity = origin.getActivity();
+         this.program = program;
+         slot = fragment.getCurrentAccount();
+         account = UserConfig.getInstance(slot).getClientUserId();
+         component = new ComponentName(activity, PluginWorker.class);
+     }
+ 
+-    public static void confirm(BaseFragment fragment, PluginProgram program, long review, Runnable save) {
+-        confirm(fragment, program, review, save, false);
+-    }
+-
+-    public static void confirm(BaseFragment fragment, PluginProgram program, long review, Runnable save, boolean fromPinnedChannel) {
+-        Activity activity = fragment.getParentActivity();
+-        if (activity == null || Build.VERSION.SDK_INT < 28) return;
+-        if (!canLaunch(program, review)) return;
+-        PluginLauncher run = new PluginLauncher(fragment, activity, program);
++    public static void confirm(SafePluginReviewOrigin reviewOrigin, PluginProgram program, long review,
++                               Runnable save, boolean fromPinnedChannel) {
++        if (Build.VERSION.SDK_INT < 28 || reviewOrigin == null || !reviewOrigin.isCurrent()
++                || !canLaunch(program, review)) return;
++        PluginLauncher run = new PluginLauncher(reviewOrigin, program);
+         if (!run.current() || run.reportBusy()) return;
++        BaseFragment fragment = run.fragment;
++        Activity activity = run.activity;
+         final boolean extera = program.engine == PluginProgram.EXTERA;
+         final boolean officialOrigin = extera && fromPinnedChannel;
+         final String title = extera ? text(R.string.SafeGramExteraReviewTitle)
+@@ -89,9 +89,8 @@ public final class PluginLauncher implements ServiceConnection {
+     }
+ 
+     private boolean current() {
+-        return !fragment.isPaused() && !fragment.isFinished && fragment.getParentActivity() == activity
+-                && !activity.isFinishing() && !activity.isDestroyed() && fragment.getCurrentAccount() == slot
+-                && UserConfig.selectedAccount == slot && UserConfig.getInstance(slot).getClientUserId() == account
++        return origin.isCurrent() && fragment.getCurrentAccount() == slot
++                && UserConfig.getInstance(slot).getClientUserId() == account
+                 && program.current(SafeAbilityGrants.developerMode(activity), SafeAbilityGrants.accessRevision());
+     }
+ 
+@@ -126,7 +125,8 @@ public final class PluginLauncher implements ServiceConnection {
+         progress = new AlertDialog.Builder(activity).setTitle(text(R.string.SafeGramRunWorking))
+                 .setMessage(program.name)
+                 .setNegativeButton(LocaleController.getString(R.string.Cancel), (dialog, which) -> close()).create();
+-        if (fragment.showDialog(progress, dialog -> close()) == null) { close(); return; }
++        if (fragment.showDialog(progress, dialog -> close()) == null
++                || !current() || !progress.isShowing() || active != this) { close(); return; }
+         if (remaining() == 0) { finish(null); return; }
+         Intent intent = new Intent().setComponent(component);
+         try {
+@@ -148,7 +148,7 @@ public final class PluginLauncher implements ServiceConnection {
+         if (!current() || !progress.isShowing() || !component.equals(name)) { close(); return; }
+         if (remaining() == 0) { finish(null); return; }
+         byte[] bytes = program.take(SafeAbilityGrants.developerMode(activity), SafeAbilityGrants.accessRevision());
+-        if (bytes == null) { close(); return; }
++        if (bytes == null || !current() || !progress.isShowing() || active != this) { close(); return; }
+         if (remaining() == 0) { finish(null); return; }
+         sent = true;
+         try {
+@@ -174,9 +174,9 @@ public final class PluginLauncher implements ServiceConnection {
+     private void finish(String output) {
+         if (active != this) return;
+         boolean visible = current() && progress.isShowing();
+-        if (remaining() == 0) output = null;
+         close();
+-        if (!visible) return;
++        if (!visible || active != null || !current()) return;
++        if (remaining() == 0) output = null;
+         String message = output == null ? text(R.string.SafeGramRunFailed)
+                 : output.isEmpty() ? text(R.string.SafeGramRunEmpty) : output;
+         fragment.showDialog(new AlertDialog.Builder(activity)

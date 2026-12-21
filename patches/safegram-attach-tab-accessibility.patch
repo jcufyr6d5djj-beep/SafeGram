@@ -1,0 +1,224 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlert.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlert.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlert.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlert.java
+@@ -1196,6 +1196,106 @@
+ 
+     private class AttachButton extends AttachButtonBase {
+         private int currentId;
++        private CharSequence pickerLabel;
++        private int confirmKey = KeyEvent.KEYCODE_UNKNOWN;
++
++        private boolean isPickerTab() {
++            // These IDs open the existing sheet's picker layouts or their existing permission prompts.
++            // Wallet, external bots and the generic delegate (e.g. links) keep their original handling.
++            switch (currentId) {
++                case LAYOUT_TYPE_PHOTO:
++                case LAYOUT_TYPE_DOCUMENTS:
++                case LAYOUT_TYPE_MUSIC:
++                case LAYOUT_TYPE_CONTACTS:
++                case LAYOUT_TYPE_LOCATION:
++                case LAYOUT_TYPE_POLL:
++                case LAYOUT_TYPE_REPLIES:
++                case LAYOUT_TYPE_TODO:
++                case LAYOUT_TYPE_STICKERS:
++                case LAYOUT_TYPE_EMOJI:
++                case LAYOUT_TYPE_RICH:
++                    return !TextUtils.isEmpty(pickerLabel);
++                default:
++                    return false;
++            }
++        }
++
++        void bindPickerAccessibility(boolean permission, boolean premium) {
++            final boolean picker = isPickerTab();
++            setEnabled(picker);
++            setSelected(picker && currentId == selectedId);
++            glassTabView.setImportantForAccessibility(picker
++                    ? IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS : IMPORTANT_FOR_ACCESSIBILITY_AUTO);
++            final CharSequence status = picker && permission
++                    ? io.safegram.SafeGramStrings.text(R.string.SafeGramAttachPermissionRequired)
++                    : picker && premium
++                    ? io.safegram.SafeGramStrings.text(R.string.SafeGramAttachPremiumRequired)
++                    : null;
++            if (Build.VERSION.SDK_INT >= 30) {
++                setStateDescription(status);
++                setContentDescription(picker ? pickerLabel : null);
++            } else {
++                setContentDescription(!picker ? null : TextUtils.isEmpty(status) ? pickerLabel : TextUtils.concat(pickerLabel, ". ", status));
++            }
++        }
++
++        @Override
++        public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
++            super.onInitializeAccessibilityNodeInfo(info);
++            if (!isPickerTab()) {
++                return;
++            }
++            final boolean available = pickerTabPosition(this) != RecyclerView.NO_POSITION;
++            info.setClassName("android.widget.Button");
++            info.setSelected(currentId == selectedId);
++            info.setEnabled(available);
++            info.setClickable(available);
++            info.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK);
++            if (available) {
++                info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK);
++            }
++        }
++
++        @Override
++        public boolean performAccessibilityAction(int action, Bundle arguments) {
++            return action == AccessibilityNodeInfo.ACTION_CLICK && isPickerTab()
++                    ? activatePickerTab(this)
++                    : super.performAccessibilityAction(action, arguments);
++        }
++
++        private boolean isPickerConfirmKey(int keyCode) {
++            return keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER
++                    || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER || keyCode == KeyEvent.KEYCODE_SPACE;
++        }
++
++        @Override
++        public boolean onKeyDown(int keyCode, KeyEvent event) {
++            if (isPickerConfirmKey(keyCode) && hasFocus() && pickerTabPosition(this) != RecyclerView.NO_POSITION) {
++                if (event.getRepeatCount() == 0) {
++                    confirmKey = keyCode;
++                }
++                return true;
++            }
++            return super.onKeyDown(keyCode, event);
++        }
++
++        @Override
++        public boolean onKeyUp(int keyCode, KeyEvent event) {
++            if (keyCode != KeyEvent.KEYCODE_UNKNOWN && confirmKey == keyCode) {
++                confirmKey = KeyEvent.KEYCODE_UNKNOWN;
++                if (!event.isCanceled() && hasFocus()) {
++                    activatePickerTab(this);
++                }
++                return true;
++            }
++            return super.onKeyUp(keyCode, event);
++        }
++
++        @Override
++        protected void onDetachedFromWindow() {
++            confirmKey = KeyEvent.KEYCODE_UNKNOWN;
++            super.onDetachedFromWindow();
++        }
+ 
+         public AttachButton(Context context) {
+             super(context);
+@@ -1209,6 +1309,7 @@
+         void updateCheckedState(boolean animate) {
+             final boolean checked = currentId == selectedId;
+             glassTabView.setSelected(checked, animate);
++            setSelected(isPickerTab() && checked);
+         }
+ 
+         @Override
+@@ -1221,6 +1322,8 @@
+             glassTabView.setText(text);
+             glassTabView.setTabAnimation(tabAnimation);
+             currentId = id;
++            pickerLabel = text;
++            confirmKey = KeyEvent.KEYCODE_UNKNOWN;
+         }
+ 
+         @Override
+@@ -1299,6 +1402,31 @@
+             glassTabView.setSelected(false, false);
+             invalidate();
+         }
++    }
++
++    private int pickerTabPosition(AttachButton button) {
++        if (buttonsRecyclerView == null || buttonsRecyclerViewWrapper == null
++                || !openTransitionFinished || destroyed || isDismissed() || !isShowing()
++                || button.getParent() != buttonsRecyclerView || !button.isAttachedToWindow()
++                || !button.isShown() || button.getAlpha() <= 0f || buttonsRecyclerViewWrapper.getAlpha() <= 0f
++                || !button.isEnabled() || !button.isPickerTab() || !Integer.valueOf(button.currentId).equals(button.getTag())
++                || buttonsRecyclerView.hasPendingAdapterUpdates()) {
++            return RecyclerView.NO_POSITION;
++        }
++        return buttonsRecyclerView.getChildAdapterPosition(button);
++    }
++
++    private boolean activatePickerTab(AttachButton button) {
++        final int position = pickerTabPosition(button);
++        if (position == RecyclerView.NO_POSITION) {
++            return false;
++        }
++        final RecyclerListView.OnItemClickListener existingClick = buttonsRecyclerView.getOnItemClickListener();
++        if (existingClick == null) {
++            return false;
++        }
++        existingClick.onItemClick(button, position);
++        return true;
+     }
+ 
+     private ArrayList<android.graphics.Rect> exclusionRects = new ArrayList<>();
+@@ -2639,6 +2767,12 @@
+             }
+ 
+             private boolean mHasFadeLeft, mHasFadeRight;
++
++            @Override
++            protected boolean canHighlightChildAt(View child, float x, float y) {
++                // The pill draws its own pressed state, as before the rows exposed an enabled action.
++                return !(child instanceof AttachButton) && super.canHighlightChildAt(child, x, y);
++            }
+ 
+             @Override
+             protected void dispatchDraw(@NonNull Canvas canvas) {
+@@ -6946,7 +7080,9 @@
+                         needPremium = !MessagesController.getInstance(currentAccount).storyEntitiesAllowed();
+                     }
+                     attachButton.glassTabView.setCounter(err ? "!" : null, err, false);
+-                    attachButton.glassTabView.setPremiumBadge(needPremium && !UserConfig.getInstance(currentAccount).isPremium());
++                    final boolean premium = needPremium && !UserConfig.getInstance(currentAccount).isPremium();
++                    attachButton.glassTabView.setPremiumBadge(premium);
++                    attachButton.bindPickerAccessibility(err, premium);
+                     break;
+                 case VIEW_TYPE_BOT_BUTTON:
+                     AttachBotButton child = (AttachBotButton) holder.itemView;
+@@ -6973,7 +7109,7 @@
+ 
+         @Override
+         public boolean isEnabled(RecyclerView.ViewHolder holder) {
+-            return false;
++            return holder.itemView instanceof AttachButton && ((AttachButton) holder.itemView).isPickerTab();
+         }
+ 
+         @Override
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/glass/GlassTabView.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/glass/GlassTabView.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/glass/GlassTabView.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/glass/GlassTabView.java
+@@ -675,7 +675,7 @@
+     public float measureAttachTabWidth() {
+         final float textWidth = measureTextWidth();
+         final float padding = lerp(dpf2(16), dp(8), MathUtils.clamp((textWidth - dp(40)) / dp(16), 0, 1));
+-        return Math.min(dp(84), (int) (textWidth + padding * 2));
++        return Math.max(dp(48), Math.min(dp(84), (int) (textWidth + padding * 2)));
+     }
+ 
+     public float attachScale = 1;
+diff --git a/TMessagesProj/src/main/res/values/safegram_attach_tabs.xml b/TMessagesProj/src/main/res/values/safegram_attach_tabs.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_attach_tabs.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramAttachPermissionRequired">Permission needed</string>
++    <string name="SafeGramAttachPremiumRequired">Telegram Premium required</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_attach_tabs.xml b/TMessagesProj/src/main/res/values-ru/safegram_attach_tabs.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_attach_tabs.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramAttachPermissionRequired">Нужно разрешение</string>
++    <string name="SafeGramAttachPremiumRequired">Нужен Telegram Premium</string>
++</resources>

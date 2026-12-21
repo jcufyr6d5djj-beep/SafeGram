@@ -1,0 +1,144 @@
+--- a/TMessagesProj/src/main/java/io/safegram/navigation/SettingsLayout.java
++++ b/TMessagesProj/src/main/java/io/safegram/navigation/SettingsLayout.java
+@@ -29,6 +29,7 @@
+     }
+ 
+     public enum Result { SAVED, UNCHANGED, STALE, UNSUPPORTED_VERSION }
++    public enum Rebase { UPDATED, CURRENT, CONFLICT, UNSUPPORTED_FORMAT }
+ 
+     public interface Backend {
+         String read();
+@@ -177,6 +178,55 @@
+             draft.base = edited;
+             return Result.SAVED;
+         }
++    }
++
++    /** Reconcile the local draft with the latest layout. Never writes the backend. */
++    public Rebase rebase(Draft draft) {
++        if (draft == null || draft.owner != this) return Rebase.CONFLICT;
++        synchronized (LOCK) {
++            final String raw = backend.read();
++            final Snapshot current = decode(raw);
++            if (!draft.base.editable || !current.editable) return Rebase.UNSUPPORTED_FORMAT;
++            // Do not turn a permissively readable encoding into a writable draft when doing
++            // so would drop extra fields inserted by some other version or producer.
++            if (raw != null && !raw.equals(encode(current))) return Rebase.UNSUPPORTED_FORMAT;
++            if (Objects.equals(raw, draft.baseRaw)) return Rebase.CURRENT;
++
++            final Snapshot before = draft.base;
++            final Snapshot edited = draft.snapshot();
++            final Density density = mergeValue(before.density, edited.density, current.density);
++            if (density == null) return Rebase.CONFLICT;
++            final boolean showFavorites = mergeFlag(before.showFavorites, edited.showFavorites, current.showFavorites);
++            final EnumSet<Group> groups = EnumSet.noneOf(Group.class);
++            for (Group group : Group.values()) {
++                if (group.canCollapse && mergeFlag(before.hiddenGroups.contains(group),
++                        edited.hiddenGroups.contains(group), current.hiddenGroups.contains(group))) groups.add(group);
++            }
++            final EnumSet<SettingsShortcuts.Route> favorites = EnumSet.noneOf(SettingsShortcuts.Route.class);
++            for (SettingsShortcuts.Route route : SettingsShortcuts.Route.values()) {
++                if (mergeFlag(before.hiddenFavorites.contains(route),
++                        edited.hiddenFavorites.contains(route), current.hiddenFavorites.contains(route))) favorites.add(route);
++            }
++            draft.baseRaw = raw;
++            draft.base = current;
++            draft.density = density;
++            draft.showFavorites = showFavorites;
++            draft.hiddenGroups.clear();
++            draft.hiddenGroups.addAll(groups);
++            draft.hiddenFavorites.clear();
++            draft.hiddenFavorites.addAll(favorites);
++            return Rebase.UPDATED;
++        }
++    }
++
++    private static <T> T mergeValue(T before, T edited, T current) {
++        if (Objects.equals(before, edited) || Objects.equals(edited, current)) return current;
++        return Objects.equals(before, current) ? edited : null;
++    }
++
++    private static boolean mergeFlag(boolean before, boolean edited, boolean current) {
++        // If both people changed a boolean from the same baseline, they now agree.
++        return edited == before ? current : edited;
+     }
+ 
+     /** Explicit recovery action for storage written by a newer version or corrupted data. */
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/SettingsLayoutActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/SettingsLayoutActivity.kt
+@@ -29,6 +29,7 @@
+ import io.safegram.navigation.SettingsLayout.Density
+ import io.safegram.navigation.SettingsLayout.Draft
+ import io.safegram.navigation.SettingsLayout.Group
++import io.safegram.navigation.SettingsLayout.Rebase
+ import io.safegram.navigation.SettingsLayout.Result
+ import io.safegram.navigation.SettingsLayoutPreferences
+ import io.safegram.navigation.SettingsShortcuts.Route
+@@ -125,6 +126,21 @@
+         draft = store.draft()
+         stale = false
+         message = sr(R.string.sg_settings_layout_reloaded)
++        panel?.render()
++    }
++
++    private fun keepDraftOnLatestLayout() {
++        val working = draft ?: return
++        if (!stale || !working.dirty()) return
++        message = sr(when (store.rebase(working)) {
++            Rebase.UPDATED, Rebase.CURRENT -> {
++                stale = false
++                if (working.dirty()) R.string.sg_settings_layout_rebase_preview
++                else R.string.sg_settings_layout_rebase_already_current
++            }
++            Rebase.CONFLICT -> R.string.sg_settings_layout_rebase_conflict
++            Rebase.UNSUPPORTED_FORMAT -> R.string.sg_settings_layout_rebase_unavailable
++        })
+         panel?.render()
+     }
+ 
+@@ -189,7 +205,12 @@
+                 body.addView(button(context, sr(R.string.sg_settings_layout_restore)) { restoreUnsupported() }, row(10))
+                 return
+             }
+-            if (stale) body.addView(button(context, sr(R.string.sg_settings_layout_reload)) { reload() }, row(8))
++            if (stale) {
++                if (draft?.dirty() == true) body.addView(button(context, sr(R.string.sg_settings_layout_rebase)) {
++                    keepDraftOnLatestLayout()
++                }, row(8))
++                body.addView(button(context, sr(R.string.sg_settings_layout_reload)) { reload() }, row(8))
++            }
+ 
+             body.addView(heading(context, R.string.sg_settings_layout_spacing), row(22))
+             body.addView(densityButton, row(8))
+--- a/TMessagesProj/src/main/res/values/safegram_settings_layout.xml
++++ b/TMessagesProj/src/main/res/values/safegram_settings_layout.xml
+@@ -6,7 +6,12 @@
+     <string name="sg_settings_layout_saved">Settings layout saved.</string>
+     <string name="sg_settings_layout_no_change">The layout didn’t change.</string>
+     <string name="sg_settings_layout_stale">The layout changed elsewhere. Your draft wasn’t saved. Reload the current layout before trying again.</string>
+-    <string name="sg_settings_layout_reload">Reload current layout</string>
++    <string name="sg_settings_layout_reload">Reload and discard draft</string>
++    <string name="sg_settings_layout_rebase">Reload and keep my edits</string>
++    <string name="sg_settings_layout_rebase_preview">Your edits are shown with the current layout. Review and save to apply them.</string>
++    <string name="sg_settings_layout_rebase_already_current">Your edits already match the current layout. Nothing was written.</string>
++    <string name="sg_settings_layout_rebase_conflict">A setting in your draft also changed elsewhere. Nothing was written. Reload without the draft and review it again.</string>
++    <string name="sg_settings_layout_rebase_unavailable">Your draft couldn’t be transferred to the saved layout. Nothing was written.</string>
+     <string name="sg_settings_layout_reloaded">Current layout loaded.</string>
+     <string name="sg_settings_layout_unsupported">This version can’t edit the saved layout. It won’t replace it unless you explicitly restore the default layout.</string>
+     <string name="sg_settings_layout_restore">Restore default layout</string>
+--- a/TMessagesProj/src/main/res/values-ru/safegram_settings_layout.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_settings_layout.xml
+@@ -6,7 +6,12 @@
+     <string name="sg_settings_layout_saved">Вид настроек сохранён.</string>
+     <string name="sg_settings_layout_no_change">Вид настроек не изменился.</string>
+     <string name="sg_settings_layout_stale">Вид настроек изменился в другом месте. Черновик не сохранён. Сначала загрузите текущий вид.</string>
+-    <string name="sg_settings_layout_reload">Загрузить текущий вид</string>
++    <string name="sg_settings_layout_reload">Загрузить без черновика</string>
++    <string name="sg_settings_layout_rebase">Обновить и оставить мои правки</string>
++    <string name="sg_settings_layout_rebase_preview">В черновике показан актуальный вид с вашими правками. Чтобы применить их, нажмите «Сохранить».</string>
++    <string name="sg_settings_layout_rebase_already_current">Ваши правки уже совпадают с текущим видом. Ничего не записано.</string>
++    <string name="sg_settings_layout_rebase_conflict">Один из выбранных параметров изменился и в другом месте. Ничего не записано. Загрузите текущий вид без черновика и проверьте его.</string>
++    <string name="sg_settings_layout_rebase_unavailable">Не удалось перенести правки в сохранённый вид. Ничего не записано.</string>
+     <string name="sg_settings_layout_reloaded">Текущий вид загружен.</string>
+     <string name="sg_settings_layout_unsupported">Эта версия не может изменить сохранённый вид. Он не будет заменён, пока вы явно не восстановите стандартный вид.</string>
+     <string name="sg_settings_layout_restore">Восстановить стандартный вид</string>
