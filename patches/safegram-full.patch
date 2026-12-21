@@ -1,0 +1,1426 @@
+diff --git a/.gitignore b/.gitignore
+index 8a70428c..c0dc37fc 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -44,3 +44,7 @@ API_KEYS*
+ **.project
+ **/.settings
+ **.classpath
++
++# Fork-local configuration and signing material
++TMessagesProj/google-services.json
++TMessagesProj/config/*.jks
+diff --git a/TMessagesProj/build.gradle b/TMessagesProj/build.gradle
+index adf49adb..529d8643 100644
+--- a/TMessagesProj/build.gradle
++++ b/TMessagesProj/build.gradle
+@@ -2,11 +2,8 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+ 
+ plugins {
+     id 'com.android.application'
+-    id 'com.chaquo.python'
+     id 'org.jetbrains.kotlin.plugin.serialization'
+     id 'com.google.devtools.ksp'
+-    id 'com.google.gms.google-services'
+-    id 'com.google.firebase.crashlytics'
+     id 'androidx.baselineprofile'
+     id 'idea'
+     id 'org.telegram.build-plugin'
+@@ -48,8 +45,6 @@ configurations.implementation {
+     exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk8'
+ }
+ 
+-apply plugin: 'com.google.gms.google-services'
+-apply plugin: 'com.google.firebase.crashlytics'
+ apply plugin: 'androidx.baselineprofile'
+ 
+ def isPmBuild = "false"
+@@ -75,7 +70,7 @@ def flavorAbiSets = enabledAbiConfig.collectEntries { name, config ->
+ ]
+ 
+ apply from: "$projectDir/gradle/extera-locales.gradle"
+-apply from: "$projectDir/gradle/extera-appicons.gradle"
++// SafeGram uses its own single launcher icon, not the upstream icon aliases.
+ 
+ android {
+     compileSdkVersion 37
+@@ -95,6 +90,16 @@ android {
+         localProperties.load(project.rootProject.file('API_KEYS').newDataInputStream())
+     }
+ 
++    def apiId = localProperties.getProperty("APP_ID", "").trim()
++    def apiHash = localProperties.getProperty("APP_HASH", "").trim()
++    if (apiHash.startsWith('"') && apiHash.endsWith('"') && apiHash.length() >= 2) {
++        apiHash = apiHash.substring(1, apiHash.length() - 1)
++    }
++    if (!(apiId ==~ /[1-9][0-9]{0,9}/) || apiId.toLong() > Integer.MAX_VALUE ||
++            !(apiHash ==~ /[0-9a-fA-F]{32}/)) {
++        throw new GradleException("SafeGram requires your own Telegram APP_ID and APP_HASH in the ignored root API_KEYS file.")
++    }
++
+     defaultConfig {
+         applicationId = APP_PACKAGE
+         versionCode = Integer.parseInt(APP_VERSION_CODE)
+@@ -107,12 +112,12 @@ android {
+         }
+ 
+         // Obtain your own keys at: https://core.telegram.org/api/obtaining_api_id
+-        buildConfigField 'int', 'APP_ID', localProperties.getProperty("APP_ID")
+-        buildConfigField 'String', 'APP_HASH', localProperties.getProperty("APP_HASH")
++        buildConfigField 'int', 'APP_ID', apiId
++        buildConfigField 'String', 'APP_HASH', '"' + apiHash + '"'
+         buildConfigField 'boolean', 'DEBUG_PRIVATE_VERSION', 'false'
+ 
+         // Google Console: https://console.cloud.google.com/google/maps-apis/credentials
+-        resValue 'string', 'MAPS_V2_API', localProperties.getProperty("MAPS_V2_API")
++        resValue 'string', 'MAPS_V2_API', localProperties.getProperty("MAPS_V2_API", "")
+ 
+         vectorDrawables.generatedDensities = ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi']
+         multiDexEnabled = true
+@@ -133,6 +138,11 @@ android {
+     externalNativeBuild.cmake.path 'jni/CMakeLists.txt'
+ 
+     sourceSets {
++        full {
++            // Full exposes SafeGram's declarative plugins. Never compile upstream executable plugin sources.
++            java.setSrcDirs(['src/lite/java'])
++            manifest.srcFile 'src/safeFull/AndroidManifest.xml'
++        }
+         main {
+             jniLibs.srcDirs = ['jni', 'jniLibs']
+             res.srcDirs = ['src/main/res', 'src/main/res-appicons', 'src/main/res-solar', 'src/main/res-remix', 'src/main/res-tabs']
+@@ -158,7 +168,7 @@ android {
+ 
+     signingConfigs {
+         release {
+-            storeFile file("config/exteraGram.jks")
++            storeFile file("config/SafeGram-release.jks")
+             storePassword localProperties.getProperty("SIGNING_KEY_STORE_PASSWORD")
+             keyAlias localProperties.getProperty("SIGNING_KEY_ALIAS")
+             keyPassword localProperties.getProperty("SIGNING_KEY_PASSWORD")
+@@ -179,7 +189,7 @@ android {
+         debug {
+             debuggable false
+             jniDebuggable false
+-            signingConfig signingConfigs.release
++            signingConfig signingConfigs.debug
+             minifyEnabled false
+             shrinkResources false
+             multiDexEnabled true
+@@ -220,12 +230,11 @@ android {
+ 
+         full {
+             dimension "appType"
+-            proguardFiles 'proguard-rules-full.pro'
+-            buildConfigField "boolean", "EXTERA_HOOK_EMBEDDED", "true"
+-            buildConfigField "int", "EXTERA_ANALYZER_APP_VERSION_CODE", APP_VERSION_CODE
++            proguardFiles 'proguard-rules-lite.pro'
++            buildConfigField "boolean", "EXTERA_HOOK_EMBEDDED", "false"
+             externalNativeBuild {
+                 cmake {
+-                    arguments "-DANDROID_STL=c++_shared", "-DEXTERA_HOOK_EMBEDDED=ON"
++                    arguments "-DANDROID_STL=c++_static", "-DEXTERA_HOOK_EMBEDDED=OFF"
+                 }
+             }
+         }
+@@ -271,7 +280,7 @@ android {
+ androidComponents {
+     beforeVariants(selector().all()) { variant ->
+         def names = variant.productFlavors.collect { it.second }
+-        if (names.contains("full") && (names.contains("x86") || names.contains("x64"))) {
++        if (!names.contains("full")) {
+             variant.enable = false
+             return
+         }
+@@ -284,6 +293,9 @@ androidComponents {
+     }
+ 
+     onVariants(selector().all()) { variant ->
++        variant.packaging.jniLibs.excludes.addAll([
++                "**/*python*.so", "**/*chaquopy*.so", "**/liblsplant.so", "**/libexterahook.so", "**/libshadowhook.so"
++        ])
+         def appTypeFlavorName = variant.productFlavors.find { it.first == "appType" }?.second
+         def apiFlavorName = variant.productFlavors.find { it.first == "minApi" }?.second
+         if (appTypeFlavorName == null || apiFlavorName == null) {
+@@ -297,13 +309,13 @@ androidComponents {
+         def baseVersionCode = android.defaultConfig.versionCode
+ 
+         variant.outputs.each { output ->
+-            output.outputFileName.set("exteraGram-${appTypeFlavorName}-${buildTypePrefix}${abi}-${formattedDate}.apk")
++            output.outputFileName.set("SafeGram-${appTypeFlavorName}-${buildTypePrefix}${abi}-${formattedDate}.apk")
+             output.versionCode.set(baseVersionCode * (isPmBuild == "true" ? 100 : 10) + abiVersionCode)
+         }
+     }
+ }
+ 
+-apply from: "$projectDir/gradle/extera-python.gradle"
++// No Chaquopy, analyzer download, or dynamically loaded plugin executable in SafeGram Full.
+ 
+ repositories {
+     maven {
+@@ -377,10 +389,6 @@ dependencies {
+     implementation 'com.stripe:stripe-android:2.0.2'
+     implementation 'com.android.billingclient:billing:8.0.0'
+     implementation 'com.alphacephei:vosk-android:0.3.75'
+-    fullImplementation("com.exteragram.hook:hook-core:1.0.0")
+-    fullImplementation("com.exteragram.hook.thirdparty:lsplant:6.4-extera.8")
+-    fullImplementation("com.bytedance.android:shadowhook:2.0.1")
+-    fullImplementation("org.lsposed.hiddenapibypass:hiddenapibypass:6.1")
+ 
+     implementation ('com.google.guava:guava:33.8.0-android') {
+         exclude group: 'com.google.code.findbugs', module: 'jsr305'
+@@ -412,8 +420,6 @@ dependencies {
+     api project(":TMessagesProj_Modules:media3:media-lib-session")
+     api project(':jlatexmath')
+ 
+-    fullImplementation 'com.linkedin.dexmaker:dexmaker:2.28.6'
+-    fullImplementation 'org.mvel:mvel2:2.5.4.Final'
+ 
+     implementation "io.github.immat0x1:simplifiles:0.1.6"
+ 
+diff --git a/TMessagesProj/config/debug/AndroidManifest.xml b/TMessagesProj/config/debug/AndroidManifest.xml
+index 5f1c2b81..adfbd8eb 100644
+--- a/TMessagesProj/config/debug/AndroidManifest.xml
++++ b/TMessagesProj/config/debug/AndroidManifest.xml
+@@ -22,8 +22,8 @@
+     <permission android:name="${applicationId}.permission.MAPS_RECEIVE" android:protectionLevel="signature"/>
+ 
+     <application
+-        android:icon="@mipmap/ic_launcher_beta"
+-        android:roundIcon="@mipmap/ic_launcher_beta"
++        android:icon="@drawable/safegram_mark"
++        android:roundIcon="@drawable/safegram_mark"
+         android:label="@string/exteraAppName"
+         android:theme="@style/Theme.TMessages.Start"
+         android:name=".ApplicationLoader"
+diff --git a/TMessagesProj/config/release/AndroidManifest.xml b/TMessagesProj/config/release/AndroidManifest.xml
+index e3e9a40b..ac89d0c8 100644
+--- a/TMessagesProj/config/release/AndroidManifest.xml
++++ b/TMessagesProj/config/release/AndroidManifest.xml
+@@ -22,8 +22,8 @@
+     <permission android:name="${applicationId}.permission.MAPS_RECEIVE" android:protectionLevel="signature"/>
+ 
+     <application
+-        android:icon="@mipmap/ic_launcher"
+-        android:roundIcon="@mipmap/ic_launcher"
++        android:icon="@drawable/safegram_mark"
++        android:roundIcon="@drawable/safegram_mark"
+         android:label="@string/exteraAppName"
+         android:theme="@style/Theme.TMessages.Start"
+         android:name=".ApplicationLoader"
+diff --git a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+index 55255b77..c71d2960 100644
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -14,11 +14,137 @@
+ 
+ package com.exteragram.messenger.plugins.ui
+ 
+-import android.content.Context
++import android.os.Build
+ import android.view.View
+-import android.widget.FrameLayout
++import com.exteragram.messenger.GlassOutlineStyle
++import com.exteragram.messenger.HeaderBlurStyle
++import com.exteragram.messenger.centerTitle
++import com.exteragram.messenger.glassMessageMenu
++import com.exteragram.messenger.glassOutlineStyle
++import com.exteragram.messenger.headerBlurStyle
++import com.exteragram.messenger.preferences.BasePreferencesActivity
++import com.exteragram.messenger.sectionRadius
++import io.safegram.plugins.SafePluginInventory
++import io.safegram.plugins.SafeVisualPluginClient
++import io.safegram.plugins.SafeVisualPolicy
++import java.io.File
++import java.util.ArrayList
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.LocaleController.getString
++import org.telegram.messenger.Utilities
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.AlertDialog
+ import org.telegram.ui.ActionBar.BaseFragment
++import org.telegram.ui.Components.BulletinFactory
++import org.telegram.ui.Components.UItem
++import org.telegram.ui.Components.UniversalAdapter
+ 
+-class PluginsActivity : BaseFragment() {
+-    override fun createView(context: Context): View = FrameLayout(context)
+-}
+\ No newline at end of file
++/** Also handles the inherited plugin menu routes; none open the old installer. */
++class PluginsActivity : BasePreferencesActivity() {
++    enum class PreferenceItem { STYLE, INVENTORY; val id: Int get() = ordinal + 1 }
++
++    override fun getTitle(): String = getString(R.string.SafeGramPluginProtection)
++
++    override fun fillItems(items: ArrayList<UItem>, adapter: UniversalAdapter) {
++        items.add(UItem.asHeader(getString(R.string.SafeGramPresentationOnly)))
++        items.add(UItem.asShadow(getString(R.string.SafeGramPluginBoundary)))
++        items.add(UItem.asShadow(getString(
++            if (Build.VERSION.SDK_INT < 28) R.string.SafeGramAndroidVersion
++            else R.string.SafeGramPluginHowTo,
++        )))
++        items.add(uButton(PreferenceItem.INVENTORY, getString(R.string.SafeGramCheckPlugins),
++            R.drawable.outline_shield_check))
++        items.add(uButton(PreferenceItem.STYLE, getString(R.string.SafeGramStylePreset), R.drawable.msg_theme))
++    }
++
++    override fun onClick(item: UItem, view: View, position: Int, x: Float, y: Float) {
++        if (parentActivity == null) return
++        if (item.id == PreferenceItem.INVENTORY.id) {
++            checkExisting()
++            return
++        }
++        if (item.id != PreferenceItem.STYLE.id) return
++        showDialog(AlertDialog.Builder(parentActivity)
++            .setTitle(getString(R.string.SafeGramStylePreset))
++            .setMessage(getString(R.string.SafeGramStyleSummary))
++            .setNegativeButton(getString(R.string.Cancel), null)
++            .setPositiveButton(getString(R.string.SafeGramApply)) { _, _ ->
++                centerTitle = true
++                sectionRadius = 20f
++                glassMenuAndHeader(7)
++                parentLayout?.rebuildFragments(0)
++            }.create())
++    }
++
++    private fun checkExisting() {
++        val activity = parentActivity ?: return
++        if (Build.VERSION.SDK_INT < 28) {
++            BulletinFactory.of(this).createSimpleBulletin(R.raw.error, getString(R.string.SafeGramAndroidVersion)).show()
++            return
++        }
++        val app = activity.applicationContext
++        Utilities.globalQueue.postRunnable {
++            val result = SafePluginInventory.inspect(File(app.filesDir, "plugins").toPath())
++            val applied = runCatching {
++                app.getSharedPreferences("safegram_visual", 0).getInt("style", -1)
++            }.getOrDefault(-2)
++            val visual = when {
++                SafeVisualPolicy.isApprovedStyle(applied) -> getString(R.string.SafeGramAuditVisualValid)
++                applied == -1 -> getString(R.string.SafeGramAuditVisualNone)
++                else -> getString(R.string.SafeGramAuditVisualInvalid)
++            }
++            val report = listOf(
++                org.telegram.messenger.LocaleController.formatString(R.string.SafeGramAuditSummary,
++                    result.executable, result.otherUntrusted),
++                visual,
++                getString(if (result.incomplete) R.string.SafeGramAuditPartial else R.string.SafeGramAuditScope),
++            ).joinToString("\n\n")
++            AndroidUtilities.runOnUIThread {
++                if (parentActivity === activity && !activity.isFinishing) {
++                    showDialog(AlertDialog.Builder(activity)
++                        .setTitle(getString(R.string.SafeGramCheckPlugins)).setMessage(report)
++                        .setPositiveButton(getString(R.string.OK), null).create())
++                }
++            }
++        }
++    }
++
++    companion object {
++        @JvmStatic fun reviewVisualFile(fragment: BaseFragment, file: File) {
++            val activity = fragment.parentActivity ?: return
++            SafeVisualPluginClient.validate(activity, file) { style ->
++                if (activity.isFinishing || fragment.parentActivity !== activity) return@validate
++                if (!SafeVisualPolicy.isApprovedStyle(style)) {
++                    BulletinFactory.of(fragment).createSimpleBulletin(R.raw.error,
++                        getString(R.string.SafeGramPluginRejected)).show()
++                    return@validate
++                }
++                val lines = listOf(
++                    getString(R.string.SafeGramPluginConfirm),
++                    getString(if (style and 1 != 0) R.string.SafeGramOutlineGlare else R.string.SafeGramOutlineSolid),
++                    getString(if (style and 2 != 0) R.string.SafeGramHeaderFade else R.string.SafeGramHeaderProgressive),
++                    getString(if (style and 4 != 0) R.string.SafeGramMenuGlass else R.string.SafeGramMenuFlat),
++                )
++                fragment.showDialog(AlertDialog.Builder(activity)
++                    .setTitle(getString(R.string.SafeGramReview))
++                    .setMessage(lines.joinToString("\n"))
++                    .setNegativeButton(getString(R.string.Cancel), null)
++                    .setPositiveButton(getString(R.string.SafeGramApply)) { _, _ ->
++                        if (fragment.parentActivity === activity) {
++                            glassMenuAndHeader(style)
++                            // Store approved bits only: never store executable or raw plugin bytes.
++                            activity.applicationContext.getSharedPreferences("safegram_visual", 0)
++                                .edit().putInt("style", style).apply()
++                        }
++                    }.create())
++            }
++        }
++
++        private fun glassMenuAndHeader(style: Int) {
++            if (!SafeVisualPolicy.isApprovedStyle(style)) return
++            glassOutlineStyle = if (style and 1 != 0) GlassOutlineStyle.GLARE else GlassOutlineStyle.SOLID
++            headerBlurStyle = if (style and 2 != 0) HeaderBlurStyle.FADE else HeaderBlurStyle.PROGRESSIVE
++            glassMessageMenu = style and 4 != 0
++        }
++    }
++}
+diff --git a/TMessagesProj/src/main/AndroidManifest.xml b/TMessagesProj/src/main/AndroidManifest.xml
+index 7dd2acaa..3dcacd49 100644
+--- a/TMessagesProj/src/main/AndroidManifest.xml
++++ b/TMessagesProj/src/main/AndroidManifest.xml
+@@ -60,7 +60,7 @@
+     <uses-permission android:name="android.permission.BLUETOOTH" />
+     <uses-permission android:name="android.permission.MANAGE_OWN_CALLS"/>
+     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>
+-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
++    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" tools:node="remove" />
+     <uses-permission android:name="android.permission.READ_PHONE_NUMBERS" />
+     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+ 
+@@ -104,9 +104,11 @@
+     <application
+         android:name=".ApplicationLoader"
+         android:label="@string/exteraAppName"
+-        android:allowBackup="true"
+-        android:restoreAnyVersion="true"
+-        android:backupAgent=".BackupAgent"
++        android:allowBackup="false"
++        android:fullBackupContent="@xml/safegram_no_backup"
++        android:dataExtractionRules="@xml/safegram_no_transfer"
++        android:icon="@drawable/safegram_mark"
++        android:roundIcon="@drawable/safegram_mark"
+         android:hardwareAccelerated="true"
+         android:largeHeap="true"
+         android:theme="@style/Theme.TMessages.Start"
+@@ -114,7 +116,7 @@
+         android:supportsRtl="false"
+         android:requestLegacyExternalStorage="true"
+         android:preserveLegacyExternalStorage="true"
+-        android:allowAudioPlaybackCapture="true"
++        android:allowAudioPlaybackCapture="false"
+         tools:replace="android:supportsRtl"
+         android:usesCleartextTraffic="true"
+         android:enableOnBackInvokedCallback="true">
+@@ -127,6 +129,11 @@
+             android:name="com.exteragram.hook.runtime.HookInitProvider"
+             tools:node="remove" />
+ 
++        <provider android:name="com.google.firebase.provider.FirebaseInitProvider" tools:node="remove" />
++        <meta-data android:name="firebase_analytics_collection_deactivated" android:value="true" />
++        <meta-data android:name="firebase_crashlytics_collection_enabled" android:value="false" />
++        <meta-data android:name="firebase_messaging_auto_init_enabled" android:value="false" />
++
+         <activity
+             android:name="org.telegram.ui.LaunchActivity"
+             android:theme="@style/Theme.TMessages.Start"
+@@ -138,6 +145,7 @@
+             android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
++                <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+             <intent-filter>
+                 <action android:name="android.intent.action.SEND"/>
+@@ -154,7 +162,6 @@
+                 <data android:host="*"/>
+ 
+                 <data android:pathPattern=".*\\.icons" />
+-                <data android:pathPattern=".*\\.plugin" />
+                 <data android:pathPattern=".*\\.extera" />
+                 <data android:pathPattern=".*\\.pill" />
+                 
+@@ -205,25 +212,25 @@
+                 <data android:host="www.keepassdx.com" android:scheme="http" />
+                 <data android:host="www.keepassdx.com" android:scheme="https" />
+             </intent-filter>
+-            <intent-filter android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:priority="1">
++            <intent-filter android:icon="@drawable/safegram_mark" android:roundIcon="@drawable/safegram_mark" android:priority="1">
+                 <action android:name="android.intent.action.VIEW"/>
+                 <category android:name="android.intent.category.DEFAULT" />
+                 <category android:name="android.intent.category.BROWSABLE" />
+                 <data android:scheme="tonsite" />
+             </intent-filter>
+-            <intent-filter android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:priority="1">
++            <intent-filter android:icon="@drawable/safegram_mark" android:roundIcon="@drawable/safegram_mark" android:priority="1">
+                 <action android:name="android.intent.action.VIEW" />
+                 <category android:name="android.intent.category.BROWSABLE" />
+                 <category android:name="android.intent.category.DEFAULT" />
+                 <data android:scheme="tg" />
+             </intent-filter>
+-            <intent-filter android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:priority="1">
++            <intent-filter android:icon="@drawable/safegram_mark" android:roundIcon="@drawable/safegram_mark" android:priority="1">
+                 <action android:name="android.intent.action.VIEW" />
+                 <category android:name="android.intent.category.DEFAULT" />
+                 <category android:name="android.intent.category.BROWSABLE" />
+                 <data android:scheme="ton" android:host="transfer" android:pathPrefix="/" />
+             </intent-filter>
+-            <intent-filter android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:priority="1">
++            <intent-filter android:icon="@drawable/safegram_mark" android:roundIcon="@drawable/safegram_mark" android:priority="1">
+                 <action android:name="android.intent.action.VIEW" />
+                 <category android:name="android.intent.category.DEFAULT" />
+                 <category android:name="android.intent.category.BROWSABLE" />
+@@ -272,7 +279,7 @@
+             android:stateNotNeeded="true"
+             android:theme="@style/Theme.TMessages.Transparent"
+             android:exported="true">
+-            <intent-filter android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:priority="1">
++            <intent-filter android:icon="@drawable/safegram_mark" android:roundIcon="@drawable/safegram_mark" android:priority="1">
+                 <action android:name="android.intent.action.VIEW" />
+                 <category android:name="android.intent.category.BROWSABLE" />
+                 <category android:name="android.intent.category.DEFAULT" />
+@@ -285,7 +292,7 @@
+             android:hardwareAccelerated="true"
+             android:windowSoftInputMode="adjustPan"
+             android:exported="true">
+-            <intent-filter android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round">
++            <intent-filter android:icon="@drawable/safegram_mark" android:roundIcon="@drawable/safegram_mark">
+                 <action android:name="org.telegram.passport.AUTHORIZE"/>
+                 <category android:name="android.intent.category.DEFAULT"/>
+             </intent-filter>
+@@ -296,7 +303,7 @@
+             android:hardwareAccelerated="true"
+             android:windowSoftInputMode="adjustPan"
+             android:exported="true">
+-            <intent-filter android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round">
++            <intent-filter android:icon="@drawable/safegram_mark" android:roundIcon="@drawable/safegram_mark">
+                 <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE"/>
+             </intent-filter>
+         </activity>
+@@ -306,7 +313,7 @@
+             android:hardwareAccelerated="true"
+             android:windowSoftInputMode="adjustPan"
+             android:exported="true">
+-            <intent-filter android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round">
++            <intent-filter android:icon="@drawable/safegram_mark" android:roundIcon="@drawable/safegram_mark">
+                 <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE"/>
+             </intent-filter>
+         </activity>
+@@ -315,7 +322,7 @@
+ <!--            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|uiMode"-->
+ <!--            android:hardwareAccelerated="true"-->
+ <!--            android:windowSoftInputMode="adjustPan">-->
+-<!--            <intent-filter android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round">-->
++<!--            <intent-filter android:icon="@drawable/safegram_mark" android:roundIcon="@drawable/safegram_mark">-->
+ <!--                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE"/>-->
+ <!--            </intent-filter>-->
+ <!--        </activity>-->
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraFileHandler.kt b/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraFileHandler.kt
+index bc63e158..3b2c2878 100644
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraFileHandler.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraFileHandler.kt
+@@ -57,15 +57,20 @@ object ExteraFileHandler {
+     }
+ 
+     private fun open(fragment: BaseFragment, file: File, fileName: String?, fileMessage: MessageObject?, source: MessageObject?): Boolean {
+-        val name = fileName?.lowercase(Locale.ROOT) ?: return false
++        val name = (fileName ?: file.name).lowercase(Locale.ROOT)
+         val path = file.absolutePath
+         when {
+-            PreferencesUtils.getInstance().isBackup(file) -> BackupBottomSheet(fragment, file).showIfPossible()
+-            PluginsController.isPlugin(file, fileMessage) -> if (source != null) {
+-                PluginsController.getInstance().showInstallDialog(fragment, source, path)
+-            } else {
+-                PluginsController.getInstance().showInstallDialog(fragment, path)
++            io.safegram.plugins.SafeVisualPolicy.isLegacyName(name) ||
++                io.safegram.plugins.SafeVisualPolicy.isLegacyName(file.name) ||
++                io.safegram.plugins.SafeVisualPolicy.isLegacyName(source?.documentName) -> {
++                org.telegram.ui.Components.BulletinFactory.of(fragment)
++                    .createSimpleBulletin(R.raw.error, org.telegram.messenger.LocaleController.getString(R.string.SafeGramLegacyBlocked))
++                    .show()
++            }
++            io.safegram.plugins.SafeVisualPolicy.isVisualName(name) -> {
++                com.exteragram.messenger.plugins.ui.PluginsActivity.reviewVisualFile(fragment, file)
+             }
++            PreferencesUtils.getInstance().isBackup(file) -> BackupBottomSheet(fragment, file).showIfPossible()
+             name.endsWith(".icons") -> IconManager.handleIconPack(fragment, path)
+             CustomPillIO.isPillFile(name) -> CustomPillIO.handleFile(fragment, path)
+             else -> return false
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/MainPreferencesActivity.kt b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/MainPreferencesActivity.kt
+index b418c2d3..37c9b6ac 100644
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/MainPreferencesActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/MainPreferencesActivity.kt
+@@ -17,14 +17,12 @@ package com.exteragram.messenger.preferences
+ import android.content.Context
+ import android.view.HapticFeedbackConstants
+ import android.view.View
+-import com.exteragram.messenger.plugins.PluginsController
+ import com.exteragram.messenger.plugins.ui.PluginsActivity
+ import com.exteragram.messenger.preferences.appearance.AppearancePreferencesActivity
+ import com.exteragram.messenger.preferences.chats.ChatsPreferencesActivity
+ import com.exteragram.messenger.preferences.components.CommunityCardCell
+ import com.exteragram.messenger.preferences.components.HeaderSettingsCell
+ import com.exteragram.messenger.useSystemIconShape
+-import com.exteragram.messenger.utils.addIf
+ import com.exteragram.messenger.utils.system.VibratorUtils
+ import org.telegram.messenger.AndroidUtilities
+ import org.telegram.messenger.BuildVars
+@@ -55,7 +53,8 @@ class MainPreferencesActivity : BasePreferencesActivity(), NotificationCenter.No
+         FORUM,
+         CROWDIN,
+         COMMUNITY,
+-        SOURCE_CODE;
++        SOURCE_CODE,
++        SAFEGRAM_SOURCE;
+ 
+         val id: Int = ordinal + 1
+     }
+@@ -80,7 +79,6 @@ class MainPreferencesActivity : BasePreferencesActivity(), NotificationCenter.No
+         headerSettingsCell = HeaderSettingsCell(context)
+         fragmentView = super.createView(context)
+         if (parentLayout?.isRightLayout == true) actionBar.setBackButtonImage(R.drawable.ic_ab_close)
+-        requestCommunity()
+         return fragmentView
+     }
+ 
+@@ -91,24 +89,14 @@ class MainPreferencesActivity : BasePreferencesActivity(), NotificationCenter.No
+         items.add(uButton(PreferenceItem.GENERAL_CATEGORY, getString(R.string.General), R.drawable.msg_media, linkAlias = "general"))
+         items.add(uButton(PreferenceItem.APPEARANCE_CATEGORY, getString(R.string.Appearance), R.drawable.msg_theme, linkAlias = "appearance"))
+         items.add(uButton(PreferenceItem.CHATS_CATEGORY, getString(R.string.SearchAllChatsShort), R.drawable.msg_discussion, linkAlias = "chats"))
+-        items.addIf(PluginsController.isPluginEngineSupported(), uButton(PreferenceItem.PLUGINS_CATEGORY, getString(R.string.Plugins), R.drawable.msg_plugins, linkAlias = "plugins"))
++        items.add(uButton(PreferenceItem.PLUGINS_CATEGORY, getString(R.string.SafeGramPluginProtection),
++            R.drawable.outline_shield_check, getString(R.string.SafeGramPresentationOnly), linkAlias = "plugins"))
+         items.add(uButton(PreferenceItem.OTHER_CATEGORY, getString(R.string.LocalOther), R.drawable.msg_fave, linkAlias = "other"))
+         items.add(UItem.asShadow())
+ 
+         items.add(UItem.asHeader(getString(R.string.Links)))
+-        val community = findCommunity()
+-        val linkedPeers = community?.let { messagesController.getChatFull(it.id)?.linked_peers }
+-        val chat = community ?: findChannel()
+-        val title = chat?.title ?: getString(R.string.exteraAppName)
+-        val subtitle = if (linkedPeers.isNullOrEmpty()) "@$CHANNEL_USERNAME · @$FORUM_USERNAME" else formatPluralString("CommunityWithChats", linkedPeers.size)
+-        items.add(
+-            CommunityCardCell.Factory.of(PreferenceItem.COMMUNITY.id, chat, title, subtitle)
+-                .setLinkAlias("community", this)
+-                .setLinkAlias("channel", this)
+-                .setLinkAlias("chat", this)
+-        )
+-        items.add(uButton(PreferenceItem.CROWDIN, getString(R.string.Crowdin), R.drawable.msg_translate, "Crowdin", linkAlias = "crowdin"))
+-        items.add(uButton(PreferenceItem.SOURCE_CODE, getString(R.string.SourceCode), R.drawable.msg_delete, "GitHub", showDivider = false, linkAlias = "sourceCode"))
++        items.add(uButton(PreferenceItem.SAFEGRAM_SOURCE, getString(R.string.SourceCode), R.drawable.msg_delete, "SafeGram", linkAlias = "safegramSource"))
++        items.add(uButton(PreferenceItem.SOURCE_CODE, getString(R.string.SafeGramBasedOn), R.drawable.msg_delete, "GitHub", showDivider = false, linkAlias = "sourceCode"))
+         items.add(UItem.asShadow())
+     }
+ 
+@@ -116,7 +104,7 @@ class MainPreferencesActivity : BasePreferencesActivity(), NotificationCenter.No
+         if (item.id <= 0 || item.id > PreferenceItem.entries.size) return
+         val clickedItem = PreferenceItem.entries[item.id - 1]
+         when (clickedItem) {
+-            PreferenceItem.HEADER_CELL -> if (!BuildVars.PM_BUILD) (parentActivity as? LaunchActivity)?.checkAppUpdate(true)
++            PreferenceItem.HEADER_CELL -> presentFragment(PluginsActivity())
+             PreferenceItem.GENERAL_CATEGORY -> presentFragment(GeneralPreferencesActivity())
+             PreferenceItem.APPEARANCE_CATEGORY -> presentFragment(AppearancePreferencesActivity())
+             PreferenceItem.CHATS_CATEGORY -> presentFragment(ChatsPreferencesActivity())
+@@ -133,6 +121,7 @@ class MainPreferencesActivity : BasePreferencesActivity(), NotificationCenter.No
+                 }
+             }
+             PreferenceItem.CROWDIN -> Browser.openUrl(parentActivity, "https://crowdin.com/project/exteralocales")
++            PreferenceItem.SAFEGRAM_SOURCE -> Browser.openUrl(parentActivity, "https://github.com/jcufyr6d5djj-beep/SafeGram")
+             PreferenceItem.SOURCE_CODE -> Browser.openUrl(parentActivity, "https://github.com/exteraSquad/exteraGram")
+         }
+     }
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AppearancePreferencesActivity.kt b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AppearancePreferencesActivity.kt
+index d9c6f4df..23445ac8 100644
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AppearancePreferencesActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AppearancePreferencesActivity.kt
+@@ -199,7 +199,6 @@ class AppearancePreferencesActivity : BasePreferencesActivity() {
+         items.add(UItem.asShadow(getString(R.string.FoldersInfo)))
+ 
+         items.add(uButton(AppearanceItem.APP_NAVIGATION_SETTINGS, getString(R.string.AppNavigation), R.drawable.msg_newphone, subtext = getString(R.string.AppNavigationInfo), linkAlias = "appNavigationSettings"))
+-        items.add(uButton(AppearanceItem.APP_ICON, getString(R.string.AppIcon), R.drawable.menu_edit_appearance, subtext = AppIconController.getSelectedIcon().getTitle(), linkAlias = "appIcon")
+             .onBind { view ->
+                 if (view !is TextCell) return@onBind
+                 view.apply {
+@@ -292,7 +291,7 @@ class AppearancePreferencesActivity : BasePreferencesActivity() {
+                 handleHideAllChatsClick()
+             }
+             AppearanceItem.APP_NAVIGATION_SETTINGS -> presentFragment(AppNavigationPreferencesActivity())
+-            AppearanceItem.APP_ICON -> presentFragment(AppIconsActivity())
++            AppearanceItem.APP_ICON -> Unit
+             AppearanceItem.ICON_PACKS -> presentFragment(IconPacksActivity())
+             AppearanceItem.SEPARATED_HEADERS -> {
+                 if (dividerStyle == DividerStyle.SEGMENTS) return
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/components/HeaderSettingsCell.java b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/components/HeaderSettingsCell.java
+index 54a82210..339e614b 100644
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/components/HeaderSettingsCell.java
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/components/HeaderSettingsCell.java
+@@ -60,13 +60,13 @@ public class HeaderSettingsCell extends LinearLayout implements CustomPreference
+         setOrientation(VERTICAL);
+         setGravity(Gravity.CENTER);
+ 
+-        Drawable arrow = ContextCompat.getDrawable(context, R.drawable.ic_foreground).mutate();
++        Drawable arrow = ContextCompat.getDrawable(context, R.drawable.safegram_mark).mutate();
+         Theme.ThemeInfo theme = Theme.getActiveTheme();
+         int color = ContextCompat.getColor(context, R.color.ic_background);
+ 
+         if (theme.isMonet() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+             color = MonetUtils.getColor(theme.isDark() ? "a2_800" : "a1_100");
+-            arrow = ContextCompat.getDrawable(context, R.drawable.ic_foreground_solid).mutate();
++            arrow = ContextCompat.getDrawable(context, R.drawable.safegram_mark).mutate();
+             arrow.setColorFilter(new PorterDuffColorFilter(MonetUtils.getColor(theme.isDark() ? "a1_200" : "a1_700"), PorterDuff.Mode.MULTIPLY));
+         }
+ 
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/updater/UpdaterUtils.java b/TMessagesProj/src/main/java/com/exteragram/messenger/updater/UpdaterUtils.java
+index 8103cf1d..d7fea707 100644
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/updater/UpdaterUtils.java
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/updater/UpdaterUtils.java
+@@ -75,6 +75,10 @@ public class UpdaterUtils {
+     private static AlertDialog dialog;
+ 
+     public static void getAppUpdate(Utilities.Callback2<TLRPC.TL_help_appUpdate, TLRPC.TL_error> callback) {
++        if (!org.telegram.messenger.BuildVars.SAFEGRAM_UPSTREAM_UPDATER) {
++            callback.run(null, null);
++            return;
++        }
+         RemoteUtils.getMessages((res, err) -> {
+             if (err != null || res == null) {
+                 callback.run(null, err);
+@@ -160,7 +164,7 @@ public class UpdaterUtils {
+     }
+ 
+     public static void installUpdate(Activity context, TLRPC.Document document) {
+-        if (context == null || document == null) {
++        if (!org.telegram.messenger.BuildVars.SAFEGRAM_UPSTREAM_UPDATER || context == null || document == null) {
+             return;
+         }
+         if (XiaomiUtilities.isMIUI()) {
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginInventory.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginInventory.java
+new file mode 100644
+index 00000000..1d280aa2
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginInventory.java
+@@ -0,0 +1,64 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import java.io.IOException;
++import java.nio.file.DirectoryStream;
++import java.nio.file.Files;
++import java.nio.file.LinkOption;
++import java.nio.file.Path;
++import java.util.Locale;
++
++/** Bounded inventory, never reads, extracts, follows links, or executes a legacy file. */
++public final class SafePluginInventory {
++    private static final int ENTRY_LIMIT = 1000;
++    private static final int DEPTH_LIMIT = 6;
++
++    public static final class Result {
++        public int executable;
++        public int otherUntrusted;
++        public int entries;
++        public boolean incomplete;
++    }
++
++    private SafePluginInventory() {}
++
++    public static Result inspect(Path legacyRoot) {
++        Result result = new Result();
++        if (Files.isSymbolicLink(legacyRoot)) {
++            result.otherUntrusted++;
++            result.incomplete = true;
++        } else if (Files.isDirectory(legacyRoot, LinkOption.NOFOLLOW_LINKS)) {
++            visit(legacyRoot, 0, result);
++        } else if (!Files.notExists(legacyRoot, LinkOption.NOFOLLOW_LINKS)) {
++            result.otherUntrusted++;
++            result.incomplete = true;
++        }
++        return result;
++    }
++
++    private static void visit(Path dir, int depth, Result result) {
++        if (depth >= DEPTH_LIMIT) { result.incomplete = true; return; }
++        try (DirectoryStream<Path> stream = Files.newDirectoryStream(dir)) {
++            for (Path child : stream) {
++                if (result.entries >= ENTRY_LIMIT) { result.incomplete = true; return; }
++                result.entries++;
++                if (Files.isSymbolicLink(child)) {
++                    result.otherUntrusted++;
++                    result.incomplete = true;
++                } else if (Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)) {
++                    visit(child, depth + 1, result);
++                } else {
++                    String name = child.getFileName().toString().trim().toLowerCase(Locale.ROOT);
++                    if (SafeVisualPolicy.isLegacyName(name) || name.endsWith(".jar")
++                            || name.endsWith(".apk") || name.endsWith(".so") || name.endsWith(".pyo")) {
++                        result.executable++;
++                    } else {
++                        result.otherUntrusted++;
++                    }
++                }
++            }
++        } catch (IOException | RuntimeException e) {
++            result.incomplete = true;
++        }
++    }
++}
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java
+new file mode 100644
+index 00000000..99dd8925
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java
+@@ -0,0 +1,131 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import android.content.ComponentName;
++import android.content.Context;
++import android.content.Intent;
++import android.content.ServiceConnection;
++import android.os.Build;
++import android.os.Bundle;
++import android.os.Handler;
++import android.os.IBinder;
++import android.os.Looper;
++import android.os.Message;
++import android.os.Messenger;
++import android.os.Process;
++import android.os.RemoteException;
++
++import java.io.File;
++import java.io.FileInputStream;
++import java.io.IOException;
++import java.util.Arrays;
++import java.util.concurrent.Executors;
++import java.util.concurrent.Executor;
++import java.util.concurrent.atomic.AtomicBoolean;
++import java.util.function.IntConsumer;
++
++/** Same-app caller, single active request, no capability or URI is provided to the worker. */
++public final class SafeVisualPluginClient {
++    private static final Handler UI = new Handler(Looper.getMainLooper());
++    private static final Executor IO = Executors.newSingleThreadExecutor();
++    private static final AtomicBoolean BUSY = new AtomicBoolean();
++
++    private SafeVisualPluginClient() {}
++
++    public static void validate(Context context, File file, IntConsumer done) {
++        final Context app = context.getApplicationContext();
++        if (Build.VERSION.SDK_INT < 28 || !BUSY.compareAndSet(false, true)) {
++            UI.post(() -> done.accept(SafeVisualPolicy.INVALID));
++            return;
++        }
++        IO.execute(() -> {
++            byte[] bytes = readBounded(file);
++            UI.post(() -> {
++                if (bytes == null) {
++                    BUSY.set(false);
++                    done.accept(SafeVisualPolicy.INVALID);
++                } else {
++                    new Exchange(app, done, bytes).start();
++                }
++            });
++        });
++    }
++
++    private static byte[] readBounded(File file) {
++        if (file == null || !file.isFile()) return null;
++        byte[] buffer = new byte[SafeVisualPolicy.MAX_BYTES + 1];
++        try (FileInputStream in = new FileInputStream(file)) {
++            int offset = 0;
++            while (offset < buffer.length) {
++                int count = in.read(buffer, offset, buffer.length - offset);
++                if (count < 0) break;
++                if (count == 0) return null;
++                offset += count;
++            }
++            return offset > 0 && offset <= SafeVisualPolicy.MAX_BYTES ? Arrays.copyOf(buffer, offset) : null;
++        } catch (IOException | SecurityException e) {
++            return null;
++        }
++    }
++
++    private static final class Exchange implements ServiceConnection {
++        private final Context context;
++        private final IntConsumer done;
++        private final byte[] bytes;
++        private final Runnable timeout = () -> finish(SafeVisualPolicy.INVALID);
++        private boolean bound;
++        private boolean complete;
++
++        Exchange(Context context, IntConsumer done, byte[] bytes) {
++            this.context = context;
++            this.done = done;
++            this.bytes = bytes;
++        }
++
++        void start() {
++            try {
++                bound = context.bindService(new Intent(context, SafeVisualPluginService.class), this, Context.BIND_AUTO_CREATE);
++                if (bound) UI.postDelayed(timeout, 4000);
++                else finish(SafeVisualPolicy.INVALID);
++            } catch (RuntimeException e) {
++                finish(SafeVisualPolicy.INVALID);
++            }
++        }
++
++        @Override
++        public void onServiceConnected(ComponentName name, IBinder binder) {
++            if (complete) return;
++            Messenger once = new Messenger(new Handler(Looper.getMainLooper(), response -> {
++                final boolean valid = response.what == SafeVisualPluginService.RESULT
++                        && response.sendingUid > 0 && response.sendingUid != Process.myUid()
++                        && (Build.VERSION.SDK_INT < 34 || Process.isIsolatedUid(response.sendingUid))
++                        && response.peekData() == null
++                        && SafeVisualPolicy.isApprovedStyle(response.arg1);
++                finish(valid ? response.arg1 : SafeVisualPolicy.INVALID);
++                return true;
++            }));
++            Message message = Message.obtain(null, SafeVisualPluginService.VALIDATE);
++            message.replyTo = once;
++            Bundle args = new Bundle();
++            args.putByteArray(SafeVisualPluginService.DATA, bytes);
++            message.setData(args);
++            try { new Messenger(binder).send(message); }
++            catch (RemoteException | RuntimeException e) { finish(SafeVisualPolicy.INVALID); }
++        }
++
++        @Override public void onServiceDisconnected(ComponentName name) { finish(SafeVisualPolicy.INVALID); }
++        @Override public void onBindingDied(ComponentName name) { finish(SafeVisualPolicy.INVALID); }
++        @Override public void onNullBinding(ComponentName name) { finish(SafeVisualPolicy.INVALID); }
++
++        private void finish(int style) {
++            if (complete) return;
++            complete = true;
++            UI.removeCallbacks(timeout);
++            if (bound) {
++                try { context.unbindService(this); } catch (IllegalArgumentException ignored) {}
++            }
++            BUSY.set(false);
++            done.accept(style);
++        }
++    }
++}
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginService.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginService.java
+new file mode 100644
+index 00000000..538c6da8
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginService.java
+@@ -0,0 +1,43 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import android.app.Service;
++import android.content.Intent;
++import android.os.Build;
++import android.os.Bundle;
++import android.os.Handler;
++import android.os.IBinder;
++import android.os.Looper;
++import android.os.Message;
++import android.os.Messenger;
++import android.os.Process;
++import android.os.RemoteException;
++
++/** Never bootstraps the Telegram client or loads executable plugin code. */
++public final class SafeVisualPluginService extends Service {
++    static final int VALIDATE = 4101;
++    static final int RESULT = 4102;
++    static final String DATA = "visual_manifest";
++
++    @Override
++    public IBinder onBind(Intent binding) {
++        if (Build.VERSION.SDK_INT < 28 || !Process.isIsolated()) return null;
++        return new Messenger(new Handler(Looper.getMainLooper(), request -> {
++            if (request.what != VALIDATE || request.replyTo == null
++                    || request.sendingUid != getApplicationInfo().uid) return true;
++            int style = SafeVisualPolicy.INVALID;
++            try {
++                Bundle args = request.peekData();
++                if (args != null && args.size() == 1) {
++                    style = SafeVisualPolicy.parse(args.getByteArray(DATA));
++                }
++            } catch (RuntimeException ignored) {
++                // Dropped transport or malformed Bundle: deny.
++            }
++            Message response = Message.obtain(null, RESULT);
++            response.arg1 = style;
++            try { request.replyTo.send(response); } catch (RemoteException ignored) {}
++            return true;
++        })).getBinder();
++    }
++}
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPolicy.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPolicy.java
+new file mode 100644
+index 00000000..fab3e771
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPolicy.java
+@@ -0,0 +1,54 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import java.nio.charset.StandardCharsets;
++
++/** A closed format: no source code, archives, URLs, paths, or application capabilities. */
++public final class SafeVisualPolicy {
++    public static final int MAX_BYTES = 8192;
++    public static final int INVALID = -1;
++    private SafeVisualPolicy() {}
++
++    public static boolean isVisualName(String name) {
++        return name != null && name.trim().toLowerCase(java.util.Locale.ROOT).endsWith(".sgplugin");
++    }
++
++    public static boolean isLegacyName(String name) {
++        if (name == null) return false;
++        String n = name.trim().toLowerCase(java.util.Locale.ROOT);
++        return n.endsWith(".plugin") || n.endsWith(".py") || n.endsWith(".pyc") || n.endsWith(".dex");
++    }
++
++    public static int parse(byte[] bytes) {
++        if (bytes == null || bytes.length == 0 || bytes.length > MAX_BYTES) return INVALID;
++        for (byte value : bytes) {
++            if (value != 10 && value != 13 && (value < 32 || value > 126)) return INVALID;
++        }
++        String input = new String(bytes, StandardCharsets.US_ASCII).replace("\r\n", "\n");
++        if (input.indexOf('\r') >= 0) return INVALID;
++        if (input.endsWith("\n")) input = input.substring(0, input.length() - 1);
++        String[] lines = input.split("\n", -1);
++        if (lines.length != 4 || !"safegram-visual-v1".equals(lines[0])) return INVALID;
++        int mask = 0;
++        int style = 0;
++        for (int i = 1; i < lines.length; i++) {
++            int flag;
++            switch (lines[i]) {
++                case "outline=glare": flag = 1; style |= 1; break;
++                case "outline=solid": flag = 1; break;
++                case "header=fade": flag = 2; style |= 2; break;
++                case "header=progressive": flag = 2; break;
++                case "menu=glass": flag = 4; style |= 4; break;
++                case "menu=flat": flag = 4; break;
++                default: return INVALID;
++            }
++            if ((mask & flag) != 0) return INVALID;
++            mask |= flag;
++        }
++        return mask == 7 ? style : INVALID;
++    }
++
++    public static boolean isApprovedStyle(int value) {
++        return value >= 0 && value <= 7;
++    }
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java b/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java
+index 552d2928..614b1338 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java
+@@ -194,7 +194,7 @@ public class ApplicationLoader extends Application implements Provider {
+     }
+ 
+     public static void postInitApplication() {
+-        if (applicationInited || applicationContext == null) {
++        if (!android.os.Process.isApplicationUid(android.os.Process.myUid()) || applicationInited || applicationContext == null) {
+             return;
+         }
+         applicationInited = true;
+@@ -302,13 +302,14 @@ public class ApplicationLoader extends Application implements Provider {
+ 
+     @Override
+     public void onCreate() {
+-        applicationLoaderInstance = this;
+-        try {
+-            applicationContext = getApplicationContext();
+-        } catch (Throwable ignore) {
+-
+-        }
+         super.onCreate();
++        // The isolated worker must not get client globals, preferences or JNI.
++        if (!android.os.Process.isApplicationUid(android.os.Process.myUid())
++                || android.os.Process.myUid() != getApplicationInfo().uid) {
++            return;
++        }
++        applicationLoaderInstance = this;
++        applicationContext = getApplicationContext();
+         if (AppProcess.isPluginAnalyzer()) {
+             return;
+         }
+@@ -417,7 +418,7 @@ public class ApplicationLoader extends Application implements Provider {
+         RemoteUtils.initCached();
+         AndroidUtilities.runOnUIThread(ApplicationLoader::startPushService);
+ 
+-        AppIconController.fixLauncherIconIfNeeded();
++        // SafeGram has a single launcher component and no alternate icon aliases.
+         ProxyRotationController.init();
+         ProxyPingController.init();
+ 
+@@ -428,7 +429,7 @@ public class ApplicationLoader extends Application implements Provider {
+         // extera debug
+ 
+         ApplicationLoader app = (ApplicationLoader) ApplicationLoader.applicationContext;
+-        app.initFirebase();
++        // SafeGram does not initialize upstream analytics or crash reporting.
+ 
+         //if (BuildConfig.DEBUG_PRIVATE_VERSION) {
+         //    Choreographer60FpsContent.getInstance().addFrameCallback(debugEverySecondChecks, 1);
+@@ -480,7 +481,8 @@ public class ApplicationLoader extends Application implements Provider {
+     @Override
+     public void onConfigurationChanged(Configuration newConfig) {
+         super.onConfigurationChanged(newConfig);
+-        if (AppProcess.isPluginAnalyzer()) {
++        if (!android.os.Process.isApplicationUid(android.os.Process.myUid())
++                || android.os.Process.myUid() != getApplicationInfo().uid || AppProcess.isPluginAnalyzer()) {
+             return;
+         }
+         try {
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java b/TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
+index eb69b9c5..53e88bb7 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
+@@ -38,8 +38,9 @@ public class BuildVars {
+ 
+     // SafetyNet key for Google Identity SDK, set it to empty to disable
+     public static String SAFETYNET_KEY = "";
+-    public static String GITHUB_APP_URL = "https://github.com/exteraSquad/exteraGram/releases/latest";
+-    public static String RELEASES_URL = "https://t.me/exteraReleases";
++    public static final boolean SAFEGRAM_UPSTREAM_UPDATER = false;
++    public static String GITHUB_APP_URL = "https://github.com/jcufyr6d5djj-beep/SafeGram/releases";
++    public static String RELEASES_URL = "https://github.com/jcufyr6d5djj-beep/SafeGram/releases";
+     public static String GOOGLE_AUTH_CLIENT_ID = "760348033671-81kmi3pi84p11ub8hp9a1funsv0rn2p9.apps.googleusercontent.com";
+ 
+     // You can use this flag to disable Google Play Billing (If you're making fork and want it to be in Google Play)
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
+index 7a1aa408..37483a32 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
+@@ -810,7 +810,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
+         checkAppUpdate(false);
+         ExteraConfig.init();
+ 
+-        BackupAgent.requestBackup();
++        // SafeGram does not request recovery-token backups.
+ 
+         RestrictedLanguagesSelectActivity.checkRestrictedLanguages(false);
+         if (PredictiveBackAnimationHelper.isEnabled()) {
+@@ -6323,6 +6323,10 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
+     }
+ 
+     public void checkAppUpdate(boolean force, Browser.Progress progress) {
++        if (!BuildVars.SAFEGRAM_UPSTREAM_UPDATER) {
++            if (progress != null) progress.end();
++            return;
++        }
+         if (!force) {
+             long now = System.currentTimeMillis();
+             if (Math.abs(now - SharedConfig.lastUpdateCheckTime) < TimeUnit.MINUTES.toMillis(30)
+diff --git a/TMessagesProj/src/main/res/drawable/safegram_mark.xml b/TMessagesProj/src/main/res/drawable/safegram_mark.xml
+new file mode 100644
+index 00000000..08461983
+--- /dev/null
++++ b/TMessagesProj/src/main/res/drawable/safegram_mark.xml
+@@ -0,0 +1,7 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
++    <path android:fillColor="#174FA6" android:pathData="M0,0 L108,0 L108,108 L0,108 Z" />
++    <path android:fillColor="#256AD6" android:pathData="M0,0 L108,0 L108,35 L0,74 Z" />
++    <path android:fillColor="#EDF6FF" android:pathData="M54,20 L80,29 L80,51 C80,68 67,80 54,87 C41,80 28,68 28,51 L28,29 Z" />
++    <path android:fillColor="#2067CC" android:pathData="M42,51 L50,59 L66,42 L72,48 L50,71 L36,57 Z" />
++</vector>
+diff --git a/TMessagesProj/src/main/res/values-night-v31/styles.xml b/TMessagesProj/src/main/res/values-night-v31/styles.xml
+index 6cfa98c3..8ecd812a 100644
+--- a/TMessagesProj/src/main/res/values-night-v31/styles.xml
++++ b/TMessagesProj/src/main/res/values-night-v31/styles.xml
+@@ -27,7 +27,7 @@
+         <item name="android:navigationBarColor">#000000</item>
+         <item name="android:textViewStyle">@style/MyTextViewStyle</item>
+         <item name="android:forceDarkAllowed">false</item>
+-        <item name="android:windowSplashScreenAnimatedIcon">@drawable/etg_splash</item>
++        <item name="android:windowSplashScreenAnimatedIcon">@drawable/safegram_mark</item>
+         <item name="android:windowSplashScreenAnimationDuration">@integer/splash_screen_duration</item>
+         <item name="android:windowSplashScreenBackground">@android:color/system_neutral1_900</item>
+     </style>
+diff --git a/TMessagesProj/src/main/res/values-night/styles.xml b/TMessagesProj/src/main/res/values-night/styles.xml
+index 2ba64abb..34583feb 100644
+--- a/TMessagesProj/src/main/res/values-night/styles.xml
++++ b/TMessagesProj/src/main/res/values-night/styles.xml
+@@ -22,7 +22,7 @@
+         <item name="android:colorPrimary">#232d3a</item>
+         <item name="android:navigationBarColor">#000000</item>
+         <item name="android:forceDarkAllowed">false</item>
+-        <item name="android:windowSplashScreenAnimatedIcon">@drawable/etg_splash</item>
++        <item name="android:windowSplashScreenAnimatedIcon">@drawable/safegram_mark</item>
+         <item name="android:windowSplashScreenAnimationDuration">@integer/splash_screen_duration</item>
+         <item name="android:windowSplashScreenBackground">#1f2732</item>
+     </style>
+diff --git a/TMessagesProj/src/main/res/values-ru/extera.xml b/TMessagesProj/src/main/res/values-ru/extera.xml
+index 9107df3f..6328d515 100644
+--- a/TMessagesProj/src/main/res/values-ru/extera.xml
++++ b/TMessagesProj/src/main/res/values-ru/extera.xml
+@@ -12,7 +12,7 @@
+ -->
+ 
+ <resources>
+-    <string name="exteraAppName" translatable="false">exteraGram</string>
++    <string name="exteraAppName" translatable="false">SafeGram</string>
+     <string name="Preferences">Настройки exteraGram</string>
+ 
+     <!-- Главное меню -->
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram.xml b/TMessagesProj/src/main/res/values-ru/safegram.xml
+new file mode 100644
+index 00000000..4d55cac7
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram.xml
+@@ -0,0 +1,28 @@
++<resources>
++    <string name="SafeGramBasedOn">На основе exteraGram</string>
++    <string name="SafeGramPluginProtection">Плагины и защита</string>
++    <string name="SafeGramPresentationOnly">Только оформление</string>
++    <string name="SafeGramPluginBoundary">Изолированный процесс Android не получает доступ к сессии, микрофону, фото и видео. SafeGram не запускает исполняемые плагины и не даёт плагину установить APK.</string>
++    <string name="SafeGramPluginHowTo">Открой документ .sgplugin в чате, просмотри изменения и нажми «Применить». Плагины Python и DEX не устанавливаются.</string>
++    <string name="SafeGramAndroidVersion">Плагины оформления требуют Android 9 или новее. На старых версиях нет перехода к исполняемым плагинам.</string>
++    <string name="SafeGramLegacyBlocked">Исполняемый плагин заблокирован. Файл не установлен и не запущен.</string>
++    <string name="SafeGramPluginRejected">Плагин отклонён: формат не подходит или изолированная проверка недоступна.</string>
++    <string name="SafeGramStylePreset">Мягкое стекло</string>
++    <string name="SafeGramStyleSummary">Заголовки по центру, скруглённые группы настроек и стеклянные акценты там, где они поддерживаются. Доступ к чатам не меняется.</string>
++    <string name="SafeGramApply">Применить</string>
++    <string name="SafeGramReview">Проверка плагина оформления</string>
++    <string name="SafeGramPluginConfirm">Плагин может изменить только эти настройки оформления:</string>
++    <string name="SafeGramOutlineGlare">Контур: мягкий блик</string>
++    <string name="SafeGramOutlineSolid">Контур: сплошной</string>
++    <string name="SafeGramHeaderFade">Шапка: затухающее размытие</string>
++    <string name="SafeGramHeaderProgressive">Шапка: плавное размытие</string>
++    <string name="SafeGramMenuGlass">Меню сообщения: стекло</string>
++    <string name="SafeGramMenuFlat">Меню сообщения: сплошное</string>
++    <string name="SafeGramCheckPlugins">Проверить все мои плагины</string>
++    <string name="SafeGramAuditSummary">Заблокированных исполняемых файлов: %1$d. Других недоверенных записей: %2$d.</string>
++    <string name="SafeGramAuditVisualValid">Сохранённые настройки оформления соответствуют разрешённому формату.</string>
++    <string name="SafeGramAuditVisualNone">Сохранённых плагинов оформления нет.</string>
++    <string name="SafeGramAuditVisualInvalid">В сохранённых настройках оформления некорректная запись.</string>
++    <string name="SafeGramAuditScope">Проверена папка плагинов этого приложения. Файлы не запускались и не удалялись. Нельзя определить, пострадало ли другое приложение или прежняя сессия.</string>
++    <string name="SafeGramAuditPartial">Часть записей не удалось проверить. Они остаются заблокированными; ничего не запущено и не удалено.</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values-v31/styles.xml b/TMessagesProj/src/main/res/values-v31/styles.xml
+index 3bb570d4..ecdac3e3 100644
+--- a/TMessagesProj/src/main/res/values-v31/styles.xml
++++ b/TMessagesProj/src/main/res/values-v31/styles.xml
+@@ -29,7 +29,7 @@
+         <item name="android:navigationBarColor">#000000</item>
+         <item name="android:textViewStyle">@style/MyTextViewStyle</item>
+         <item name="android:forceDarkAllowed">false</item>
+-        <item name="android:windowSplashScreenAnimatedIcon">@drawable/etg_splash</item>
++        <item name="android:windowSplashScreenAnimatedIcon">@drawable/safegram_mark</item>
+         <item name="android:windowSplashScreenAnimationDuration">@integer/splash_screen_duration</item>
+         <item name="android:windowSplashScreenBackground">@android:color/white</item>
+     </style>
+diff --git a/TMessagesProj/src/main/res/values/extera.xml b/TMessagesProj/src/main/res/values/extera.xml
+index 3c57d0cd..950a9ee2 100644
+--- a/TMessagesProj/src/main/res/values/extera.xml
++++ b/TMessagesProj/src/main/res/values/extera.xml
+@@ -12,7 +12,7 @@
+ -->
+ 
+ <resources>
+-    <string name="exteraAppName" translatable="false">exteraGram</string>
++    <string name="exteraAppName" translatable="false">SafeGram</string>
+     <string name="Preferences">exteraGram Preferences</string>
+ 
+     <!-- Main Menu -->
+diff --git a/TMessagesProj/src/main/res/values/safegram.xml b/TMessagesProj/src/main/res/values/safegram.xml
+new file mode 100644
+index 00000000..0146c2a8
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram.xml
+@@ -0,0 +1,28 @@
++<resources>
++    <string name="SafeGramBasedOn">Based on exteraGram</string>
++    <string name="SafeGramPluginProtection">Plugins and protection</string>
++    <string name="SafeGramPresentationOnly">Appearance only</string>
++    <string name="SafeGramPluginBoundary">The Android plugin process has no access to your session, microphone, photos or videos. SafeGram rejects executable plugins and does not allow a plugin to install an APK.</string>
++    <string name="SafeGramPluginHowTo">Open a .sgplugin document in a chat, review its appearance changes, then tap Apply. Python and DEX plugins cannot be installed.</string>
++    <string name="SafeGramAndroidVersion">Visual plugins require Android 9 or newer. Older Android versions never fall back to executable plugins.</string>
++    <string name="SafeGramLegacyBlocked">Executable plugin blocked. The file was not installed or run.</string>
++    <string name="SafeGramPluginRejected">Plugin rejected: invalid format or isolated check unavailable.</string>
++    <string name="SafeGramStylePreset">Soft glass style</string>
++    <string name="SafeGramStyleSummary">Center headings, round settings groups and use glass accents where supported. Chat permissions stay unchanged.</string>
++    <string name="SafeGramApply">Apply</string>
++    <string name="SafeGramReview">Review appearance plugin</string>
++    <string name="SafeGramPluginConfirm">This plugin can change only the following appearance options.</string>
++    <string name="SafeGramOutlineGlare">Outline: soft glare</string>
++    <string name="SafeGramOutlineSolid">Outline: solid</string>
++    <string name="SafeGramHeaderFade">Header: fading blur</string>
++    <string name="SafeGramHeaderProgressive">Header: progressive blur</string>
++    <string name="SafeGramMenuGlass">Message menu: glass</string>
++    <string name="SafeGramMenuFlat">Message menu: solid</string>
++    <string name="SafeGramCheckPlugins">Check all my plugins</string>
++    <string name="SafeGramAuditSummary">Blocked executable files: %1$d. Other untrusted entries: %2$d.</string>
++    <string name="SafeGramAuditVisualValid">The saved visual settings match the allowed format.</string>
++    <string name="SafeGramAuditVisualNone">No saved visual plugin.</string>
++    <string name="SafeGramAuditVisualInvalid">The saved visual settings contain an invalid record.</string>
++    <string name="SafeGramAuditScope">Checked this app’s plugin folder. No files were run or deleted. This cannot tell whether another app or an earlier session was compromised.</string>
++    <string name="SafeGramAuditPartial">Some entries could not be checked. They remain blocked; nothing was run or deleted.</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/xml/provider_paths.xml b/TMessagesProj/src/main/res/xml/provider_paths.xml
+index 2fdcd2cc..f0b1c1f7 100644
+--- a/TMessagesProj/src/main/res/xml/provider_paths.xml
++++ b/TMessagesProj/src/main/res/xml/provider_paths.xml
+@@ -3,7 +3,6 @@
+     <external-path name="media" path="."/>
+     <files-path name="logs" path="/logs/"/>
+     <files-path name="cache" path="/cache/"/>
+-    <files-path name="plugins" path="/plugins/"/>
+     <files-path name="temp" path="/temp/"/>
+     <cache-path name="shared_cache" path="."/>
+     <root-path name="external_files" path="/storage/" />
+diff --git a/TMessagesProj/src/main/res/xml/safegram_no_backup.xml b/TMessagesProj/src/main/res/xml/safegram_no_backup.xml
+new file mode 100644
+index 00000000..9b2baf7a
+--- /dev/null
++++ b/TMessagesProj/src/main/res/xml/safegram_no_backup.xml
+@@ -0,0 +1,7 @@
++<full-backup-content>
++        <exclude domain="root" path="." />
++        <exclude domain="file" path="." />
++        <exclude domain="database" path="." />
++        <exclude domain="sharedpref" path="." />
++        <exclude domain="external" path="." />
++</full-backup-content>
+diff --git a/TMessagesProj/src/main/res/xml/safegram_no_transfer.xml b/TMessagesProj/src/main/res/xml/safegram_no_transfer.xml
+new file mode 100644
+index 00000000..9ddbf214
+--- /dev/null
++++ b/TMessagesProj/src/main/res/xml/safegram_no_transfer.xml
+@@ -0,0 +1,24 @@
++<data-extraction-rules>
++    <cloud-backup>
++        <exclude domain="root" path="." />
++        <exclude domain="file" path="." />
++        <exclude domain="database" path="." />
++        <exclude domain="sharedpref" path="." />
++        <exclude domain="external" path="." />
++        <exclude domain="device_root" path="." />
++        <exclude domain="device_file" path="." />
++        <exclude domain="device_database" path="." />
++        <exclude domain="device_sharedpref" path="." />
++    </cloud-backup>
++    <device-transfer>
++        <exclude domain="root" path="." />
++        <exclude domain="file" path="." />
++        <exclude domain="database" path="." />
++        <exclude domain="sharedpref" path="." />
++        <exclude domain="external" path="." />
++        <exclude domain="device_root" path="." />
++        <exclude domain="device_file" path="." />
++        <exclude domain="device_database" path="." />
++        <exclude domain="device_sharedpref" path="." />
++    </device-transfer>
++</data-extraction-rules>
+diff --git a/TMessagesProj/src/safeFull/AndroidManifest.xml b/TMessagesProj/src/safeFull/AndroidManifest.xml
+new file mode 100644
+index 00000000..00d7a7af
+--- /dev/null
++++ b/TMessagesProj/src/safeFull/AndroidManifest.xml
+@@ -0,0 +1,8 @@
++<?xml version="1.0" encoding="utf-8"?>
++<manifest xmlns:android="http://schemas.android.com/apk/res/android">
++    <application>
++        <service android:name="io.safegram.plugins.SafeVisualPluginService"
++            android:exported="false" android:isolatedProcess="true"
++            android:process=":safegram_visual_parser" />
++    </application>
++</manifest>
+diff --git a/Tools/safegram/VisualPolicyTest.java b/Tools/safegram/VisualPolicyTest.java
+new file mode 100644
+index 00000000..b2506f5f
+--- /dev/null
++++ b/Tools/safegram/VisualPolicyTest.java
+@@ -0,0 +1,50 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++import io.safegram.plugins.SafeVisualPolicy;
++import io.safegram.plugins.SafePluginInventory;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.*;
++import java.util.Comparator;
++
++public class VisualPolicyTest {
++    private static int checks;
++    private static int parse(String text) {
++        return SafeVisualPolicy.parse(text.getBytes(StandardCharsets.UTF_8));
++    }
++    private static void check(boolean condition, String message) {
++        if (!condition) throw new AssertionError(message);
++        checks++;
++    }
++    public static void main(String[] args) throws Exception {
++        String valid = "safegram-visual-v1\noutline=glare\nheader=fade\nmenu=glass\n";
++        check(parse(valid) == 7, "valid preset");
++        check(parse(valid.replace("\n", "\r\n")) == 7, "CRLF");
++        check(parse("safegram-visual-v1\nmenu=flat\noutline=solid\nheader=progressive") == 0, "reordered");
++        check(parse(valid.replace("menu=glass", "outline=solid")) < 0, "duplicate key");
++        check(parse(valid + "mic=true") < 0, "unknown capability");
++        check(parse(valid + "\n") < 0, "extra line");
++        check(parse(valid.replace("glass", "code")) < 0, "unapproved style");
++        check(parse(valid + "\u0000") < 0, "binary content");
++        check(parse("dex\n035\u0000") < 0, "non-manifest");
++        check(SafeVisualPolicy.parse(new byte[8193]) < 0, "oversize");
++        check(!SafeVisualPolicy.isApprovedStyle(8), "host allowlist");
++        check(SafeVisualPolicy.isLegacyName("addon.DEX "), "legacy suffix");
++        Path tmp = Files.createTempDirectory("safegram-test-");
++        try {
++            Path plugins = Files.createDirectory(tmp.resolve("plugins"));
++            Path outside = Files.createDirectory(tmp.resolve("outside"));
++            Files.writeString(outside.resolve("not-in-scan.py"), "inert test marker");
++            Files.writeString(plugins.resolve("old.plugin"), "inert test marker");
++            Files.writeString(plugins.resolve("example.sgplugin"), valid);
++            Files.createSymbolicLink(plugins.resolve("linked"), outside);
++            SafePluginInventory.Result result = SafePluginInventory.inspect(plugins);
++            check(result.entries == 3 && result.executable == 1 && result.otherUntrusted == 2 && result.incomplete,
++                    "bounded inventory, no traversal of link");
++            check(Files.readString(plugins.resolve("old.plugin")).equals("inert test marker"), "read-only scan");
++        } finally {
++            try (var paths = Files.walk(tmp)) {
++                for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
++            }
++        }
++        System.out.println("SafeGram: " + checks + " checks passed.");
++    }
++}
+diff --git a/baselineprofile/build.gradle b/baselineprofile/build.gradle
+index 6983d34e..1ff0b872 100644
+--- a/baselineprofile/build.gradle
++++ b/baselineprofile/build.gradle
+@@ -48,7 +48,6 @@ android {
+ 
+     flavorDimensions += ["appType", "minApi"]
+     productFlavors {
+-        lite { dimension = "appType" }
+         full { dimension = "appType" }
+         enabledSingleAbiFlavors.each { flavorName ->
+             register(flavorName) { dimension = "minApi" }
+diff --git a/build.gradle b/build.gradle
+index 6acb2fce..455aeae4 100644
+--- a/build.gradle
++++ b/build.gradle
+@@ -13,7 +13,6 @@ buildscript {
+     }
+ }
+ plugins {
+-    id("com.chaquo.python") version "17.0.2" apply false
+     id("com.google.devtools.ksp") version '2.3.14' apply false
+     id 'androidx.baselineprofile' version '1.5.0' apply false
+ }
+@@ -23,18 +22,16 @@ repositories {
+ 
+ tasks.register("assembleLiteAndFullBetaDebug") {
+     group = "build"
+-    description = "Assembles both liteBetaDebug and fullBetaDebug APKs."
++    description = "Assembles the SafeGram Full beta APK."
+     dependsOn([
+-            ":TMessagesProj:assembleLiteBetaDebug",
+             ":TMessagesProj:assembleFullBetaDebug"
+     ])
+ }
+ 
+ tasks.register("assembleLiteAndFullAfatRelease") {
+     group = "build"
+-    description = "Assembles both liteAfatRelease and fullAfatRelease APKs."
++    description = "Assembles the SafeGram Full universal ARM APK."
+     dependsOn([
+-            ":TMessagesProj:assembleLiteAfatRelease",
+             ":TMessagesProj:assembleFullAfatRelease"
+     ])
+ }
+diff --git a/gradle.properties b/gradle.properties
+index 8db428f2..9e8fe116 100644
+--- a/gradle.properties
++++ b/gradle.properties
+@@ -12,8 +12,8 @@
+ # This option should only be used with decoupled projects. More details, visit
+ # http://www.gradle.org/docs/current/userguide/multi_project_builds.html#sec:decoupled_projects
+ APP_VERSION_CODE=7303
+-APP_VERSION_NAME=13.2.2
+-APP_PACKAGE=com.exteragram.messenger
++APP_VERSION_NAME=0.1.0-safegram
++APP_PACKAGE=io.github.safegram.messenger
+ 
+ org.gradle.jvmargs=-Xmx8192M -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8 -XX:+UseParallelGC
+ org.gradle.parallel=true
