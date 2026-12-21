@@ -14,6 +14,17 @@ git -C "$dest" checkout --detach FETCH_HEAD
 git -C "$dest" apply --check "$kit/patches/safegram-full.patch"
 git -C "$dest" apply "$kit/patches/safegram-full.patch"
 rm -f -- "$dest/TMessagesProj/google-services.json"
+# Built-in Kotlin can discover the existing full Java tree even after AGP is
+# pointed elsewhere. Remove the old plugin implementation from the reconstructed
+# checkout before installing only the shim plus SafeGram's guarded UI there.
+legacy_plugins="$dest/TMessagesProj/src/full/java/com/exteragram/messenger/plugins"
+safe_plugins="$dest/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins"
+[[ -d "$legacy_plugins" && ! -L "$legacy_plugins" && -d "$safe_plugins" && ! -L "$safe_plugins" ]]
+rm -rf -- "$legacy_plugins"
+cp -a -- "$safe_plugins" "$legacy_plugins"
+test ! -e "$legacy_plugins/xposed"
+grep -q 'reviewVisualFile' "$legacy_plugins/ui/PluginsActivity.kt"
+
 if [[ "${SAFEGRAM_SKIP_SUBMODULES:-0}" != 1 ]]; then
     git -C "$dest" -c protocol.file.allow=never submodule update --init --recursive --depth 1 --jobs 4
 fi
