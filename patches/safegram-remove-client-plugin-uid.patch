@@ -1,0 +1,564 @@
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -149,12 +149,8 @@
+             if (Build.VERSION.SDK_INT < 28) R.string.SafeGramAndroidVersion
+             else R.string.SafeGramPluginHowTo,
+         )))
+-        val developer = parentActivity?.let { SafeAbilityGrants.developerMode(it) } == true
+         if (Build.VERSION.SDK_INT >= 28) {
+             items.add(uButton(PreferenceItem.IMPORT, safeString(R.string.SafeGramImportPlugin), R.drawable.msg_openin))
+-            items.add(uCheck(PreferenceItem.DEVELOPER, safeString(R.string.SafeGramRuntimeDeveloper),
+-                developer, safeString(if (developer) R.string.SafeGramDeveloperActive
+-                    else R.string.SafeGramRuntimeDeveloperInfo), searchable = false))
+         }
+         items.add(UItem.asHeader(safeString(R.string.SafeGramCenterSafetyTools)))
+         items.add(uButton(PreferenceItem.BATCH_PREFLIGHT, safeString(R.string.SafeGramBatchTitle), R.drawable.outline_shield_check))
+@@ -209,14 +205,14 @@
+                 for (event in SafeHookPolicy.Event.values()) {
+                     if ((visible and event.bit) != 0L) {
+                         items.add(uCheck(HOOK_ITEM_START + event.ordinal, safeString(SafeHookUi.label(event)),
+-                            (enabled and event.bit) != 0L, searchable = false).setEnabled(!developer))
++                            (enabled and event.bit) != 0L, searchable = false))
+                     }
+                 }
+-                if (!developer && enabled != configured) {
++                if (enabled != configured) {
+                     items.add(uButton(PreferenceItem.GRANT_HOOKS, safeString(R.string.SafeGramHooksGrantAll),
+                         R.drawable.outline_shield_check, searchable = false))
+                 }
+-                if (!developer && enabled != 0L) {
++                if (enabled != 0L) {
+                     items.add(uButton(PreferenceItem.REVOKE_HOOKS, safeString(R.string.SafeGramHooksRevokeAll),
+                         R.drawable.outline_shield_check, searchable = false))
+                 }
+@@ -241,7 +237,7 @@
+                     val bit = 1L shl index
+                     if (visible and bit == 0L) continue
+                     val allowed = granted and bit != 0L
+-                    items.add(uCheck(start + index, group.label(index, ru), allowed, searchable = false).setEnabled(!developer).forPack(snapshot))
++                    items.add(uCheck(start + index, group.label(index, ru), allowed, searchable = false).forPack(snapshot))
+                     if (group == Group.VISUAL && allowed) {
+                         val entry = SafeVisualCapabilities.Entry.values()[index]
+                         val value = SafeVisualCapabilityHost.current(entry)
+@@ -250,7 +246,7 @@
+                             value?.let { choiceLabel(it) } ?: "").forPack(snapshot))
+                     }
+                 }
+-                if (!developer && granted != 0L) {
++                if (granted != 0L) {
+                     val revoke = if (group == Group.DRAFT) PreferenceItem.REVOKE_DRAFTS else PreferenceItem.REVOKE_VISUAL
+                     items.add(uButton(revoke, safeString(R.string.SafeGramPermissionRevokePack),
+                         R.drawable.outline_shield_check, searchable = false).forPack(snapshot))
+@@ -306,30 +302,6 @@
+                 runtimeCheck.cancel()
+                 SafeAbilityGrants.remove(activity, Group.RUNTIME)
+                 listView.adapter?.update(false)
+-                return
+-            }
+-            PreferenceItem.DEVELOPER.id -> {
+-                runtimeCheck.cancel()
+-                PluginLauncher.cancel(this)
+-                if (SafeAbilityGrants.developerMode(activity)) {
+-                    SafeAbilityGrants.setDeveloperMode(activity, false)
+-                    listView.adapter?.update(false)
+-                } else {
+-                    val prompt = android.app.AlertDialog.Builder(activity)
+-                        .setTitle(safeString(R.string.SafeGramRuntimeDeveloper))
+-                        .setMessage(safeString(R.string.SafeGramDeveloperConfirm))
+-                        .setNegativeButton(getString(R.string.Cancel), null)
+-                        .setPositiveButton(safeString(R.string.SafeGramDeveloperEnable)) { _, _ ->
+-                            if (parentActivity === activity && !isPaused() && !isFinished &&
+-                                !activity.isFinishing && !activity.isDestroyed) {
+-                                SafeAbilityGrants.setDeveloperMode(activity, true)
+-                                listView.adapter?.update(false)
+-                            }
+-                        }.create()
+-                    if (showDialog(prompt) != null) {
+-                        prompt.getButton(android.content.DialogInterface.BUTTON_POSITIVE)?.filterTouchesWhenObscured = true
+-                    }
+-                }
+                 return
+             }
+             PreferenceItem.DIAGNOSTICS.id -> return runtimeCheck.prompt(Mode.DIAGNOSTICS)
+@@ -755,20 +727,16 @@
+                 val chosen = group.fromReview(review)
+                 val names = (0 until group.count()).filter { (chosen and (1L shl it)) != 0L }
+                     .joinToString("\n") { "• " + group.label(it, SafeGramStrings.isRussian()) }
+-                val developer = group != Group.RUNTIME && SafeAbilityGrants.developerMode(activity)
+                 val previous = if (group == Group.RUNTIME) null else SafeAbilityGrants.snapshot(activity, group)
+                 fragment.showDialog(AlertDialog.Builder(activity, fragment.resourceProvider)
+                     .setTitle(abilityTitle(group))
+                     .setMessage(safeString(when {
+                         group == Group.RUNTIME -> R.string.SafeGramRuntimeInfo
+-                        developer -> R.string.SafeGramDeveloperImport
+                         else -> R.string.SafeGramAbilityImport
+                     }) + importContext(activity, group, fromPinnedChannel) + "\n\n" + names)
+                     .setNegativeButton(getString(R.string.Cancel), null)
+-                    .setPositiveButton(safeString(if (developer) R.string.SafeGramDeveloperImportButton
+-                        else R.string.SafeGramHooksImportOff)) { _, _ ->
+-                        if (fragment.parentActivity === activity && !activity.isFinishing &&
+-                            (group == Group.RUNTIME || developer == SafeAbilityGrants.developerMode(activity))) {
++                    .setPositiveButton(safeString(R.string.SafeGramHooksImportOff)) { _, _ ->
++                        if (fragment.parentActivity === activity && !activity.isFinishing) {
+                             if (previous != null && !previous.replace(activity, review)) return@setPositiveButton
+                             if (previous != null && receipt != null) SafePluginReceipts.remember(activity, receipt)
+                             if (group == Group.RUNTIME) SafeAbilityGrants.install(activity, review)
+@@ -788,16 +756,12 @@
+                 val chosen = SafeHookPolicy.fromReview(review)
+                 val names = SafeHookPolicy.Event.values().filter { (it.bit and chosen) != 0L }
+                     .joinToString("\n") { "• " + safeString(SafeHookUi.label(it)) }
+-                val developer = SafeAbilityGrants.developerMode(activity)
+                 fragment.showDialog(AlertDialog.Builder(activity)
+                     .setTitle(safeString(R.string.SafeGramHooksTitle))
+-                    .setMessage(safeString(if (developer) R.string.SafeGramDeveloperImport
+-                        else R.string.SafeGramHooksConfirm) + importContext(activity, null, fromPinnedChannel) + "\n\n" + names)
++                    .setMessage(safeString(R.string.SafeGramHooksConfirm) + importContext(activity, null, fromPinnedChannel) + "\n\n" + names)
+                     .setNegativeButton(getString(R.string.Cancel), null)
+-                    .setPositiveButton(safeString(if (developer) R.string.SafeGramDeveloperImportButton
+-                        else R.string.SafeGramHooksImportOff)) { _, _ ->
+-                        if (fragment.parentActivity === activity && !activity.isFinishing &&
+-                            developer == SafeAbilityGrants.developerMode(activity)) {
++                    .setPositiveButton(safeString(R.string.SafeGramHooksImportOff)) { _, _ ->
++                        if (fragment.parentActivity === activity && !activity.isFinishing) {
+                             SafeHookUi.install(activity, review)
+                             if (receipt != null) SafePluginReceipts.remember(activity, receipt)
+                             if (fragment is PluginsActivity) fragment.listView.adapter?.update(false)
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/PluginLauncher.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/PluginLauncher.java
+@@ -45,7 +45,7 @@
+         this.program = program;
+         slot = fragment.getCurrentAccount();
+         account = UserConfig.getInstance(slot).getClientUserId();
+-        component = new ComponentName(activity, program.client ? PluginWorker.Client.class : PluginWorker.class);
++        component = new ComponentName(activity, PluginWorker.class);
+     }
+ 
+     public static void confirm(BaseFragment fragment, PluginProgram program, long review, Runnable save) {
+@@ -59,10 +59,7 @@
+         PluginLauncher run = new PluginLauncher(fragment, activity, program);
+         if (!run.current()) return;
+         String warning = text(program.engine == PluginProgram.EXTERA ? R.string.SafeGramExteraWarning
+-                : program.client ? R.string.SafeGramRunClientWarning : R.string.SafeGramRunIsolatedWarning);
+-        if (review == SafePluginReview.BLOCK_EXECUTION || review == SafePluginReview.SENSITIVE_REFERENCE) {
+-            warning += "\n\n" + text(R.string.SafeGramRunSensitive);
+-        }
++                : R.string.SafeGramRunIsolatedWarning);
+         String details = SafeGramStrings.format(R.string.SafeGramRunFile, program.name, program.fingerprint);
+         final boolean extera = program.engine == PluginProgram.EXTERA;
+         final boolean officialOrigin = extera && fromPinnedChannel;
+@@ -71,7 +68,7 @@
+                 .setTitle(extera ? text(R.string.SafeGramExteraReviewTitle) : program.engine == PluginProgram.PYTHON ? "Python" : "DEX")
+                 .setMessage(warning + "\n\n" + details)
+                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+-                .setPositiveButton(text(extera ? R.string.SafeGramExteraPreview : program.client ? R.string.SafeGramRunClient : R.string.SafeGramRunOnce),
++                .setPositiveButton(text(extera ? R.string.SafeGramExteraPreview : R.string.SafeGramRunOnce),
+                         (dialog, which) -> run.start());
+         if (officialOrigin) {
+             builder.setView(io.safegram.SafeGramBadgeView.create(activity, text(R.string.SafeGramChannelBadge)));
+@@ -107,7 +104,7 @@
+         if (fragment.showDialog(progress, dialog -> close()) == null) { close(); return; }
+         Intent intent = new Intent().setComponent(component);
+         try {
+-            if (!program.client && Build.VERSION.SDK_INT >= 29) {
++            if (Build.VERSION.SDK_INT >= 29) {
+                 bound = activity.bindIsolatedService(intent, Context.BIND_AUTO_CREATE,
+                         "plugin" + UUID.randomUUID().toString().replace("-", ""), activity.getMainExecutor(), this);
+             } else {
+@@ -131,7 +128,7 @@
+                 private final AtomicBoolean replied = new AtomicBoolean();
+                 @Override public void complete(String output) {
+                     int uid = Binder.getCallingUid();
+-                    boolean expected = program.client ? uid == Process.myUid() : uid > 0 && uid != Process.myUid()
++                    boolean expected = uid > 0 && uid != Process.myUid()
+                             && (Build.VERSION.SDK_INT < 34 || Process.isIsolatedUid(uid));
+                     if (!expected || !replied.compareAndSet(false, true)) return;
+                     ui.post(() -> finish(output != null && output.length() <= PluginProgram.MAX_OUTPUT ? output : null));
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/PluginProgram.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/PluginProgram.java
+@@ -13,7 +13,6 @@
+     public static final int PYTHON = 1, DEX = 2, EXTERA = 3;
+     static final int MAX_OUTPUT = 2048;
+     public final int engine;
+-    public final boolean client;
+     public final String name, fingerprint;
+     private final byte[] bytes;
+     private final Object revision;
+@@ -25,7 +24,6 @@
+         this.name = name;
+         this.bytes = bytes;
+         this.developerAtReview = developer;
+-        this.client = developer && engine != EXTERA;
+         this.revision = revision;
+         this.fingerprint = digest(bytes);
+     }
+@@ -86,13 +84,12 @@
+ 
+     public boolean permitsReview(long review) {
+         if (review == SafePluginReview.UNAVAILABLE || review == SafePluginReview.BLOCK_EXECUTION
++                || review == SafePluginReview.SENSITIVE_REFERENCE
+                 || SafePluginReview.blockedCapabilities(review) != 0) return false;
+-        if (engine == EXTERA) return !client && review == SafePluginReview.PYTHON_UNSUPPORTED;
+-        if (client && review == SafePluginReview.SENSITIVE_REFERENCE) return false;
++        if (engine == EXTERA) return review == SafePluginReview.PYTHON_UNSUPPORTED;
+         return engine == PYTHON
+                 ? review == SafePluginReview.PYTHON_UNSUPPORTED || review == SafePluginReview.UNRECOGNIZED
+-                    || (!client && review == SafePluginReview.SENSITIVE_REFERENCE)
+-                : review == SafePluginReview.DEX_UNSUPPORTED || (!client && review == SafePluginReview.SENSITIVE_REFERENCE);
++                : review == SafePluginReview.DEX_UNSUPPORTED;
+     }
+ 
+     boolean current(boolean enabled, Object now) {
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/PluginWorker.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/PluginWorker.java
+@@ -1,7 +1,6 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ package io.safegram.plugins;
+ 
+-import android.app.Application;
+ import android.app.Service;
+ import android.content.Context;
+ import android.content.Intent;
+@@ -12,31 +11,21 @@
+ import android.os.Looper;
+ import android.os.Process;
+ import android.os.RemoteException;
+-import com.chaquo.python.Python;
+-import com.chaquo.python.android.AndroidPlatform;
+ import dalvik.system.InMemoryDexClassLoader;
+ import java.lang.reflect.Method;
+ import java.lang.reflect.Modifier;
+ import java.nio.ByteBuffer;
+-import java.nio.charset.StandardCharsets;
+ import java.util.concurrent.atomic.AtomicBoolean;
+ 
+ /** Private, single-use workers. The manifest, never a field in the file, selects the UID. */
+ public class PluginWorker extends Service {
+-    public static final class Client extends PluginWorker {}
+-    public static final String CLIENT_SUFFIX = ":safegram_client_plugin";
+     private final AtomicBoolean started = new AtomicBoolean();
+     private final Handler main = new Handler(Looper.getMainLooper());
+-    private boolean client;
+     private boolean dedicated;
+ 
+     @Override public IBinder onBind(Intent intent) {
+         if (Build.VERSION.SDK_INT < 28) return null;
+-        client = this instanceof Client;
+-        dedicated = client
+-                ? !Process.isIsolated() && Process.myUid() == getApplicationInfo().uid
+-                    && (getPackageName() + CLIENT_SUFFIX).equals(Application.getProcessName())
+-                : Process.isIsolated() && Process.myUid() != getApplicationInfo().uid;
++        dedicated = Process.isIsolated() && Process.myUid() != getApplicationInfo().uid;
+         if (!dedicated) return null;
+         return new IPluginWorker.Stub() {
+             @Override public void run(int engine, byte[] data, IPluginOutput callback) {
+@@ -51,7 +40,7 @@
+     private void execute(int engine, byte[] data, IPluginOutput callback) {
+         String result = null;
+         try {
+-            if (PluginProgram.valid(engine, data) && !(client && engine == PluginProgram.EXTERA)) {
++            if (PluginProgram.valid(engine, data)) {
+                 result = engine == PluginProgram.DEX ? dex(data) : python(data, engine == PluginProgram.EXTERA);
+             }
+             if (result != null && result.length() > PluginProgram.MAX_OUTPUT) {
+@@ -67,15 +56,11 @@
+     }
+ 
+     private String python(byte[] data, boolean extera) {
+-        if (!client) return IsolatedPython.run(getApplicationInfo().sourceDir, data, extera);
+-        if (extera) return null;
+-        Python.start(new AndroidPlatform(this));
+-        return Python.getInstance().getModule("safegram_entry")
+-                .callAttr("run", new String(data, StandardCharsets.UTF_8), getApplicationContext()).toString();
++        return IsolatedPython.run(getApplicationInfo().sourceDir, data, extera);
+     }
+ 
+     private String dex(byte[] data) throws ReflectiveOperationException {
+-        ClassLoader parent = client ? getClassLoader() : ClassLoader.getSystemClassLoader().getParent();
++        ClassLoader parent = ClassLoader.getSystemClassLoader().getParent();
+         InMemoryDexClassLoader loader = new InMemoryDexClassLoader(ByteBuffer.wrap(data), parent);
+         Class<?> entry = Class.forName("safegram.plugin.Entry", false, loader);
+         if (entry.getClassLoader() != loader) return null;
+@@ -94,7 +79,7 @@
+         }
+         if (!Modifier.isStatic(run.getModifiers()) || run.getReturnType() != String.class) return null;
+         return (String) (run.getParameterCount() == 0 ? run.invoke(null)
+-                : run.invoke(null, client ? getApplicationContext() : (Context) null));
++                : run.invoke(null, (Context) null));
+     }
+ 
+     private void exit() {
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeAbilityGrants.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeAbilityGrants.java
+@@ -16,9 +16,7 @@
+     private static volatile Object runtimeInstallation = new Object();
+     static Object runtimeInstallation() { return runtimeInstallation; }
+ 
+-    // "show_diagnostics" used to be cosmetic. It must never authorize client access.
+-    private static final String CLIENT_ACCESS = "client_plugin_access_v1";
+-    private static volatile Object accessRevision = new Object();
++    private static final Object accessRevision = new Object();
+     static Object accessRevision() { return accessRevision; }
+ 
+     // Object identity protects against ABA (remove/reinstall, including identical requests).
+@@ -66,7 +64,7 @@
+ 
+         public boolean setEnabled(Context context, int index, boolean value) {
+             synchronized (SafeAbilityGrants.class) {
+-                if (!current() || developerMode(context) || index < 0 || index >= group.count()
++                if (!current() || index < 0 || index >= group.count()
+                         || (requested & (1L << index)) == 0) return false;
+                 SafeAbilityGrants.setEnabled(context, group, index, value);
+                 return true;
+@@ -75,7 +73,7 @@
+ 
+         public boolean revoke(Context context) {
+             synchronized (SafeAbilityGrants.class) {
+-                if (!current() || requested == 0 || developerMode(context)) return false;
++                if (!current() || requested == 0) return false;
+                 SafeAbilityGrants.revokePack(context, group);
+                 return true;
+             }
+@@ -107,17 +105,8 @@
+         }
+     }
+ 
+-    public static boolean developerMode(Context context) {
+-        try { return prefs(context, Group.RUNTIME).getBoolean(CLIENT_ACCESS, false); }
+-        catch (ClassCastException invalid) { return false; }
+-    }
+-
+-    public static synchronized void setDeveloperMode(Context context, boolean enabled) {
+-        accessRevision = new Object();
+-        runtimeInstallation = new Object();
+-        SafePermissionHistory.recordModeChange(context, () ->
+-                prefs(context, Group.RUNTIME).edit().remove("show_diagnostics").putBoolean(CLIENT_ACCESS, enabled).apply());
+-    }
++    /** Legacy same-UID mode is not available; old preferences never authorize execution. */
++    public static boolean developerMode(Context context) { return false; }
+ 
+     private static SharedPreferences prefs(Context context, Group group) {
+         return context.getApplicationContext().getSharedPreferences(
+@@ -147,7 +136,7 @@
+     public static long enabled(Context context, Group group) {
+         if (group == Group.RUNTIME) return 0L;
+         long requested = configured(context, group);
+-        return group.approved(requested, developerMode(context) ? requested : readMask(context, group, "enabled"));
++        return group.approved(requested, readMask(context, group, "enabled"));
+     }
+ 
+     public static boolean granted(Context context, Group group, int index) {
+@@ -165,7 +154,7 @@
+     }
+ 
+     public static synchronized void setEnabled(Context context, Group group, int index, boolean value) {
+-        if (developerMode(context) || group == Group.RUNTIME || index < 0 || index >= group.count()) return;
++        if (group == Group.RUNTIME || index < 0 || index >= group.count()) return;
+         long bit = 1L << index;
+         if ((configured(context, group) & bit) == 0) return;
+         long before = enabled(context, group);
+@@ -178,7 +167,7 @@
+ 
+     /** Revoke an active declarative pack without deleting its requested capability list. */
+     public static synchronized void revokePack(Context context, Group group) {
+-        if (group == Group.RUNTIME || developerMode(context)) return;
++        if (group == Group.RUNTIME) return;
+         invalidate(group);
+         SafePermissionHistory.recordChange(context, group, Mutation.REVOKE_ALL, () ->
+                 prefs(context, group).edit().remove("enabled").apply());
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java
+@@ -35,29 +35,27 @@
+ 
+     public static long enabled(Context context) {
+         long configured = configured(context);
+-        return SafeHookPolicy.approvedMask(configured, SafeAbilityGrants.developerMode(context)
+-                ? configured : readMask(context, "enabled"));
+-    }
+-
+-    public static void install(Context context, long review) {
++        return SafeHookPolicy.approvedMask(configured, readMask(context, "enabled"));
++    }
++
++    public static synchronized void install(Context context, long review) {
+         long mask = SafeHookPolicy.fromReview(review);
+         if (mask != 0) prefs(context).edit().putLong("configured", mask).putLong("enabled", 0).apply();
+     }
+ 
+-    public static void setEnabled(Context context, SafeHookPolicy.Event event, boolean value) {
+-        if (SafeAbilityGrants.developerMode(context) || (configured(context) & event.bit) == 0) return;
++    public static synchronized void setEnabled(Context context, SafeHookPolicy.Event event, boolean value) {
++        if ((configured(context) & event.bit) == 0) return;
+         long mask = enabled(context);
+         prefs(context).edit().putLong("enabled", value ? mask | event.bit : mask & ~event.bit).apply();
+     }
+ 
+-    public static void setAllEnabled(Context context, boolean value) {
+-        if (SafeAbilityGrants.developerMode(context)) return;
++    public static synchronized void setAllEnabled(Context context, boolean value) {
+         final long mask = configured(context);
+         if (mask != 0) prefs(context).edit().putLong("enabled",
+                 SafeHookPolicy.approvedMask(mask, value ? SafeHookPolicy.ALL : 0)).apply();
+     }
+ 
+-    public static void remove(Context context) {
++    public static synchronized void remove(Context context) {
+         prefs(context).edit().remove("configured").remove("enabled").apply();
+     }
+ 
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java
+@@ -310,11 +310,6 @@
+         }
+         applicationLoaderInstance = this;
+         applicationContext = getApplicationContext();
+-        // The client-UID worker needs an application Context, not another running client.
+-        if (android.os.Build.VERSION.SDK_INT >= 28 && (getPackageName()
+-                + io.safegram.plugins.PluginWorker.CLIENT_SUFFIX).equals(Application.getProcessName())) {
+-            return;
+-        }
+         if (AppProcess.isPluginAnalyzer()) {
+             return;
+         }
+--- a/TMessagesProj/src/main/res/values/safegram.xml
++++ b/TMessagesProj/src/main/res/values/safegram.xml
+@@ -21,8 +21,7 @@
+     <string name="SafeGramRuntimeLoginHint">Select an account that is signed in.</string>
+     <string name="SafeGramRuntimeSiteHint">The website check failed. This does not determine whether the app can connect.</string>
+     <string name="SafeGramRuntimeError">The check failed or timed out. No permission was saved.</string>
+-    <string name="SafeGramRuntimeDeveloper">Developer mode</string>
+-    <string name="SafeGramRuntimeDeveloperInfo">Python and DEX currently run in isolation. Enabling this mode grants plugins the permissions of SafeGram.</string>
++
+     <string name="SafeGramRuntimeBoth">Test Python and DEX</string>
+     <string name="SafeGramRuntimeTestWarning">SafeGram will test Python and DEX on sample inputs without account data or network requests.</string>
+     <string name="SafeGramRuntimeStandalone">Run the built-in check without account data or a network request?</string>
+@@ -66,8 +65,8 @@
+     <string name="SafeGramReviewUnsupportedTitle">Plugin format not supported</string>
+     <string name="SafeGramReviewUnavailableTitle">Could not complete the check</string>
+     <string name="SafeGramReviewCapability">The appearance file declares the following forbidden fields. Appearance plugins cannot grant these capabilities.</string>
+-    <string name="SafeGramReviewExecution">This format cannot contain executable code. Open a separate .py or .dex file to run a plugin.</string>
+-    <string name="SafeGramReviewSensitive">The file contains references associated with sensitive Android resources or executable code. References alone do not prove what the file would do.</string>
++    <string name="SafeGramReviewExecution">The scan found a code or command execution indicator. This file cannot be run. That is not proof the file is malicious.</string>
++    <string name="SafeGramReviewSensitive">The file contains static references related to sensitive Android resources or executable code. SafeGram does not run it. References alone do not prove its behavior.</string>
+     <string name="SafeGramReviewDex">Choose a single raw .dex file with a valid DEX 035, 037, 038, 039 or 040 header. Archives are unsupported.</string>
+     <string name="SafeGramReviewPython">Choose a .py source or compatible .plugin in UTF-8. .pyc and private client APIs are not supported.</string>
+     <string name="SafeGramReviewBinary">The file is an unsupported archive or binary format. SafeGram did not unpack or open it in a runtime.</string>
+@@ -264,16 +263,11 @@
+     <string name="SafeGramSeekAnnouncementImmediate">Immediately</string>
+     <string name="SafeGramSeekAnnouncementDefault">After a 200 ms pause</string>
+     <string name="SafeGramSeekAnnouncementDelayed">After a 400 ms pause</string>
+-    <string name="SafeGramDeveloperActive">Client access is on. All requested pack actions are available while this mode is enabled.</string>
+-    <string name="SafeGramDeveloperConfirm">Every Python and DEX plugin you run will have SafeGram permissions. It can read or change data for all accounts and use the network and app permissions. All requested hooks and tools become available. Turning this off cannot undo previous actions.</string>
+-    <string name="SafeGramDeveloperEnable">Enable mode</string>
+-    <string name="SafeGramDeveloperImport">This pack replaces the previous one. All listed actions will be available immediately while developer mode is on.</string>
+-    <string name="SafeGramDeveloperImportButton">Import and enable</string>
++
+     <string name="SafeGramRunFile">File %1$s\nSHA-256\n%2$s</string>
+     <string name="SafeGramRunIsolatedWarning">This is executable code. SafeGram will run it once in an isolated process without client permissions. Run only files you trust.</string>
+-    <string name="SafeGramRunClientWarning">Developer mode is on. This file will have SafeGram permissions, including access to data for all accounts and the network. It can change or share this data. Only run code you have reviewed.</string>
+-    <string name="SafeGramRunSensitive">The file contains references to sensitive functions or to running other code.</string>
+-    <string name="SafeGramRunClient">Run with client access</string>
++
++
+     <string name="SafeGramRunOnce">Run</string>
+     <string name="SafeGramRunWorking">Running plugin…</string>
+     <string name="SafeGramRunFailed">The plugin failed or timed out. Check the file format and entry point.</string>
+--- a/TMessagesProj/src/main/res/values-ru/safegram.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram.xml
+@@ -21,8 +21,7 @@
+     <string name="SafeGramRuntimeLoginHint">Выбери аккаунт, в который выполнен вход.</string>
+     <string name="SafeGramRuntimeSiteHint">Проверка сайта не удалась. По ней нельзя определить, работает ли подключение в приложении.</string>
+     <string name="SafeGramRuntimeError">Проверка завершилась с ошибкой или истекло время ожидания. Разрешение не сохранено.</string>
+-    <string name="SafeGramRuntimeDeveloper">Режим разработчика</string>
+-    <string name="SafeGramRuntimeDeveloperInfo">Сейчас Python и DEX запускаются изолированно. В этом режиме плагины получат права клиента.</string>
++
+     <string name="SafeGramRuntimeBoth">Проверить Python и DEX</string>
+     <string name="SafeGramRuntimeTestWarning">SafeGram проверит Python и DEX на тестовых примерах без данных аккаунта и запросов к сети.</string>
+     <string name="SafeGramRuntimeStandalone">Запустить встроенную проверку без данных аккаунта и сетевого запроса?</string>
+@@ -66,8 +65,8 @@
+     <string name="SafeGramReviewUnsupportedTitle">Формат плагина не поддерживается</string>
+     <string name="SafeGramReviewUnavailableTitle">Не удалось завершить проверку</string>
+     <string name="SafeGramReviewCapability">В файле оформления указаны следующие запрещённые поля. Плагины оформления не могут получить эти возможности.</string>
+-    <string name="SafeGramReviewExecution">Этот формат не допускает исполняемый код. Для запуска Python или DEX открой отдельный файл .py или .dex.</string>
+-    <string name="SafeGramReviewSensitive">В файле есть ссылки, связанные с чувствительными ресурсами Android или запуском кода. По одним ссылкам нельзя определить, как файл повёл бы себя при запуске.</string>
++    <string name="SafeGramReviewExecution">Обнаружен признак запуска кода или команды. Запуск файла запрещён. Это не доказательство вредоносности.</string>
++    <string name="SafeGramReviewSensitive">В файле есть ссылки на чувствительные ресурсы Android или исполняемый код. SafeGram не запустит файл. Ссылки сами по себе не доказывают, что файл обращается к этим ресурсам.</string>
+     <string name="SafeGramReviewDex">Для запуска выбери один файл .dex с корректным заголовком DEX 035, 037, 038, 039 или 040. Архивы не поддерживаются.</string>
+     <string name="SafeGramReviewPython">Для запуска выбери исходный файл .py или совместимый .plugin в UTF-8. Файлы .pyc и приватные API клиента не поддерживаются.</string>
+     <string name="SafeGramReviewBinary">Это неподдерживаемый архив или бинарный формат. SafeGram не распаковывал его и не передавал среде выполнения.</string>
+@@ -264,16 +263,11 @@
+     <string name="SafeGramSeekAnnouncementImmediate">Сразу</string>
+     <string name="SafeGramSeekAnnouncementDefault">После паузы 200 мс</string>
+     <string name="SafeGramSeekAnnouncementDelayed">После паузы 400 мс</string>
+-    <string name="SafeGramDeveloperActive">Включён доступ с правами клиента. Все действия установленных наборов доступны до отключения режима.</string>
+-    <string name="SafeGramDeveloperConfirm">Все запускаемые плагины Python и DEX получат права SafeGram. Они смогут читать и менять данные всех аккаунтов, пользоваться сетью и разрешениями приложения. Включатся все запрошенные хуки и инструменты. Отключение режима не отменит уже выполненные действия.</string>
+-    <string name="SafeGramDeveloperEnable">Включить режим</string>
+-    <string name="SafeGramDeveloperImport">Набор заменит предыдущий. Пока включён режим разработчика, все перечисленные действия будут доступны сразу.</string>
+-    <string name="SafeGramDeveloperImportButton">Импортировать и включить</string>
++
+     <string name="SafeGramRunFile">Файл %1$s\nSHA-256\n%2$s</string>
+     <string name="SafeGramRunIsolatedWarning">Это исполняемый код. SafeGram запустит его один раз в изолированном процессе без прав клиента. Запускай только файл, которому доверяешь.</string>
+-    <string name="SafeGramRunClientWarning">Включён режим разработчика. Этот файл получит права SafeGram, включая доступ к данным всех аккаунтов и сети. Он может изменить или передать данные. Запускай только проверенный тобой код.</string>
+-    <string name="SafeGramRunSensitive">При проверке обнаружены обращения к чувствительным функциям или запуску другого кода.</string>
+-    <string name="SafeGramRunClient">С правами клиента</string>
++
++
+     <string name="SafeGramRunOnce">Запустить</string>
+     <string name="SafeGramRunWorking">Выполняется плагин…</string>
+     <string name="SafeGramRunFailed">Ошибка запуска или истекло время ожидания. Проверь формат и точку входа плагина.</string>
+--- a/TMessagesProj/src/safeFull/AndroidManifest.xml
++++ b/TMessagesProj/src/safeFull/AndroidManifest.xml
+@@ -8,8 +8,5 @@
+         <service android:name="io.safegram.plugins.PluginWorker"
+             android:exported="false" android:isolatedProcess="true"
+             android:stopWithTask="true" android:process=":safegram_plugin" />
+-        <service android:name="io.safegram.plugins.PluginWorker$Client"
+-            android:exported="false" android:isolatedProcess="false"
+-            android:stopWithTask="true" android:process=":safegram_client_plugin" />
+     </application>
+ </manifest>
+--- a/Tools/safegram/grant-test/PackSnapshotTest.java
++++ b/Tools/safegram/grant-test/PackSnapshotTest.java
+@@ -52,10 +52,9 @@
+         check(replacement.revoke(c), "valid revoke");
+         SafeAbilityGrants.setEnabled(c, Group.VISUAL, 0, true);
+         check(!replacement.applyIfGranted(c, 0, PackSnapshotTest::unexpected), "revoke then regrant");
+-        PackSnapshot settingsPrompt = SafeAbilityGrants.snapshot(c, Group.VISUAL);
+-        SafeAbilityGrants.setDeveloperMode(c, true);
+-        SafeAbilityGrants.setDeveloperMode(c, false);
+-        check(!settingsPrompt.replace(c, visual), "mode toggle ABA");
++        c.getSharedPreferences("safegram_runtime_v1", Context.MODE_PRIVATE).edit()
++                .putBoolean("client_plugin_access_v1", true).apply();
++        check(!SafeAbilityGrants.developerMode(c), "legacy client preference has no effect");
+         PackSnapshot latest = SafeAbilityGrants.snapshot(c, Group.VISUAL);
+         check(latest.remove(c), "fresh remove");
+         SafeAbilityGrants.install(c, visual);
+@@ -66,10 +65,9 @@
+             SafeAbilityGrants.snapshot(c, Group.RUNTIME);
+             throw new AssertionError("runtime snapshot allowed");
+         } catch (IllegalArgumentException expected) { checks++; }
+-        SafeAbilityGrants.setDeveloperMode(c, true);
+         PackSnapshot dev = SafeAbilityGrants.snapshot(c, Group.DRAFT);
+-        check(!dev.revoke(c) && !dev.setEnabled(c, 0, true), "read-only developer manual grants");
+-        SafeAbilityGrants.setDeveloperMode(c, false);
++        check(dev.enabled == 0 && dev.setEnabled(c, 0, true), "only explicit grants apply");
++        check(SafeAbilityGrants.snapshot(c, Group.DRAFT).revoke(c), "revoke remains available");
+         // A confirm and a remove racing each other must not both succeed on the same shown state.
+         CountDownLatch start = new CountDownLatch(1);
+         AtomicReference<Throwable> failure = new AtomicReference<>();
+--- a/Tools/safegram/grant-test/PermissionHistoryIntegrationTest.java
++++ b/Tools/safegram/grant-test/PermissionHistoryIntegrationTest.java
+@@ -55,10 +55,10 @@
+         check(mostRecent(Action.REVOKE_ALL).afterRequested == 1, "bulk revoke keeps declared requests");
+         SafeAbilityGrants.remove(context, Group.VISUAL);
+         check(mostRecent(Action.REMOVE).afterRequested == 0, "remove clears declared requests");
+-        SafeAbilityGrants.setDeveloperMode(context, true);
+-        check(mostRecent(Action.MODE_CHANGED).group == PermissionLedger.Group.DRAFT, "only affected group");
+-        SafeAbilityGrants.setDeveloperMode(context, false);
+-        check(mostRecent(Action.MODE_CHANGED).afterEnabled == 0, "mode revokes its implicit grants");
++        context.getSharedPreferences("safegram_runtime_v1", Context.MODE_PRIVATE).edit()
++                .putBoolean("client_plugin_access_v1", true).apply();
++        check(!SafeAbilityGrants.developerMode(context), "old client pref ignored");
++        check(SafeAbilityGrants.enabled(context, Group.DRAFT) == 0, "no implicit grants");
+         SafePermissionHistory.clear();
+         check(SafePermissionHistory.isEnabled() && SafePermissionHistory.entries().isEmpty(), "clear retains opt-in");
+         SafePermissionHistory.setEnabled(false);

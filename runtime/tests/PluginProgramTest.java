@@ -42,7 +42,7 @@ public final class PluginProgramTest {
         byte[] extera = ("from base_plugin import BasePlugin\nclass Test(BasePlugin):\n    pass").getBytes(StandardCharsets.UTF_8);
         for (String name : new String[]{"test.plugin", "test.py"}) {
             PluginProgram compat = PluginProgram.prepare(name, extera, true, revision);
-            check(compat != null && compat.engine == PluginProgram.EXTERA && !compat.client, "Extera always isolated");
+            check(compat != null && compat.engine == PluginProgram.EXTERA, "Extera always isolated");
             check(compat.permitsReview(SafePluginReview.PYTHON_UNSUPPORTED), "accepted compatibility review");
             check(!compat.permitsReview(SafePluginReview.BLOCK_EXECUTION), "critical compatibility indicators blocked");
             check(!compat.permitsReview(SafePluginReview.SENSITIVE_REFERENCE), "sensitive compatibility indicators blocked");
@@ -69,9 +69,9 @@ public final class PluginProgramTest {
         for (boolean client : new boolean[]{false, true}) {
             byte[] file = source.clone();
             PluginProgram program = PluginProgram.prepare("Пример.py", file, client, revision);
-            check(program != null && program.client == client, "mode");
+            check(program != null, "valid candidate carries no client mode");
             check(!program.permitsReview(SafePluginReview.BLOCK_EXECUTION), "critical payload indicator denied");
-            check(program.permitsReview(SafePluginReview.SENSITIVE_REFERENCE) == !client, "sensitive client code denied");
+            check(!program.permitsReview(SafePluginReview.SENSITIVE_REFERENCE), "sensitive code denied in all paths");
             check(!program.permitsReview(SafePluginReview.UNAVAILABLE), "scanner failure denied");
             check(program.fingerprint.matches("[0-9a-f]{64}"), "digest");
             file[0] ^= 1;

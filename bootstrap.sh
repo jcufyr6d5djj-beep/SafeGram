@@ -117,6 +117,11 @@ install_source runtime/python/safegram_entry.py src/main/python/safegram_entry.p
 install_source runner/src/main/python/profile_check.py src/main/python/profile_check.py
 grep -Fq 'public static final boolean SUPPORTS_FPNV = false;' "$dest/TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java"
 rm -f -- "$dest/TMessagesProj/google-services.json"
+# Remove the old SafeGram same-UID worker after installing runtime sources.
+git -C "$dest" apply --check "$kit/patches/safegram-remove-client-plugin-uid.patch"
+git -C "$dest" apply "$kit/patches/safegram-remove-client-plugin-uid.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-plugin-review-lifecycle.patch"
+git -C "$dest" apply "$kit/patches/safegram-plugin-review-lifecycle.patch"
 # Built-in Kotlin can discover the existing full Java tree even after AGP is
 # pointed elsewhere. Remove the old plugin implementation from the reconstructed
 # checkout before installing only the shim plus SafeGram's guarded UI there.

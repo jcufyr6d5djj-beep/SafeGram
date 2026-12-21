@@ -1,0 +1,532 @@
+diff --git a/Tools/safegram/plugin-review-lifecycle-test/SafePluginReviewLifecycleTest.java b/Tools/safegram/plugin-review-lifecycle-test/SafePluginReviewLifecycleTest.java
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/plugin-review-lifecycle-test/SafePluginReviewLifecycleTest.java
+@@ -0,0 +1,93 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import io.safegram.plugins.SafePluginReviewLifecycle.Decision;
++import java.util.concurrent.CountDownLatch;
++import java.util.concurrent.Executor;
++import java.util.concurrent.RejectedExecutionException;
++import java.util.concurrent.ThreadPoolExecutor;
++import java.util.concurrent.TimeUnit;
++import java.util.concurrent.atomic.AtomicInteger;
++
++public final class SafePluginReviewLifecycleTest {
++    private static int checks;
++    private static final long START = 100;
++    private static final int BUDGET = 4000;
++    private static final long END = START + BUDGET;
++
++    private static SafePluginReviewLifecycle newLease() { return new SafePluginReviewLifecycle(START, BUDGET); }
++    private static void check(boolean ok, String message) {
++        checks++;
++        if (!ok) throw new AssertionError(message);
++    }
++
++    private static void worker(boolean allowHandoff) throws InterruptedException {
++        ThreadPoolExecutor executor = SafePluginReviewLifecycle.worker("fixture-review", allowHandoff);
++        CountDownLatch entered = new CountDownLatch(1);
++        CountDownLatch drain = new CountDownLatch(1);
++        AtomicInteger runs = new AtomicInteger();
++        try {
++            check(SafePluginReviewLifecycle.submit(executor, () -> {
++                entered.countDown();
++                try { drain.await(); }
++                catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
++            }), "first reader accepted");
++            check(entered.await(3, TimeUnit.SECONDS), "worker enters bounded holding fixture");
++            check(SafePluginReviewLifecycle.submit(executor, runs::incrementAndGet) == allowHandoff,
++                    "only reader completion handoff can queue; cancellation cannot queue");
++            for (int i = 0; i < 20; i++)
++                if (SafePluginReviewLifecycle.submit(executor, () -> { throw new AssertionError("extra work"); }))
++                    throw new AssertionError("queue grew beyond its bound");
++            check(executor.getPoolSize() == 1 && executor.getQueue().size() == (allowHandoff ? 1 : 0),
++                    "hung provider or cancel never gets replacement threads");
++        } finally {
++            drain.countDown();
++            executor.shutdown();
++            check(executor.awaitTermination(3, TimeUnit.SECONDS), "test releases worker");
++        }
++        check(runs.get() == (allowHandoff ? 1 : 0), "rejected jobs never ran");
++    }
++
++    public static void main(String[] ignored) throws Exception {
++        SafePluginReviewLifecycle normal = newLease();
++        check(normal.remaining(START) == BUDGET && normal.remaining(END - 1) == 1, "single window");
++        check(normal.deadline(END - 1) == Decision.IGNORE, "early wake is not deadline");
++        check(normal.readDone(START + 3800, true) == Decision.ISOLATE, "read may hand off late");
++        check(normal.remaining(START + 3800) == 200, "no fresh timer for isolated service");
++        check(normal.isolatedDone(END - 1) == Decision.PUBLISH, "ready result inside entire deadline");
++        check(normal.isolatedDone(END) == Decision.IGNORE && normal.deadline(END) == Decision.IGNORE,
++                "published result cannot be published or expired again");
++
++        SafePluginReviewLifecycle sleeping = newLease();
++        check(sleeping.readDone(END, true) == Decision.EXPIRE && sleeping.isolatedDone(END) == Decision.IGNORE,
++                "worker finished before Handler catch-up but after deadline: never start isolation");
++        SafePluginReviewLifecycle delayedReply = newLease();
++        check(delayedReply.readDone(START + 50, true) == Decision.ISOLATE
++                && delayedReply.isolatedDone(END) == Decision.EXPIRE, "late Binder reply fails even before timer callback");
++        check(delayedReply.deadline(END + 1) == Decision.IGNORE, "timer can't duplicate late-failure reply");
++
++        SafePluginReviewLifecycle readHang = newLease();
++        check(readHang.deadline(END) == Decision.EXPIRE_DRAIN, "timed out reader quarantines slot");
++        check(readHang.deadline(END + 500) == Decision.IGNORE && readHang.isolatedDone(END) == Decision.IGNORE,
++                "one notification and at most one cancel request");
++        check(readHang.readDone(END + 900, true) == Decision.RELEASE,
++                "drained read releases without producing a review or receipt");
++        check(readHang.readDone(END + 1000, true) == Decision.IGNORE, "no double release");
++
++        SafePluginReviewLifecycle bindHang = newLease();
++        check(bindHang.readDone(START + 50, true) == Decision.ISOLATE
++                && bindHang.deadline(END) == Decision.EXPIRE, "binding timeout unbinds/releases without waiting for read");
++        check(bindHang.isolatedDone(END + 100) == Decision.IGNORE, "late service disconnect ignored");
++        SafePluginReviewLifecycle failedRead = newLease();
++        check(failedRead.readDone(START + 10, false) == Decision.PUBLISH
++                && failedRead.deadline(END) == Decision.IGNORE, "metadata, reader rejection or immediate error terminates");
++        check(newLease().readDone(START - 1, true) == Decision.EXPIRE, "clock rollback fails closed");
++
++        worker(false);
++        worker(true);
++        Executor rejecting = task -> { throw new RejectedExecutionException("closed fixture"); };
++        check(!SafePluginReviewLifecycle.submit(rejecting, () -> { throw new AssertionError("not accepted"); }),
++                "executor rejection maps to safe status");
++        System.out.println("SafeGram plugin review lifecycle: " + checks + " checks passed");
++    }
++}
+diff --git a/Tools/safegram/plugin-review-lifecycle-test/check.sh b/Tools/safegram/plugin-review-lifecycle-test/check.sh
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/plugin-review-lifecycle-test/check.sh
+@@ -0,0 +1,11 @@
++#!/usr/bin/env bash
++# SPDX-License-Identifier: GPL-3.0-or-later
++set -eu
++here=$(cd "$(dirname "$0")" && pwd)
++root=$(cd "$here/../../.." && pwd)
++src="$root/TMessagesProj/src/main/java/io/safegram/plugins"
++out=$(mktemp -d)
++trap 'rm -rf -- "$out"' EXIT
++if command -v javac >/dev/null; then compiler=(javac); else compiler=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
++"${compiler[@]}" -encoding UTF-8 -d "$out" "$src/SafePluginReviewLifecycle.java" "$here/SafePluginReviewLifecycleTest.java"
++java -cp "$out" io.safegram.plugins.SafePluginReviewLifecycleTest
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReviewLifecycle.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReviewLifecycle.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReviewLifecycle.java
+@@ -0,0 +1,83 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import java.util.concurrent.ArrayBlockingQueue;
++import java.util.concurrent.BlockingQueue;
++import java.util.concurrent.Executor;
++import java.util.concurrent.RejectedExecutionException;
++import java.util.concurrent.SynchronousQueue;
++import java.util.concurrent.ThreadPoolExecutor;
++import java.util.concurrent.TimeUnit;
++
++/** Main-thread lifecycle transitions, with immutable elapsed-time bounds usable on workers. */
++final class SafePluginReviewLifecycle {
++    enum Decision { IGNORE, ISOLATE, PUBLISH, EXPIRE, EXPIRE_DRAIN, RELEASE }
++    private enum Phase { READING, ISOLATING, DRAINING, CLOSED }
++
++    private final long startedMillis;
++    private final int budgetMillis;
++    private Phase phase = Phase.READING;
++
++    SafePluginReviewLifecycle(long startedMillis, int budgetMillis) {
++        this.startedMillis = startedMillis;
++        this.budgetMillis = budgetMillis;
++    }
++
++    long remaining(long nowMillis) {
++        if (startedMillis < 0 || nowMillis < startedMillis) return 0;
++        return Math.max(0, budgetMillis - (nowMillis - startedMillis));
++    }
++
++    Decision readDone(long nowMillis, boolean canIsolate) {
++        if (phase == Phase.DRAINING) {
++            phase = Phase.CLOSED;
++            return Decision.RELEASE;
++        }
++        if (phase != Phase.READING) return Decision.IGNORE;
++        if (remaining(nowMillis) == 0) {
++            phase = Phase.CLOSED;
++            return Decision.EXPIRE;
++        }
++        phase = canIsolate ? Phase.ISOLATING : Phase.CLOSED;
++        return canIsolate ? Decision.ISOLATE : Decision.PUBLISH;
++    }
++
++    Decision isolatedDone(long nowMillis) {
++        if (phase != Phase.ISOLATING) return Decision.IGNORE;
++        phase = Phase.CLOSED;
++        return remaining(nowMillis) == 0 ? Decision.EXPIRE : Decision.PUBLISH;
++    }
++
++    Decision deadline(long nowMillis) {
++        if (remaining(nowMillis) > 0) return Decision.IGNORE;
++        if (phase == Phase.READING) {
++            phase = Phase.DRAINING;
++            return Decision.EXPIRE_DRAIN;
++        }
++        if (phase == Phase.ISOLATING) {
++            phase = Phase.CLOSED;
++            return Decision.EXPIRE;
++        }
++        return Decision.IGNORE;
++    }
++
++    static ThreadPoolExecutor worker(String name, boolean allowHandoff) {
++        BlockingQueue<Runnable> queue = allowHandoff ? new ArrayBlockingQueue<>(1) : new SynchronousQueue<>();
++        ThreadPoolExecutor pool = new ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS, queue, task -> {
++            Thread thread = new Thread(task, name);
++            thread.setDaemon(true);
++            return thread;
++        });
++        pool.allowCoreThreadTimeOut(true);
++        return pool;
++    }
++
++    static boolean submit(Executor executor, Runnable task) {
++        try {
++            executor.execute(task);
++            return true;
++        } catch (RejectedExecutionException overloaded) {
++            return false;
++        }
++    }
++}
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java
+@@ -19,6 +19,7 @@
+ import android.os.Messenger;
+ import android.os.Process;
+ import android.os.RemoteException;
++import android.os.SystemClock;
+ 
+ import java.io.File;
+ import java.io.IOException;
+@@ -28,15 +29,17 @@
+ import java.nio.file.StandardOpenOption;
+ import java.util.function.Supplier;
+ import java.util.Arrays;
+-import java.util.concurrent.Executors;
+ import java.util.concurrent.Executor;
+ import java.util.concurrent.atomic.AtomicBoolean;
++import java.util.function.BooleanSupplier;
+ import java.util.function.LongConsumer;
+ 
+ /** Same-app caller, single active request, no capability or URI is provided to the worker. */
+ public final class SafeVisualPluginClient {
+     private static final Handler UI = new Handler(Looper.getMainLooper());
+-    private static final Executor IO = Executors.newSingleThreadExecutor();
++    // One accepted read; the bounded handoff covers worker return vs main-thread completion.
++    private static final Executor IO = SafePluginReviewLifecycle.worker("safegram-plugin-read", true);
++    private static final Executor CANCEL = SafePluginReviewLifecycle.worker("safegram-document-cancel", false);
+     private static final AtomicBoolean BUSY = new AtomicBoolean();
+     private static final int TIMEOUT_MS = 4000;
+ 
+@@ -117,7 +120,8 @@
+             UI.post(() -> done.accept(SafePluginReview.UNAVAILABLE, null, null));
+             return;
+         }
+-        new ReadJob(app, done, allowAppearance, signal, captureReceipt, fromPinnedChannel).start(reader, fileName);
++        ReadJob job = new ReadJob(app, done, allowAppearance, signal, captureReceipt, fromPinnedChannel);
++        if (!UI.post(() -> job.start(reader, fileName))) BUSY.set(false);
+     }
+ 
+     private static byte[] readFile(File file) {
+@@ -143,13 +147,37 @@
+         return Arrays.copyOf(buffer, offset);
+     }
+ 
++    private static final class Prepared {
++        final byte[] bytes;
++        final PluginProgram program;
++        final SafePluginReceipt.Candidate candidate;
++        final boolean manifest;
++
++        Prepared(byte[] bytes, PluginProgram program, SafePluginReceipt.Candidate candidate, boolean manifest) {
++            this.bytes = bytes;
++            this.program = program;
++            this.candidate = candidate;
++            this.manifest = manifest;
++        }
++
++        boolean canIsolate() { return bytes != null && bytes.length <= SafePluginReview.MAX_BYTES; }
++
++        long failure() {
++            return bytes != null && bytes.length > SafePluginReview.MAX_BYTES
++                    ? SafePluginReview.TOO_LARGE : SafePluginReview.UNAVAILABLE;
++        }
++    }
++
+     private static final class ReadJob {
+         private final Context app;
+-        private final ReceiptReview done;
++        private ReceiptReview done;
+         private final boolean allowAppearance;
+         private final CancellationSignal signal;
+         private final boolean captureReceipt, fromPinnedChannel;
+-        private boolean timedOut;
++        private final SafePluginReviewLifecycle lifecycle =
++                new SafePluginReviewLifecycle(SystemClock.elapsedRealtime(), TIMEOUT_MS);
++        private final Runnable timeout = this::onDeadline;
++        private Exchange exchange;
+ 
+         private ReadJob(Context app, ReceiptReview done, boolean allowAppearance, CancellationSignal signal,
+                         boolean captureReceipt, boolean fromPinnedChannel) {
+@@ -161,66 +189,160 @@
+             this.fromPinnedChannel = fromPinnedChannel;
+         }
+ 
+-        private final Runnable timeout = this::onTimeout;
+-
+-        private void onTimeout() {
+-            timedOut = true;
+-            // Cancellation may contact the provider. Keep it off the main thread and do not queue more reads.
+-            if (signal != null) new Thread(signal::cancel, "safegram-document-cancel").start();
+-            done.accept(SafePluginReview.UNAVAILABLE, null, null);
++        private void onDeadline() {
++            long now = SystemClock.elapsedRealtime();
++            long remaining = lifecycle.remaining(now);
++            if (remaining > 0) {
++                UI.postDelayed(timeout, remaining);
++                return;
++            }
++            switch (lifecycle.deadline(now)) {
++                case EXPIRE_DRAIN:
++                    // A provider may ignore cancellation. Keep the read slot until actual I/O
++                    // return, but release the callback (which may retain the UI) at the deadline.
++                    cancelRead(signal);
++                    publish(SafePluginReview.UNAVAILABLE, null, null, false);
++                    break;
++                case EXPIRE:
++                    if (exchange != null) exchange.close();
++                    exchange = null;
++                    publish(SafePluginReview.UNAVAILABLE, null, null, true);
++                    break;
++                default: break;
++            }
++        }
++
++        private static void cancelRead(CancellationSignal signal) {
++            if (signal == null) return;
++            // cancel() itself can block in the provider. The pool has exactly one worker and no queue.
++            SafePluginReviewLifecycle.submit(CANCEL, () -> {
++                try { signal.cancel(); } catch (RuntimeException ignored) {}
++            });
+         }
+ 
+         private void start(Supplier<byte[]> reader, Supplier<String> fileName) {
+-            final boolean client = SafeAbilityGrants.developerMode(app);
+-            final Object revision = SafeAbilityGrants.accessRevision();
+-            UI.postDelayed(timeout, TIMEOUT_MS);
+-            IO.execute(() -> {
+-                byte[] contents;
+-                try { contents = reader.get(); } catch (RuntimeException e) { contents = null; }
+-                final byte[] data = contents;
+-                final String name = fileName.get();
+-                final PluginProgram program = PluginProgram.prepare(name, data, client, revision);
+-                final boolean manifest = allowAppearance && !SafeVisualPolicy.isLegacyName(name);
+-                // Same bounded bytes used by the worker; never reopen a path to compute a receipt.
+-                final SafePluginReceipt.Candidate candidate = captureReceipt && manifest
+-                        ? SafePluginReceipt.prepare(data, fromPinnedChannel) : null;
+-                UI.post(() -> {
+-                    UI.removeCallbacks(timeout);
+-                    if (timedOut) {
+-                        BUSY.set(false);
+-                    } else if (data == null || data.length > SafePluginReview.MAX_BYTES) {
+-                        BUSY.set(false);
+-                        done.accept(data == null ? SafePluginReview.UNAVAILABLE : SafePluginReview.TOO_LARGE, null, null);
+-                    } else {
+-                        new Exchange(app, result -> done.accept(result, program,
+-                                candidate == null ? null : candidate.approved(result)), data, manifest).start();
++            long remaining = lifecycle.remaining(SystemClock.elapsedRealtime());
++            if (remaining == 0) {
++                onReadDone(null);
++                return;
++            }
++            final boolean client;
++            final Object revision;
++            try {
++                client = SafeAbilityGrants.developerMode(app);
++                revision = SafeAbilityGrants.accessRevision();
++            } catch (RuntimeException unavailable) {
++                onReadDone(null);
++                return;
++            }
++            remaining = lifecycle.remaining(SystemClock.elapsedRealtime());
++            if (remaining == 0) {
++                onReadDone(null);
++                return;
++            }
++            UI.postDelayed(timeout, remaining);
++            if (!SafePluginReviewLifecycle.submit(IO, () -> {
++                Prepared result = null;
++                try {
++                    if (lifecycle.remaining(SystemClock.elapsedRealtime()) > 0) {
++                        byte[] data = reader.get();
++                        if (data != null && data.length <= SafePluginReview.MAX_BYTES
++                                && lifecycle.remaining(SystemClock.elapsedRealtime()) > 0) {
++                            // Only query metadata while the original read budget remains.
++                            String name = fileName.get();
++                            if (lifecycle.remaining(SystemClock.elapsedRealtime()) > 0) {
++                                PluginProgram program = PluginProgram.prepare(name, data, client, revision);
++                                boolean manifest = allowAppearance && !SafeVisualPolicy.isLegacyName(name);
++                                SafePluginReceipt.Candidate candidate = captureReceipt && manifest
++                                        ? SafePluginReceipt.prepare(data, fromPinnedChannel) : null;
++                                result = new Prepared(data, program, candidate, manifest);
++                            }
++                        } else if (data != null && data.length > SafePluginReview.MAX_BYTES) {
++                            result = new Prepared(data, null, null, false);
++                        }
+                     }
+-                });
+-            });
++                } catch (RuntimeException unavailable) {
++                    // Reader, metadata or preparation failure must still terminate or drain the lease.
++                } finally {
++                    final Prepared prepared = result;
++                    UI.post(() -> onReadDone(prepared));
++                }
++            })) onReadDone(null);
++        }
++
++        private void onReadDone(Prepared prepared) {
++            switch (lifecycle.readDone(SystemClock.elapsedRealtime(), prepared != null && prepared.canIsolate())) {
++                case RELEASE:
++                    BUSY.set(false);
++                    break;
++                case EXPIRE:
++                    publish(SafePluginReview.UNAVAILABLE, null, null, true);
++                    break;
++                case PUBLISH:
++                    publish(prepared == null ? SafePluginReview.UNAVAILABLE : prepared.failure(), null, null, true);
++                    break;
++                case ISOLATE:
++                    PluginProgram program = prepared.program;
++                    SafePluginReceipt.Candidate candidate = prepared.candidate;
++                    exchange = new Exchange(app, result -> onIsolatedDone(result, program, candidate),
++                            prepared.bytes, prepared.manifest,
++                            () -> lifecycle.remaining(SystemClock.elapsedRealtime()) > 0);
++                    exchange.start();
++                    break;
++                default: break;
++            }
++        }
++
++        private void onIsolatedDone(long result, PluginProgram program, SafePluginReceipt.Candidate candidate) {
++            exchange = null;
++            switch (lifecycle.isolatedDone(SystemClock.elapsedRealtime())) {
++                case EXPIRE:
++                    publish(SafePluginReview.UNAVAILABLE, null, null, true);
++                    break;
++                case PUBLISH:
++                    boolean unavailable = result == SafePluginReview.UNAVAILABLE;
++                    publish(result, unavailable ? null : program,
++                            unavailable || candidate == null ? null : candidate.approved(result), true);
++                    break;
++                default: break;
++            }
++        }
++
++        private void publish(long result, PluginProgram program, SafePluginReceipt.Entry receipt, boolean release) {
++            UI.removeCallbacks(timeout);
++            ReceiptReview callback = done;
++            done = null;
++            if (release) BUSY.set(false);
++            if (callback != null) callback.accept(result, program, receipt);
+         }
+     }
+ 
+     private static final class Exchange implements ServiceConnection {
+         private final Context context;
+-        private final LongConsumer done;
+-        private final byte[] bytes;
+-        private final Runnable timeout = () -> finish(SafePluginReview.UNAVAILABLE);
++        private LongConsumer done;
++        private byte[] bytes;
+         private final boolean allowAppearance;
++        private final BooleanSupplier withinDeadline;
+         private boolean bound;
+-        private boolean complete;
+-
+-        Exchange(Context context, LongConsumer done, byte[] bytes, boolean allowAppearance) {
++        private boolean complete, sent;
++
++        Exchange(Context context, LongConsumer done, byte[] bytes, boolean allowAppearance,
++                 BooleanSupplier withinDeadline) {
+             this.context = context;
+             this.done = done;
+             this.bytes = bytes;
+             this.allowAppearance = allowAppearance;
++            this.withinDeadline = withinDeadline;
+         }
+ 
+         void start() {
++            if (!withinDeadline.getAsBoolean()) {
++                finish(SafePluginReview.UNAVAILABLE);
++                return;
++            }
+             try {
+                 bound = context.bindService(new Intent(context, SafeVisualPluginService.class), this, Context.BIND_AUTO_CREATE);
+-                if (bound) UI.postDelayed(timeout, TIMEOUT_MS);
+-                else finish(SafePluginReview.UNAVAILABLE);
++                if (!bound) finish(SafePluginReview.UNAVAILABLE);
+             } catch (RuntimeException e) {
+                 finish(SafePluginReview.UNAVAILABLE);
+             }
+@@ -228,7 +350,12 @@
+ 
+         @Override
+         public void onServiceConnected(ComponentName name, IBinder binder) {
+-            if (complete) return;
++            if (complete || sent) return;
++            if (!withinDeadline.getAsBoolean()) {
++                finish(SafePluginReview.UNAVAILABLE);
++                return;
++            }
++            sent = true;
+             Messenger once = new Messenger(new Handler(Looper.getMainLooper(), response -> {
+                 final long result = ((long) response.arg2 << 32) | Integer.toUnsignedLong(response.arg1);
+                 final boolean valid = response.what == SafeVisualPluginService.RESULT
+@@ -245,6 +372,7 @@
+             message.replyTo = once;
+             Bundle args = new Bundle();
+             args.putByteArray(SafeVisualPluginService.DATA, bytes);
++            bytes = null;
+             message.setData(args);
+             try { new Messenger(binder).send(message); }
+             catch (RemoteException | RuntimeException e) { finish(SafePluginReview.UNAVAILABLE); }
+@@ -256,13 +384,20 @@
+ 
+         private void finish(long style) {
+             if (complete) return;
++            LongConsumer callback = done;
++            close();
++            if (callback != null) callback.accept(style);
++        }
++
++        private void close() {
++            if (complete) return;
+             complete = true;
+-            UI.removeCallbacks(timeout);
++            bytes = null;
++            done = null;
+             if (bound) {
+-                try { context.unbindService(this); } catch (IllegalArgumentException ignored) {}
+-            }
+-            BUSY.set(false);
+-            done.accept(style);
++                bound = false;
++                try { context.unbindService(this); } catch (RuntimeException ignored) {}
++            }
+         }
+     }
+ }
