@@ -1,0 +1,250 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/SpeedButtonsLayout.java b/TMessagesProj/src/main/java/org/telegram/ui/SpeedButtonsLayout.java
+index 1f29a1a..2e6266e 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/SpeedButtonsLayout.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/SpeedButtonsLayout.java
+@@ -1,105 +1,169 @@
+ package org.telegram.ui;
+ 
+ import android.content.Context;
++import android.graphics.PorterDuff;
++import android.text.Layout;
++import android.util.TypedValue;
+ import android.view.Gravity;
+ import android.view.View;
+-import android.widget.FrameLayout;
++import android.view.accessibility.AccessibilityEvent;
++import android.view.accessibility.AccessibilityNodeInfo;
++import android.widget.ImageView;
+ import android.widget.LinearLayout;
+-
+-import androidx.core.graphics.ColorUtils;
+-import androidx.core.math.MathUtils;
++import android.widget.RadioButton;
++import android.widget.TextView;
+ 
+ import org.telegram.messenger.AndroidUtilities;
+ import org.telegram.messenger.LocaleController;
+-import org.telegram.messenger.MediaController;
+ import org.telegram.messenger.R;
+-import org.telegram.ui.ActionBar.ActionBarMenuItem;
+-import org.telegram.ui.ActionBar.ActionBarMenuSlider;
+-import org.telegram.ui.ActionBar.ActionBarMenuSubItem;
+-import org.telegram.ui.ActionBar.ActionBarPopupWindow;
+ import org.telegram.ui.ActionBar.Theme;
+ import org.telegram.ui.Components.LayoutHelper;
+-import org.telegram.ui.Components.PopupSwipeBackLayout;
+-import org.telegram.ui.Components.SpeedIconDrawable;
+ 
+ public class SpeedButtonsLayout extends LinearLayout {
+ 
+-    ActionBarMenuSubItem[] speedItems = new ActionBarMenuSubItem[5];
++    private static final int NORMAL_COLOR = 0xfffafafa;
++    private static final int CHECKED_COLOR = 0xff6bb6f9;
++    private static final float[] SPEEDS = {0.2f, 0.5f, 1f, 1.5f, 2f};
++    private static final int[] ICONS = {R.drawable.msg_speed_0_2, R.drawable.msg_speed_slow,
++            R.drawable.msg_speed_normal, R.drawable.msg_speed_fast, R.drawable.msg_speed_superfast};
++    private static final int[] LABELS = {R.string.SpeedVerySlow, R.string.SpeedSlow,
++            R.string.SpeedNormal, R.string.SpeedFast, R.string.SpeedVeryFast};
++
++    private final SpeedPreset[] speedItems = new SpeedPreset[SPEEDS.length];
++
+     public SpeedButtonsLayout(Context context, Callback callback) {
+         super(context);
+         setOrientation(VERTICAL);
+ 
+-        ActionBarMenuSubItem item = ActionBarMenuItem.addItem(this, R.drawable.msg_speed_0_2, LocaleController.getString(R.string.SpeedVerySlow), false, null);
+-        item.setColors(0xfffafafa, 0xfffafafa);
+-        item.setOnClickListener((view) -> {
+-            callback.onSpeedSelected(0.2f, true, true);
+-        });
+-        item.setSelectorColor(0x0fffffff);
+-        speedItems[0] = item;
+-
+-        item = ActionBarMenuItem.addItem(this, R.drawable.msg_speed_slow, LocaleController.getString(R.string.SpeedSlow), false, null);
+-        item.setColors(0xfffafafa, 0xfffafafa);
+-        item.setOnClickListener((view) -> {
+-            callback.onSpeedSelected(0.5f, true, true);
+-        });
+-        item.setSelectorColor(0x0fffffff);
+-        speedItems[1] = item;
+-
+-        item = ActionBarMenuItem.addItem(this, R.drawable.msg_speed_normal, LocaleController.getString(R.string.SpeedNormal), false, null);
+-        item.setColors(0xfffafafa, 0xfffafafa);
+-        item.setOnClickListener((view) -> {
+-            callback.onSpeedSelected(1f, true, true);
+-        });
+-        item.setSelectorColor(0x0fffffff);
+-        speedItems[2] = item;
+-
+-        item = ActionBarMenuItem.addItem(this, R.drawable.msg_speed_fast, LocaleController.getString(R.string.SpeedFast), false, null);
+-        item.setColors(0xfffafafa, 0xfffafafa);
+-        item.setOnClickListener((view) -> {
+-            callback.onSpeedSelected(1.5f, true, true);
+-        });
+-        item.setSelectorColor(0x0fffffff);
+-        speedItems[3] = item;
+-
+-        item = ActionBarMenuItem.addItem(this, R.drawable.msg_speed_superfast, LocaleController.getString(R.string.SpeedVeryFast), false, null);
+-        item.setColors(0xfffafafa, 0xfffafafa);
+-        item.setOnClickListener((view) -> {
+-            callback.onSpeedSelected(2f, true, true);
+-        });
+-        item.setSelectorColor(0x0fffffff);
+-        speedItems[4] = item;
+-
+-        FrameLayout gap = new FrameLayout(context) {
+-            @Override
+-            protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+-                super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+-            }
+-        };
+-        gap.setMinimumWidth(AndroidUtilities.dp(196));
++        for (int i = 0; i < speedItems.length; ++i) {
++            final float speed = SPEEDS[i];
++            final SpeedPreset item = new SpeedPreset(context, ICONS[i], LocaleController.getString(LABELS[i]));
++            item.setOnClickListener(view -> callback.onSpeedSelected(speed, true, true));
++            speedItems[i] = item;
++            addView(item, new LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
++        }
++
++        final View gap = new View(context);
++        gap.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+         gap.setBackgroundColor(0xff181818);
+-        addView(gap);
+-        LinearLayout.LayoutParams layoutParams = (LinearLayout.LayoutParams) gap.getLayoutParams();
+-        if (LocaleController.isRTL) {
+-            layoutParams.gravity = Gravity.RIGHT;
++        addView(gap, new LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, AndroidUtilities.dp(8)));
++    }
++
++    @Override
++    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
++        final int baseLabelPx = AndroidUtilities.dp(16);
++        final int labelPx = Math.round(TypedValue.applyDimension(
++                TypedValue.COMPLEX_UNIT_SP, 16, getResources().getDisplayMetrics()));
++        final int preferred = AndroidUtilities.dp(196)
++                + Math.min(AndroidUtilities.dp(88), 6 * Math.max(0, labelPx - baseLabelPx));
++        final int mode = MeasureSpec.getMode(widthMeasureSpec);
++        if (mode != MeasureSpec.EXACTLY) {
++            final int width = popupWidth(preferred, MeasureSpec.getSize(widthMeasureSpec), mode == MeasureSpec.AT_MOST);
++            widthMeasureSpec = MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY);
+         }
+-        layoutParams.width = LayoutHelper.MATCH_PARENT;
+-        layoutParams.height = AndroidUtilities.dp(8);
+-        gap.setLayoutParams(layoutParams);
++        super.onMeasure(widthMeasureSpec, heightMeasureSpec);
++    }
++
++    private static int popupWidth(int preferred, int parentLimit, boolean bounded) {
++        return bounded ? Math.min(preferred, parentLimit) : preferred;
+     }
+ 
+     public void update(float currentVideoSpeed, boolean isFinal) {
+-        for (int a = 0; a < speedItems.length; a++) {
+-            if (isFinal && (
+-                    a == 0 && Math.abs(currentVideoSpeed - 0.2f) < 0.01f ||
+-                            a == 1 && Math.abs(currentVideoSpeed - 0.5f) < 0.1f ||
+-                            a == 2 && Math.abs(currentVideoSpeed - 1.0f) < 0.1f ||
+-                            a == 3 && Math.abs(currentVideoSpeed - 1.5f) < 0.1f ||
+-                            a == 4 && Math.abs(currentVideoSpeed - 2.0f) < 0.1f
+-            )) {
+-                speedItems[a].setColors(0xff6BB6F9, 0xff6BB6F9);
++        final int selected = selectedPreset(currentVideoSpeed, isFinal);
++        for (int i = 0; i < speedItems.length; ++i) {
++            speedItems[i].setChecked(i == selected);
++        }
++    }
++
++    private static int selectedPreset(float speed, boolean isFinal) {
++        if (isFinal) {
++            for (int i = 0; i < SPEEDS.length; ++i) {
++                if (Math.abs(speed - SPEEDS[i]) < (i == 0 ? 0.01f : 0.1f)) {
++                    return i;
++                }
++            }
++        }
++        return -1;
++    }
++
++    private static final class SpeedPreset extends LinearLayout {
++        private final TextView label;
++        private final ImageView icon;
++        private final ImageView check;
++        private boolean checked;
++
++        SpeedPreset(Context context, int speedIcon, String title) {
++            super(context);
++            final boolean rtl = LocaleController.isRTL;
++            setOrientation(HORIZONTAL);
++            // Keep the popup's physical layout predictable even when the app switches locale.
++            setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
++            setGravity(Gravity.CENTER_VERTICAL);
++            setPadding(AndroidUtilities.dp(14), AndroidUtilities.dp(7), AndroidUtilities.dp(14), AndroidUtilities.dp(7));
++            setMinimumHeight(AndroidUtilities.dp(48));
++            setFocusable(true);
++            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
++            setBackground(Theme.createRadSelectorDrawable(0x0fffffff, 12, 12));
++
++            icon = artwork(context, speedIcon, NORMAL_COLOR);
++            check = artwork(context, R.drawable.ic_ab_done, CHECKED_COLOR);
++            check.setVisibility(View.INVISIBLE);
++
++            label = new TextView(context);
++            label.setText(title);
++            label.setTypeface(AndroidUtilities.regular());
++            label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
++            label.setTextColor(NORMAL_COLOR);
++            label.setGravity((rtl ? Gravity.RIGHT : Gravity.LEFT) | Gravity.CENTER_VERTICAL);
++            label.setIncludeFontPadding(false);
++            label.setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE);
++            label.setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE);
++            label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
++            final LayoutParams labelParams = new LayoutParams(0, LayoutHelper.WRAP_CONTENT, 1f);
++            labelParams.leftMargin = labelParams.rightMargin = AndroidUtilities.dp(10);
++
++            if (rtl) {
++                addView(check, new LayoutParams(AndroidUtilities.dp(22), AndroidUtilities.dp(22)));
++                addView(label, labelParams);
++                addView(icon, new LayoutParams(AndroidUtilities.dp(24), AndroidUtilities.dp(24)));
+             } else {
+-                speedItems[a].setColors(0xfffafafa, 0xfffafafa);
++                addView(icon, new LayoutParams(AndroidUtilities.dp(24), AndroidUtilities.dp(24)));
++                addView(label, labelParams);
++                addView(check, new LayoutParams(AndroidUtilities.dp(22), AndroidUtilities.dp(22)));
++            }
++        }
++
++        private static ImageView artwork(Context context, int drawable, int color) {
++            final ImageView view = new ImageView(context);
++            view.setImageResource(drawable);
++            view.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
++            view.setColorFilter(color, PorterDuff.Mode.SRC_IN);
++            view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
++            return view;
++        }
++
++        void setChecked(boolean checked) {
++            if (this.checked == checked) {
++                return;
+             }
++            this.checked = checked;
++            final int color = checked ? CHECKED_COLOR : NORMAL_COLOR;
++            label.setTextColor(color);
++            icon.setColorFilter(color, PorterDuff.Mode.SRC_IN);
++            // Invisible, not gone: selecting a row never changes its width or moves its label.
++            check.setVisibility(checked ? View.VISIBLE : View.INVISIBLE);
++            if (isShown()) {
++                sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED);
++            }
++        }
++
++        @Override
++        public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
++            super.onInitializeAccessibilityNodeInfo(info);
++            info.setClassName(RadioButton.class.getName());
++            info.setText(label.getText());
++            info.setCheckable(true);
++            info.setChecked(checked);
+         }
+     }
+ 

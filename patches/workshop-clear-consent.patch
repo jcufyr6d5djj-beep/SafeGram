@@ -1,0 +1,29 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramTextWorkshopActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramTextWorkshopActivity.kt
+index 9a94c4d..5e82034 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramTextWorkshopActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramTextWorkshopActivity.kt
+@@ -259,15 +259,15 @@ class SafeGramTextWorkshopActivity : BaseFragment() {
+     }
+ 
+     private fun confirmClearSteps() {
+-        val activity = parentActivity ?: return
+-        val revision = model.snapshot().revision
+-        showDialog(AlertDialog.Builder(activity, resourceProvider)
+-            .setTitle(text(R.string.SafeGramWorkshopClearSteps))
+-            .setMessage(text(R.string.SafeGramWorkshopClearNote))
+-            .setNegativeButton(text(R.string.SafeGramWorkshopClose), null)
+-            .setPositiveButton(text(R.string.SafeGramWorkshopClearSteps)) { _, _ ->
+-                if (active() && model.snapshot().revision == revision) editPlan(model.reset())
+-            }.create())
++        val snapshot = model.snapshot()
++        if (snapshot.actions.isEmpty()) return
++        val title = text(R.string.SafeGramWorkshopClearSteps)
++        showPlanOptions(
++            title,
++            snapshot.revision,
++            listOf(title to { model.reset() }),
++            text(R.string.SafeGramWorkshopClearNote)
++        )
+     }
+ 
+     private fun editPlan(changed: Boolean) {

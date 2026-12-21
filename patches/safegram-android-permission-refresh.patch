@@ -1,0 +1,180 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/permissions/SafeGramAndroidPermissionsActivity.kt b/TMessagesProj/src/main/java/io/safegram/permissions/SafeGramAndroidPermissionsActivity.kt
+--- a/TMessagesProj/src/main/java/io/safegram/permissions/SafeGramAndroidPermissionsActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/permissions/SafeGramAndroidPermissionsActivity.kt
+@@ -29,6 +29,7 @@
+ import io.safegram.privacy.SafeGramAndroidPermissions
+ import io.safegram.plugins.review.SafeGramReviewChrome
+ import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.LocaleController
+ import org.telegram.messenger.R
+ import org.telegram.ui.ActionBar.ActionBar
+ import org.telegram.ui.ActionBar.BaseFragment
+@@ -38,10 +39,24 @@
+ class SafeGramAndroidPermissionsActivity : BaseFragment() {
+     private val chrome by lazy { SafeGramReviewChrome(::getThemedColor) }
+     private var list: LinearLayout? = null
+-    private var feedback: TextView? = null
++    private var settingsFeedback: TextView? = null
++    private var refreshFeedback: TextView? = null
+     private var summary: TextView? = null
++    private var displayedReport: Report? = null
++    private var displayedStyle: ReportStyle? = null
++
++    private data class ReportStyle(
++        val languageKey: String?,
++        val fontScale: Float,
++        val densityDpi: Int,
++        val panel: Int,
++        val ink: Int,
++        val accent: Int,
++    )
+ 
+     override fun createView(context: Context): View {
++        displayedReport = null
++        displayedStyle = null
+         actionBar.setTitle(text(R.string.SafeGramAndroidPermissionsTitle))
+         actionBar.setBackButtonImage(R.drawable.ic_ab_back)
+         actionBar.setActionBarMenuOnItemClick(object : ActionBar.ActionBarMenuOnItemClick() {
+@@ -60,11 +75,9 @@
+         intro.addView(button(context, R.string.SafeGramAndroidPermissionsSettings) { openOwnSettings() }.also {
+             chrome.action(it, true)
+         })
+-        intro.addView(button(context, R.string.SafeGramAndroidPermissionsRefresh) { refresh() })
+-        feedback = label(context, "").apply {
+-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+-            visibility = View.GONE
+-        }.also { intro.addView(it) }
++        settingsFeedback = feedbackLabel(context).also { intro.addView(it) }
++        intro.addView(button(context, R.string.SafeGramAndroidPermissionsRefresh) { refresh(manual = true) })
++        refreshFeedback = feedbackLabel(context).also { intro.addView(it) }
+         body.addView(intro)
+ 
+         val separate = card(context).also { chrome.panel(it) }
+@@ -97,27 +110,67 @@
+     override fun clearViews() {
+         list = null
+         summary = null
+-        feedback = null
++        settingsFeedback = null
++        refreshFeedback = null
++        displayedReport = null
++        displayedStyle = null
+         super.clearViews()
+     }
+ 
+-    private fun refresh() {
++    private fun refresh(manual: Boolean = false) {
+         val app = parentActivity?.applicationContext ?: return
+         val rows = list ?: return
+-        feedback?.visibility = View.GONE
++        settingsFeedback?.visibility = View.GONE
++        if (!manual) refreshFeedback?.visibility = View.GONE
++        // Manual refresh announces its result next to the control, not twice from distant live regions.
++        summary?.accessibilityLiveRegion = if (manual) View.ACCESSIBILITY_LIVE_REGION_NONE
++            else View.ACCESSIBILITY_LIVE_REGION_POLITE
+         val report = try {
+             SafeGramAndroidPermissions.read(app)
+         } catch (_: RuntimeException) {
+             null
+         }
+-        val focus = chrome.remember(rows)
+-        rows.removeAllViews()
+         if (report == null || report.rows.isEmpty()) {
++            rows.removeAllViews()
++            displayedReport = null
++            displayedStyle = null
+             summary?.text = text(R.string.SafeGramAndroidPermissionsUnreadable)
++            if (manual) showRefreshFeedback(R.string.SafeGramAndroidPermissionsUnreadable)
+             return
+         }
+-        renderReport(rows, report)
+-        chrome.restore(rows, focus)
++
++        val unchanged = samePermissions(displayedReport, report)
++        val configuration = rows.resources.configuration
++        val style = ReportStyle(LocaleController.getInstance().currentLocaleInfo?.key, configuration.fontScale,
++            configuration.densityDpi, getThemedColor(Theme.key_windowBackgroundWhite),
++            getThemedColor(Theme.key_windowBackgroundWhiteBlackText), getThemedColor(Theme.key_windowBackgroundWhiteBlueText))
++        // Preserve the views and their TalkBack focus when checks produce identical visible data.
++        if (!unchanged || displayedStyle != style) {
++            val focus = chrome.remember(rows)
++            rows.removeAllViews()
++            renderReport(rows, report)
++            displayedReport = report
++            displayedStyle = style
++            chrome.restore(rows, focus)
++        }
++        if (manual) showRefreshFeedback(if (unchanged) R.string.SafeGramAndroidPermissionsRefreshUnchanged
++            else R.string.SafeGramAndroidPermissionsRefreshed)
++    }
++
++    private fun samePermissions(previous: Report?, next: Report): Boolean {
++        if (previous == null || previous.sdkInt != next.sdkInt || previous.rows.size != next.rows.size) return false
++        return next.rows.indices.all { i ->
++            val before = previous.rows[i]
++            val after = next.rows[i]
++            before.kind == after.kind && before.status == after.status && before.mayBeLimited == after.mayBeLimited
++        }
++    }
++
++    private fun showRefreshFeedback(message: Int) {
++        refreshFeedback?.apply {
++            text = text(message)
++            visibility = View.VISIBLE
++        }
+     }
+ 
+     private fun renderReport(rows: LinearLayout, report: Report) {
+@@ -151,6 +204,7 @@
+     /** Resolve and start only an exported, enabled system component: no implicit fallbacks. */
+     private fun openOwnSettings() {
+         val activity = parentActivity ?: return
++        refreshFeedback?.visibility = View.GONE
+         val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+             Uri.fromParts("package", activity.applicationContext.packageName, null))
+         val flags = PackageManager.MATCH_DEFAULT_ONLY or PackageManager.MATCH_SYSTEM_ONLY
+@@ -170,7 +224,7 @@
+         } catch (_: SecurityException) {
+             false
+         }
+-        feedback?.apply {
++        settingsFeedback?.apply {
+             visibility = if (started) View.GONE else View.VISIBLE
+             text = text(R.string.SafeGramAndroidPermissionsSettingsUnavailable)
+         }
+@@ -233,6 +287,11 @@
+         setPadding(0, dp(5), 0, dp(5))
+         chrome.wrap(this)
+     }
++
++    private fun feedbackLabel(context: Context) = label(context, "").apply {
++        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
++        visibility = View.GONE
++    }.also { chrome.badge(it) }
+ 
+     private fun heading(context: Context, value: CharSequence) = label(context, value).apply {
+         setTextSize(18f)
+diff --git a/TMessagesProj/src/main/res/values/safegram_android_permissions.xml b/TMessagesProj/src/main/res/values/safegram_android_permissions.xml
+--- a/TMessagesProj/src/main/res/values/safegram_android_permissions.xml
++++ b/TMessagesProj/src/main/res/values/safegram_android_permissions.xml
+@@ -5,6 +5,8 @@
+     <string name="SafeGramAndroidPermissionsScopeBody">This is a permission snapshot, not a history of sensor or file use. It refreshes when you open this screen or return from system settings.</string>
+     <string name="SafeGramAndroidPermissionsSettings">Open SafeGram settings in Android</string>
+     <string name="SafeGramAndroidPermissionsRefresh">Refresh permissions</string>
++    <string name="SafeGramAndroidPermissionsRefreshed">Permission snapshot refreshed.</string>
++    <string name="SafeGramAndroidPermissionsRefreshUnchanged">Permission snapshot refreshed. The statuses are unchanged.</string>
+     <string name="SafeGramAndroidPermissionsLayers">Three separate access levels</string>
+     <string name="SafeGramAndroidPermissionsLayerAndroid">Android controls whether SafeGram can use sensors, notifications and media.</string>
+     <string name="SafeGramAndroidPermissionsLayerApp">SafeGram settings control how its features behave. Allowing notifications in Android does not guarantee every notification will appear.</string>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_android_permissions.xml b/TMessagesProj/src/main/res/values-ru/safegram_android_permissions.xml
+--- a/TMessagesProj/src/main/res/values-ru/safegram_android_permissions.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_android_permissions.xml
+@@ -5,6 +5,8 @@
+     <string name="SafeGramAndroidPermissionsScopeBody">Это снимок разрешений, а не запись об использовании датчиков или файлов. Он обновляется при открытии экрана и возврате из системных настроек.</string>
+     <string name="SafeGramAndroidPermissionsSettings">Открыть настройки SafeGram в Android</string>
+     <string name="SafeGramAndroidPermissionsRefresh">Обновить разрешения</string>
++    <string name="SafeGramAndroidPermissionsRefreshed">Снимок разрешений обновлён.</string>
++    <string name="SafeGramAndroidPermissionsRefreshUnchanged">Снимок обновлён. Состояния разрешений не изменились.</string>
+     <string name="SafeGramAndroidPermissionsLayers">Три разных уровня доступа</string>
+     <string name="SafeGramAndroidPermissionsLayerAndroid">Android решает, может ли SafeGram обращаться к датчикам, уведомлениям и медиа.</string>
+     <string name="SafeGramAndroidPermissionsLayerApp">Настройки SafeGram определяют, как работают его функции. Например, разрешённые Android уведомления ещё не гарантируют показ каждого уведомления.</string>
