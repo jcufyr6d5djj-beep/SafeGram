@@ -1,0 +1,692 @@
+diff --git a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -69,7 +69,7 @@
+     enum class PreferenceItem {
+         STYLE, INVENTORY, IMPORT, REMOVE_HOOKS, GRANT_HOOKS, REVOKE_HOOKS, SCREENS, DRAFTS, VISUAL,
+         REMOVE_DRAFTS, REMOVE_VISUAL, CHECK_LOCAL, CHECK_PYTHON, CHECK_DEX, REMOVE_RUNTIME,
+-        DEVELOPER, DIAGNOSTICS;
++        DEVELOPER, DIAGNOSTICS, WALLPAPER_PICK, WALLPAPER_REMOVE;
+         val id: Int get() = ordinal + 1
+     }
+ 
+@@ -112,6 +112,10 @@
+         items.add(uButton(PreferenceItem.INVENTORY, safeString(R.string.SafeGramCheckPlugins),
+             R.drawable.outline_shield_check))
+         items.add(uButton(PreferenceItem.STYLE, safeString(R.string.SafeGramStylePreset), R.drawable.msg_theme))
++        items.add(UItem.asHeader(safeString(R.string.SafeGramTabletWallpaper)))
++        items.add(uButton(PreferenceItem.WALLPAPER_PICK, safeString(R.string.SafeGramTabletWallpaperPick), R.drawable.msg_theme))
++        items.add(uButton(PreferenceItem.WALLPAPER_REMOVE, safeString(R.string.SafeGramTabletWallpaperRemove), R.drawable.msg_delete))
++        items.add(UItem.asShadow(safeString(R.string.SafeGramTabletWallpaperInfo)))
+         parentActivity?.let { activity ->
+             val configured = SafeHookUi.configured(activity)
+             if (configured != 0L) {
+@@ -294,6 +298,22 @@
+             listView.adapter?.update(false)
+             return
+         }
++        if (item.id == PreferenceItem.WALLPAPER_PICK.id) {
++            try {
++                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
++                    .addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), WALLPAPER_REQUEST)
++            } catch (_: ActivityNotFoundException) {
++                BulletinFactory.of(this).createErrorBulletin(safeString(R.string.SafeGramFilePickerUnavailable)).show()
++            }
++            return
++        }
++        if (item.id == PreferenceItem.WALLPAPER_REMOVE.id) {
++            io.safegram.SafeGramTabletWallpaper.remove(activity) {
++                if (parentActivity === activity && !activity.isFinishing)
++                    BulletinFactory.of(this).createSimpleBulletin(R.raw.info, safeString(R.string.SafeGramAbilityReopen)).show()
++            }
++            return
++        }
+         if (item.id == PreferenceItem.IMPORT.id) {
+             try {
+                 startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
+@@ -325,6 +345,18 @@
+ 
+     override fun onActivityResultFragment(requestCode: Int, resultCode: Int, data: Intent?) {
+         super.onActivityResultFragment(requestCode, resultCode, data)
++        if (requestCode == WALLPAPER_REQUEST && resultCode == Activity.RESULT_OK) {
++            val activity = parentActivity ?: return
++            val uri = data?.data ?: return
++            io.safegram.SafeGramTabletWallpaper.choose(activity, uri) { success ->
++                if (parentActivity === activity && !activity.isFinishing) {
++                    showDialog(AlertDialog.Builder(activity)
++                        .setMessage(safeString(if (success) R.string.SafeGramAbilityReopen else R.string.SafeGramTabletWallpaperFailed))
++                        .setPositiveButton(getString(R.string.OK), null).create())
++                }
++            }
++            return
++        }
+         if (requestCode == IMPORT_PLUGIN_REQUEST && resultCode == Activity.RESULT_OK) {
+             data?.data?.let { reviewDocument(this, it) }
+         }
+@@ -365,6 +397,7 @@
+ 
+     companion object {
+         private const val IMPORT_PLUGIN_REQUEST = 5416
++        private const val WALLPAPER_REQUEST = 5417
+         private const val HOOK_ITEM_START = 800
+         private const val DRAFT_ITEM_START = 900
+         private const val VISUAL_ITEM_START = 1000
+@@ -416,12 +449,15 @@
+         }
+ 
+         @JvmStatic fun reviewVisualFile(
+-            fragment: BaseFragment, file: File, fromPinnedChannel: Boolean, inChat: Boolean, save: Runnable?,
++            fragment: BaseFragment, file: File, name: String, fromPinnedChannel: Boolean, inChat: Boolean, save: Runnable?,
+         ) {
+             val activity = fragment.parentActivity ?: return
+-            SafeVisualPluginClient.validate(activity, file) { review ->
+-                if (!activity.isFinishing && fragment.parentActivity === activity)
+-                    showVisualReview(fragment, activity, review, fromPinnedChannel, inChat, save)
++            SafeVisualPluginClient.inspectVisualOrExtera(activity, file, name) { review, program ->
++                if (!activity.isFinishing && fragment.parentActivity === activity) {
++                    if (program != null && PluginLauncher.canLaunch(program, review))
++                        PluginLauncher.confirm(fragment, program, review, save)
++                    else showVisualReview(fragment, activity, review, fromPinnedChannel, inChat, save)
++                }
+             }
+         }
+ 
+@@ -429,7 +465,7 @@
+             val activity = fragment.parentActivity ?: return
+             SafeVisualPluginClient.inspectLegacy(activity, file, name) { review, program ->
+                 if (!activity.isFinishing && fragment.parentActivity === activity) {
+-                    if (program != null) PluginLauncher.confirm(fragment, program, review, save)
++                    if (program != null && PluginLauncher.canLaunch(program, review)) PluginLauncher.confirm(fragment, program, review, save)
+                     else showRejectedReview(fragment, activity, review.toInt(), inChat, save)
+                 }
+             }
+@@ -439,7 +475,7 @@
+             val activity = fragment.parentActivity ?: return
+             SafeVisualPluginClient.validateDocument(activity, uri) { review, program ->
+                 if (!activity.isFinishing && fragment.parentActivity === activity) {
+-                    if (program != null) PluginLauncher.confirm(fragment, program, review, null)
++                    if (program != null && PluginLauncher.canLaunch(program, review)) PluginLauncher.confirm(fragment, program, review, null)
+                     else showVisualReview(fragment, activity, review, false, false, null)
+                 }
+             }
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraFileHandler.kt b/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraFileHandler.kt
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraFileHandler.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/ExteraFileHandler.kt
+@@ -92,7 +92,7 @@
+                     (fragment as? ChatActivity)?.prepareSafeGramPluginSave(source, file))
+             }
+             io.safegram.plugins.SafeVisualPolicy.isVisualName(name) -> {
+-                com.exteragram.messenger.plugins.ui.PluginsActivity.reviewVisualFile(fragment, file, isPinnedChannelPost(source, file), source != null,
++                com.exteragram.messenger.plugins.ui.PluginsActivity.reviewVisualFile(fragment, file, source?.documentName ?: fileName ?: file.name, isPinnedChannelPost(source, file), source != null,
+                     (fragment as? ChatActivity)?.prepareSafeGramPluginSave(source, file))
+             }
+             PreferencesUtils.getInstance().isBackup(file) -> BackupBottomSheet(fragment, file).showIfPossible()
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java
+@@ -44,6 +44,10 @@
+ 
+     public static void validate(Context context, File file, LongConsumer done) {
+         validateInput(context, () -> readFile(file), true, null, () -> null, (result, program) -> done.accept(result));
++    }
++
++    public static void inspectVisualOrExtera(Context context, File file, String name, Review done) {
++        validateInput(context, () -> readFile(file), true, null, () -> name, done);
+     }
+ 
+     public interface Review {
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReview.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReview.java
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReview.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReview.java
+@@ -143,6 +143,11 @@
+                     case "MediaRecorder": case "AudioRecord": case "MediaStore":
+                     case "CameraManager": case "READ_MEDIA_IMAGES": case "READ_MEDIA_VIDEO":
+                     case "RECORD_AUDIO": case "DexClassLoader": case "InMemoryDexClassLoader":
++                    case "hook_all_methods": case "find_class": case "get_private_field":
++                    case "dynamic_proxy": case "jclass": case "hook_utils":
++                    case "LaunchActivity": case "ApplicationLoader":
++                    case "socket": case "requests": case "urllib": case "subprocess":
++                    case "ctypes": case "importlib": case "marshal":
+                         warning = true;
+                         break;
+                     default: break;
+diff --git a/TMessagesProj/src/main/java/io/safegram/SafeGramOwnerIdentity.java b/TMessagesProj/src/main/java/io/safegram/SafeGramOwnerIdentity.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/SafeGramOwnerIdentity.java
+@@ -0,0 +1,12 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram;
++
++/** A project-local designation, never a Telegram verification flag. */
++public final class SafeGramOwnerIdentity {
++    private SafeGramOwnerIdentity() {}
++    // Owner ID supplied by the repository operator.
++    public static final long OWNER_ID = 8776283262L;
++    public static boolean matches(long userId, boolean scam, boolean fake) {
++        return userId == OWNER_ID && !scam && !fake;
++    }
++}
+diff --git a/TMessagesProj/src/main/java/io/safegram/SafeGramTabletWallpaper.java b/TMessagesProj/src/main/java/io/safegram/SafeGramTabletWallpaper.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/SafeGramTabletWallpaper.java
+@@ -0,0 +1,194 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram;
++
++import android.content.Context;
++import android.graphics.Bitmap;
++import android.graphics.BitmapFactory;
++import android.graphics.Canvas;
++import android.graphics.Color;
++import android.graphics.Paint;
++import android.graphics.Rect;
++import android.net.Uri;
++import android.os.Handler;
++import android.os.Looper;
++import android.util.AtomicFile;
++import android.view.View;
++
++import java.io.ByteArrayOutputStream;
++import java.io.File;
++import java.io.FileOutputStream;
++import java.io.InputStream;
++import java.lang.ref.WeakReference;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++import java.util.function.Consumer;
++
++/** A local, user-picked decorative image; never exposes a picker, URI or bitmap to a plugin. */
++public final class SafeGramTabletWallpaper {
++    private static final int MAX_FILE = 8 * 1024 * 1024;
++    private static final int MAX_EDGE = 1200;
++    private static final int RADIUS = 12;
++    private static final Handler UI = new Handler(Looper.getMainLooper());
++    private static final ExecutorService IO = Executors.newSingleThreadExecutor();
++    private static final String NAME = "safegram_tablet_wallpaper.jpg";
++
++    private SafeGramTabletWallpaper() {}
++
++    public static void choose(Context context, Uri uri, Consumer<Boolean> done) {
++        Context app = context.getApplicationContext();
++        IO.execute(() -> {
++            boolean success = false;
++            Bitmap image = null;
++            try {
++                if (uri != null && "content".equals(uri.getScheme())) {
++                    byte[] source;
++                    try (InputStream stream = app.getContentResolver().openInputStream(uri)) {
++                        if (stream == null) throw new IllegalArgumentException("image unavailable");
++                        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
++                        byte[] block = new byte[16384];
++                        int n;
++                        while ((n = stream.read(block)) > 0) {
++                            if (bytes.size() + n > MAX_FILE) throw new IllegalArgumentException("image too large");
++                            bytes.write(block, 0, n);
++                        }
++                        if (n == 0) throw new IllegalArgumentException("empty read");
++                        source = bytes.toByteArray();
++                    }
++                    BitmapFactory.Options bounds = new BitmapFactory.Options();
++                    bounds.inJustDecodeBounds = true;
++                    BitmapFactory.decodeByteArray(source, 0, source.length, bounds);
++                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0
++                            || (long) bounds.outWidth * bounds.outHeight > 64_000_000L)
++                        throw new IllegalArgumentException("image dimensions");
++                    BitmapFactory.Options opts = new BitmapFactory.Options();
++                    opts.inSampleSize = 1;
++                    while (Math.max(bounds.outWidth, bounds.outHeight) / opts.inSampleSize > MAX_EDGE)
++                        opts.inSampleSize *= 2;
++                    image = BitmapFactory.decodeByteArray(source, 0, source.length, opts);
++                    if (image == null) throw new IllegalArgumentException("image format");
++                    Bitmap blurred = boxBlur(image);
++                    if (blurred != image) image.recycle();
++                    image = blurred;
++                    AtomicFile file = new AtomicFile(new File(app.getFilesDir(), NAME));
++                    FileOutputStream out = file.startWrite();
++                    try {
++                        if (!image.compress(Bitmap.CompressFormat.JPEG, 88, out))
++                            throw new IllegalStateException("image compression");
++                        file.finishWrite(out);
++                        success = true;
++                    } catch (Exception failure) {
++                        file.failWrite(out);
++                    }
++                }
++            } catch (Exception | OutOfMemoryError ignored) {
++                // Failure keeps the previous wallpaper; no original bytes or paths are retained.
++            } finally {
++                if (image != null) image.recycle();
++            }
++            final boolean result = success;
++            UI.post(() -> done.accept(result));
++        });
++    }
++
++    public static void remove(Context context, Runnable done) {
++        Context app = context.getApplicationContext();
++        IO.execute(() -> {
++            new AtomicFile(new File(app.getFilesDir(), NAME)).delete();
++            UI.post(done);
++        });
++    }
++
++    private static Bitmap boxBlur(Bitmap source) {
++        int w = source.getWidth(), h = source.getHeight();
++        if (w <= 0 || h <= 0 || w > MAX_EDGE + 1 || h > MAX_EDGE + 1)
++            throw new IllegalArgumentException("decoded dimensions");
++        int[] pixels = new int[w * h];
++        int[] temp = new int[pixels.length];
++        source.getPixels(pixels, 0, w, 0, 0, w, h);
++        blurPass(pixels, temp, w, h, false);
++        blurPass(temp, pixels, w, h, true);
++        return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888);
++    }
++
++    private static void blurPass(int[] in, int[] out, int width, int height, boolean vertical) {
++        int rows = vertical ? width : height, cols = vertical ? height : width;
++        int stride = vertical ? width : 1, window = 2 * RADIUS + 1;
++        for (int row = 0; row < rows; row++) {
++            int base = vertical ? row : row * width;
++            int r = 0, g = 0, b = 0;
++            for (int j = -RADIUS; j <= RADIUS; j++) {
++                int c = in[base + clamp(j, cols) * stride];
++                r += Color.red(c); g += Color.green(c); b += Color.blue(c);
++            }
++            for (int i = 0; i < cols; i++) {
++                out[base + i * stride] = Color.rgb(r / window, g / window, b / window);
++                int old = in[base + clamp(i - RADIUS, cols) * stride];
++                int next = in[base + clamp(i + RADIUS + 1, cols) * stride];
++                r += Color.red(next) - Color.red(old);
++                g += Color.green(next) - Color.green(old);
++                b += Color.blue(next) - Color.blue(old);
++            }
++        }
++    }
++
++    private static int clamp(int i, int length) {
++        return Math.max(0, Math.min(i, length - 1));
++    }
++
++    /** Drawn under the chat-list content, with restrained opacity for legibility. */
++    public static final class Layer extends View {
++        private Bitmap bitmap;
++        private int generation;
++        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
++
++        public Layer(Context context) {
++            super(context);
++            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
++            setClickable(false);
++            setFocusable(false);
++            paint.setAlpha(65);
++        }
++
++        @Override protected void onAttachedToWindow() {
++            super.onAttachedToWindow();
++            reload();
++        }
++
++        @Override protected void onDetachedFromWindow() {
++            generation++;
++            bitmap = null;
++            super.onDetachedFromWindow();
++        }
++
++        public void reload() {
++            final int ticket = ++generation;
++            final File path = new File(getContext().getApplicationContext().getFilesDir(), NAME);
++            final WeakReference<Layer> ref = new WeakReference<>(this);
++            IO.execute(() -> {
++                Bitmap decoded = null;
++                try (InputStream in = new AtomicFile(path).openRead()) {
++                    decoded = BitmapFactory.decodeStream(in);
++                } catch (Exception | OutOfMemoryError ignored) {}
++                final Bitmap result = decoded;
++                UI.post(() -> {
++                    Layer layer = ref.get();
++                    if (layer != null && layer.generation == ticket && layer.isAttachedToWindow()) {
++                        layer.bitmap = result;
++                        layer.invalidate();
++                    } else if (result != null) {
++                        result.recycle();
++                    }
++                });
++            });
++        }
++
++        @Override protected void onDraw(Canvas canvas) {
++            Bitmap image = bitmap;
++            if (image == null || getWidth() <= 0 || getHeight() <= 0) return;
++            float scale = Math.max((float) getWidth() / image.getWidth(), (float) getHeight() / image.getHeight());
++            int w = Math.round(image.getWidth() * scale), h = Math.round(image.getHeight() * scale);
++            int left = (getWidth() - w) / 2, top = (getHeight() - h) / 2;
++            canvas.drawBitmap(image, null, new Rect(left, top, left + w, top + h), paint);
++        }
++    }
++}
+diff --git a/TMessagesProj/src/main/res/drawable/safegram_owner_mark.xml b/TMessagesProj/src/main/res/drawable/safegram_owner_mark.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/drawable/safegram_owner_mark.xml
+@@ -0,0 +1,8 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="20dp" android:height="20dp" android:viewportWidth="24" android:viewportHeight="24">
++    <path android:fillColor="#2067D5" android:pathData="M12,1 L22,5 L22,12 C22,17 18,21 12,23 C6,21 2,17 2,12 L2,5 Z" />
++    <path android:fillColor="#F4F9FF" android:pathData="M12,4 L19,7 L19,12 C19,16 16,19 12,21 C8,19 5,16 5,12 L5,7 Z" />
++    <path android:strokeColor="#1554BC" android:strokeWidth="2.3"
++          android:strokeLineCap="round" android:strokeLineJoin="round"
++          android:fillColor="#00000000" android:pathData="M8,12 L11,15 L16,9" />
++</vector>
+diff --git a/TMessagesProj/src/main/res/values/safegram.xml b/TMessagesProj/src/main/res/values/safegram.xml
+--- a/TMessagesProj/src/main/res/values/safegram.xml
++++ b/TMessagesProj/src/main/res/values/safegram.xml
+@@ -69,7 +69,7 @@
+     <string name="SafeGramReviewExecution">This format cannot contain executable code. Open a separate .py or .dex file to run a plugin.</string>
+     <string name="SafeGramReviewSensitive">The file contains references associated with sensitive Android resources or executable code. References alone do not prove what the file would do.</string>
+     <string name="SafeGramReviewDex">Choose a single raw .dex file with a valid DEX 035, 037, 038, 039 or 040 header. Archives are unsupported.</string>
+-    <string name="SafeGramReviewPython">Select a UTF-8 .py source file. Compiled .pyc files and the legacy exteraGram API are unsupported.</string>
++    <string name="SafeGramReviewPython">Choose a .py source or compatible .plugin in UTF-8. .pyc and private client APIs are not supported.</string>
+     <string name="SafeGramReviewBinary">The file is an unsupported archive or binary format. SafeGram did not unpack or open it in a runtime.</string>
+     <string name="SafeGramReviewTheme">This appearance file has an unsupported version, invalid settings, or incorrect syntax.</string>
+     <string name="SafeGramReviewSize">The file is larger than the 128 KB review limit. No partial result is shown.</string>
+@@ -279,4 +279,12 @@
+     <string name="SafeGramRunFailed">The plugin failed or timed out. Check the file format and entry point.</string>
+     <string name="SafeGramRunEmpty">The plugin finished without output.</string>
+     <string name="SafeGramRunOutput">Plugin output</string>
++    <string name="SafeGramExteraWarning">This exteraGram file is reviewed and handled once in an isolated process. Only static settings and simple local BasePlugin actions are supported. Method hooks, reflection, network, commands and session access are blocked. Developer mode cannot change this boundary.</string>
++    <string name="SafeGramOwnerLabel">SafeGram owner</string>
++    <string name="SafeGramOwnerInfo">SafeGram project designation for the configured owner ID. This is not Telegram verification.</string>
++    <string name="SafeGramTabletWallpaper">Tablet wallpapers</string>
++    <string name="SafeGramTabletWallpaperPick">Choose and blur a picture</string>
++    <string name="SafeGramTabletWallpaperRemove">Remove local wallpaper</string>
++    <string name="SafeGramTabletWallpaperInfo">The image stays on this device and appears behind the tablet chat list. Maximum 8 MB.</string>
++    <string name="SafeGramTabletWallpaperFailed">Could not process the image. Choose another image up to 8 MB.</string>
+ </resources>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram.xml b/TMessagesProj/src/main/res/values-ru/safegram.xml
+--- a/TMessagesProj/src/main/res/values-ru/safegram.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram.xml
+@@ -69,7 +69,7 @@
+     <string name="SafeGramReviewExecution">Этот формат не допускает исполняемый код. Для запуска Python или DEX открой отдельный файл .py или .dex.</string>
+     <string name="SafeGramReviewSensitive">В файле есть ссылки, связанные с чувствительными ресурсами Android или запуском кода. По одним ссылкам нельзя определить, как файл повёл бы себя при запуске.</string>
+     <string name="SafeGramReviewDex">Для запуска выбери один файл .dex с корректным заголовком DEX 035, 037, 038, 039 или 040. Архивы не поддерживаются.</string>
+-    <string name="SafeGramReviewPython">Для запуска выбери исходный файл .py в UTF-8. Файлы .pyc и старый API exteraGram не поддерживаются.</string>
++    <string name="SafeGramReviewPython">Для запуска выбери исходный файл .py или совместимый .plugin в UTF-8. Файлы .pyc и приватные API клиента не поддерживаются.</string>
+     <string name="SafeGramReviewBinary">Это неподдерживаемый архив или бинарный формат. SafeGram не распаковывал его и не передавал среде выполнения.</string>
+     <string name="SafeGramReviewTheme">Версия, параметры или синтаксис файла оформления не поддерживаются.</string>
+     <string name="SafeGramReviewSize">Файл больше лимита проверки в 128 КБ. Неполный результат не показывается.</string>
+@@ -279,4 +279,12 @@
+     <string name="SafeGramRunFailed">Ошибка запуска или истекло время ожидания. Проверь формат и точку входа плагина.</string>
+     <string name="SafeGramRunEmpty">Плагин завершился без вывода.</string>
+     <string name="SafeGramRunOutput">Вывод плагина</string>
++    <string name="SafeGramExteraWarning">Файл exteraGram будет проверен и обработан один раз в изолированном процессе. Поддерживаются только статические настройки и простые локальные действия BasePlugin. Хуки методов, рефлексия, сеть, команды и доступ к сессии блокируются. Режим разработчика не меняет это ограничение.</string>
++    <string name="SafeGramOwnerLabel">Владелец SafeGram</string>
++    <string name="SafeGramOwnerInfo">Отметка проекта SafeGram для заданного ID владельца. Это не верификация Telegram.</string>
++    <string name="SafeGramTabletWallpaper">Обои планшетного режима</string>
++    <string name="SafeGramTabletWallpaperPick">Выбрать и размыть изображение</string>
++    <string name="SafeGramTabletWallpaperRemove">Удалить локальные обои</string>
++    <string name="SafeGramTabletWallpaperInfo">Картинка хранится только на устройстве и показывается под списком чатов в планшетном режиме. Макcимум 8 МБ.</string>
++    <string name="SafeGramTabletWallpaperFailed">Не удалось обработать изображение. Выбери другое изображение до 8 МБ.</string>
+ </resources>
+diff --git a/TMessagesProj/src/main/java/com/exteragram/messenger/badges/BadgesController.kt b/TMessagesProj/src/main/java/com/exteragram/messenger/badges/BadgesController.kt
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/badges/BadgesController.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/badges/BadgesController.kt
+@@ -116,6 +116,14 @@
+         return null
+     }
+ 
++    // SafeGram does not display remotely assigned supporter/developer decorations.
++    // Preserve the separate trusted-channel indicator and the underlying trust/entitlement APIs.
++    fun displayBadge(obj: TLObject?): BadgeDTO? =
++        if (obj is TLRPC.Chat && isTrusted(obj.id)) TRUSTED_BADGE else null
++
++    fun displayBadgeForHeader(badge: BadgeDTO?): BadgeDTO? =
++        if (badge === TRUSTED_BADGE) badge else null
++
+     @JvmOverloads
+     fun hasBadge(obj: TLObject = UserConfig.getInstance(UserConfig.selectedAccount).currentUser): Boolean {
+         return getBadge(obj) != null
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java
+@@ -695,6 +695,7 @@
+     private StaticLayout mentionLayout;
+ 
+     private boolean drawVerified;
++    private boolean drawSafeGramOwner;
+     private boolean drawBotVerified;
+     private boolean drawBadge;
+     private boolean drawPremium;
+@@ -1375,6 +1376,7 @@
+ 
+         drawNameLock = false;
+         drawVerified = false;
++        drawSafeGramOwner = false;
+         drawBotVerified = false;
+         drawBadge = false;
+         drawPremium = false;
+@@ -1570,7 +1572,7 @@
+                     boolean dialogBotVerificationIsBadge = false;
+                     if (chat != null) {
+                         dialogBotVerificationIcon = DialogObject.getBotVerificationIcon(chat);
+-                        var badge = BadgesController.INSTANCE.getBadge(chat);
++                        var badge = BadgesController.INSTANCE.displayBadge(chat);
+                         if (chat.scam) {
+                             drawScam = 1;
+                             Theme.dialogs_scamDrawable.checkText();
+@@ -1605,8 +1607,8 @@
+                             drawVerified = !forbidVerified && user.verified;
+                             drawBotVerified = !forbidVerified && !UserObject.isUserSelf(user) && user.bot_verification_icon != 0;
+                         }
+-                        var badge = BadgesController.INSTANCE.getBadge(user);
+-                        var secondaryBadge = BadgesController.INSTANCE.getSecondaryBadge(user);
++                        var badge = BadgesController.INSTANCE.displayBadge(user);
++                        com.exteragram.messenger.api.dto.BadgeDTO secondaryBadge = null;
+                         boolean canShowBadge = badge != null && user != null && !UserObject.isUserSelf(user);
+                         boolean rightStatusOccupied = drawScam != 0 || drawVerified;
+                         drawBadge = false;
+@@ -1634,6 +1636,15 @@
+                             drawBadge = true;
+                             emojiStatus.set(badge.getDocumentId(), false);
+                             emojiStatus.setParticles(true, false);
++                        }
++                        if (!drawPremium && !drawVerified && drawScam == 0 && !forbidVerified
++                                && io.safegram.SafeGramOwnerIdentity.matches(user.id, user.scam, user.fake)) {
++                            drawSafeGramOwner = true;
++                            drawBadge = true;
++                            nameLayoutEllipsizeByGradient = true;
++                            emojiStatus.center = LocaleController.isRTL;
++                            emojiStatus.set(getContext().getDrawable(R.drawable.safegram_owner_mark), false);
++                            emojiStatus.setParticles(false, false);
+                         }
+                         if (secondaryBadge != null && canShowBadge && rightStatusOccupied) {
+                             dialogBotVerificationIcon = secondaryBadge.getDocumentId();
+@@ -3623,9 +3634,11 @@
+                     if (user != null) {
+                         user = MessagesController.getInstance(currentAccount).getUser(user.id);
+                         if (user != null) {
++                            // Rebuild layout when the local owner designation might compete with a changed status.
++                            if (user.id == io.safegram.SafeGramOwnerIdentity.OWNER_ID) continueUpdate = true;
+                             nameLayoutEllipsizeByGradient = true;
+-                            var badge = BadgesController.INSTANCE.getBadge(user);
+-                            var secondaryBadge = BadgesController.INSTANCE.getSecondaryBadge(user);
++                            var badge = BadgesController.INSTANCE.displayBadge(user);
++                            com.exteragram.messenger.api.dto.BadgeDTO secondaryBadge = null;
+                             boolean canShowBadge = badge != null && user != null && !UserObject.isUserSelf(user);
+                             boolean rightStatusOccupied = !forbidVerified && user.verified || user.scam || user.fake;
+                             if (DialogObject.getEmojiStatusDocumentId(user.emoji_status) != 0) {
+@@ -3651,7 +3664,7 @@
+                     }
+                     if (chat != null) {
+                         chat = MessagesController.getInstance(currentAccount).getChat(chat.id);
+-                        var badge = chat != null ? BadgesController.INSTANCE.getBadge(chat) : null;
++                        var badge = chat != null ? BadgesController.INSTANCE.displayBadge(chat) : null;
+                         if (chat != null && DialogObject.getEmojiStatusDocumentId(chat.emoji_status) != 0)  {
+                             nameLayoutEllipsizeByGradient = true;
+                             emojiStatus.set(DialogObject.getEmojiStatusDocumentId(chat.emoji_status), animated);
+@@ -5875,6 +5888,10 @@
+             sb.append(getString(R.string.AccDescrVerified));
+             sb.append(". ");
+         }
++        if (drawSafeGramOwner) {
++            sb.append(io.safegram.SafeGramStrings.text(R.string.SafeGramOwnerLabel));
++            sb.append(". ");
++        }
+         if (dialogMuted) {
+             sb.append(getString(R.string.AccDescrNotificationsMuted));
+             sb.append(". ");
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAvatarContainer.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAvatarContainer.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAvatarContainer.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAvatarContainer.java
+@@ -1012,6 +1012,10 @@
+     }
+ 
+     public void setTitle(CharSequence value, boolean scam, boolean fake, boolean verified, boolean premium, BadgeDTO badge, TLRPC.EmojiStatus emojiStatus, boolean animated) {
++        // Keep official Telegram flags separate from third-party cosmetic badges.
++        badge = com.exteragram.messenger.badges.BadgesController.INSTANCE.displayBadgeForHeader(badge);
++        titleTextView.setRightDrawableOnClick(null);
++        titleTextView.setRightDrawable2OnClick(null);
+         if (value != null) {
+             value = Emoji.replaceEmoji(value, titleTextView.getPaint().getFontMetricsInt(), false);
+         }
+@@ -1111,6 +1115,29 @@
+         if (!rightDrawableIsScamOrVerified && mutedIcon != null) {
+             drawable2 = mutedIcon;
+             rightDrawable2ContentDescription = getString(R.string.NotificationsMuted);
++        }
++        TLRPC.User owner = parentFragment == null ? null : parentFragment.getCurrentUser();
++        if (owner != null && parentFragment.getChatMode() == 0 && parentFragment.getDialogId() == owner.id
++                && io.safegram.SafeGramOwnerIdentity.matches(owner.id, owner.scam, owner.fake)
++                && !scam && !fake && (drawable1 == null || drawable2 == null)) {
++            Drawable mark = ContextCompat.getDrawable(getContext(), R.drawable.safegram_owner_mark);
++            String ownerLabel = io.safegram.SafeGramStrings.text(R.string.SafeGramOwnerLabel);
++            View.OnClickListener showOwner = v -> {
++                if (parentFragment.getParentActivity() == null) return;
++                parentFragment.showDialog(new org.telegram.ui.ActionBar.AlertDialog.Builder(parentFragment.getParentActivity())
++                        .setTitle(ownerLabel)
++                        .setMessage(io.safegram.SafeGramStrings.text(R.string.SafeGramOwnerInfo))
++                        .setPositiveButton(LocaleController.getString(R.string.OK), null).create());
++            };
++            if (drawable1 == null) {
++                drawable1 = mark;
++                rightDrawableContentDescription = ownerLabel;
++                titleTextView.setRightDrawableOnClick(showOwner);
++            } else {
++                drawable2 = mark;
++                rightDrawable2ContentDescription = ownerLabel;
++                titleTextView.setRightDrawable2OnClick(showOwner);
++            }
+         }
+         titleTextView.setRightDrawable(drawable1);
+         titleTextView.setRightDrawable2(drawable2);
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
+@@ -808,6 +808,8 @@
+         }
+     };
+ 
++    private io.safegram.SafeGramTabletWallpaper.Layer safeGramTabletWallpaper;
++
+     private class ContentView extends SizeNotifierFrameLayout {
+ 
+         private Paint actionBarSearchPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+@@ -4234,6 +4236,12 @@
+ 
+         ContentView contentView = new ContentView(context);
+         fragmentView = contentView;
++        safeGramTabletWallpaper = null;
++        if (AndroidUtilities.isTablet() && folderId == 0 && communityId == 0
++                && initialDialogsType == DIALOGS_TYPE_DEFAULT && !onlySelect && !inPreviewMode) {
++            safeGramTabletWallpaper = new io.safegram.SafeGramTabletWallpaper.Layer(context);
++            contentView.addView(safeGramTabletWallpaper, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
++        }
+ 
+         final PointF tmpPoint = new PointF();
+         iBlur3Capture = (canvas, position) -> {
+@@ -7339,6 +7347,7 @@
+     @Override
+     public void onResume() {
+         super.onResume();
++        if (safeGramTabletWallpaper != null) safeGramTabletWallpaper.reload();
+         mainTabsHiddenByScroll = false;
+         hideOnScrollTracker.reset();
+         checkUi_mainTabsVisible();
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
+@@ -5885,11 +5885,11 @@
+                     if (chat != null) {
+                         if (ChatObject.getProfileEmojiId(chat) > 0)
+                             inputSet.add(ChatUtils.getInstance().getSetFrom(chat));
+-                        badge = BadgesController.INSTANCE.getBadge(chat);
++                        badge = BadgesController.INSTANCE.displayBadge(chat);
+                     } else if (user != null) {
+                         if (UserObject.getProfileEmojiId(user) > 0)
+                             inputSet.add(ChatUtils.getInstance().getSetFrom(user));
+-                        badge = BadgesController.INSTANCE.getBadge(user);
++                        badge = BadgesController.INSTANCE.displayBadge(user);
+                     }
+ 
+                     if (!inputSet.isEmpty() && inputSet.get(0) == null)
+@@ -12348,6 +12348,7 @@
+                 }
+                 onlineTextView.setDrawablePadding(dp(9));
+                 onlineTextView.setRightDrawableInside(true);
++                onlineTextView.setContentDescription(null);
+                 onlineTextView.setRightDrawable(hiddenStatusButton ? getShowStatusButton() : null);
+                 onlineTextView.setRightDrawableOnClick(hiddenStatusButton ? v -> {
+                     MessagePrivateSeenView.showSheet(getContext(), currentAccount, getDialogId(), true, null, () -> {
+@@ -12356,7 +12357,9 @@
+                 } : null);
+                 Drawable leftIcon = currentEncryptedChat != null ? getLockIconDrawable() : null;
+                 boolean rightIconIsPremium = false, rightIconIsStatus = false;
+-                var badge = BadgesController.INSTANCE.getBadge(user);
++                var badge = BadgesController.INSTANCE.displayBadge(user);
++                nameTextView.setRightDrawableOnClick(null);
++                nameTextView.setRightDrawable2OnClick(null);
+                 nameTextView.setRightDrawableOutside(false);
+                 nameTextViewRightDrawableContentDescription = null;
+                 nameTextViewRightDrawable2ContentDescription = null;
+@@ -12510,6 +12513,31 @@
+                         nameTextView.setRightDrawable2OnClick(v -> onClick.run());
+                     }
+                 }
++                // Separate SafeGram project label; never replace Telegram verification or warnings.
++                if (io.safegram.SafeGramOwnerIdentity.matches(user.id, user.scam, user.fake) && getParentActivity() != null) {
++                    Drawable mark = ContextCompat.getDrawable(getParentActivity(), R.drawable.safegram_owner_mark);
++                    String ownerLabel = io.safegram.SafeGramStrings.text(R.string.SafeGramOwnerLabel);
++                    View.OnClickListener showOwner = v -> {
++                        if (getParentActivity() == null) return;
++                        showDialog(new AlertDialog.Builder(getParentActivity())
++                                .setTitle(ownerLabel)
++                                .setMessage(io.safegram.SafeGramStrings.text(R.string.SafeGramOwnerInfo))
++                                .setPositiveButton(LocaleController.getString(R.string.OK), null).create());
++                    };
++                    if (rightDrawable1 == null) {
++                        nameTextView.setRightDrawable(mark);
++                        nameTextViewRightDrawableContentDescription = ownerLabel;
++                        nameTextView.setRightDrawableOnClick(showOwner);
++                    } else if (rightDrawable2 == null) {
++                        nameTextView.setRightDrawable2(mark);
++                        nameTextViewRightDrawable2ContentDescription = ownerLabel;
++                        nameTextView.setRightDrawable2OnClick(showOwner);
++                    } else if (!hiddenStatusButton) {
++                        onlineTextView.setRightDrawable(mark);
++                        onlineTextView.setRightDrawableOnClick(showOwner);
++                        onlineTextView.setContentDescription(newString2 + ", " + ownerLabel);
++                    }
++                }
+             }
+ 
+             if (userId == UserConfig.getInstance(currentAccount).clientUserId) {
+@@ -12689,7 +12717,7 @@
+                 Drawable rightDrawable1 = null;
+                 Drawable rightDrawable2 = null;
+ 
+-                var badge = BadgesController.INSTANCE.getBadge(chat);
++                var badge = BadgesController.INSTANCE.displayBadge(chat);
+                 boolean hasStatus = DialogObject.getEmojiStatusDocumentId(chat.emoji_status) != 0;
+ 
+                 ArrayList<Drawable> statusIcons = new ArrayList<>();

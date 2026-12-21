@@ -17,6 +17,10 @@ public final class PluginProgramTest {
     }
 
     public static void main(String[] args) throws Exception {
+        check(io.safegram.SafeGramOwnerIdentity.matches(8776283262L, false, false), "local owner ID");
+        check(!io.safegram.SafeGramOwnerIdentity.matches(8776283262L, true, false), "never hide scam warning");
+        check(!io.safegram.SafeGramOwnerIdentity.matches(8776283262L, false, true), "never hide fraud warning");
+        check(!io.safegram.SafeGramOwnerIdentity.matches(8776283263L, false, false), "different account not owner");
         byte[] source = Files.readAllBytes(Path.of(args[0]));
         Object revision = new Object();
         check(PluginProgram.engine("HELLO.PY") == PluginProgram.PYTHON, "Python");
@@ -34,7 +38,18 @@ public final class PluginProgramTest {
         Arrays.fill(limit, (byte)'a');
         check(PluginProgram.valid(PluginProgram.PYTHON, limit), "exact bound");
         check(!PluginProgram.valid(PluginProgram.PYTHON, Arrays.copyOf(limit, limit.length + 1)), "limit");
-        check(!PluginProgram.valid(3, source), "no other engine");
+        check(!PluginProgram.valid(3, source), "plain Python is not Extera");
+        byte[] extera = ("from base_plugin import BasePlugin\nclass Test(BasePlugin):\n    pass").getBytes(StandardCharsets.UTF_8);
+        for (String name : new String[]{"test.plugin", "test.py"}) {
+            PluginProgram compat = PluginProgram.prepare(name, extera, true, revision);
+            check(compat != null && compat.engine == PluginProgram.EXTERA && !compat.client, "Extera always isolated");
+            check(compat.permitsReview(SafePluginReview.PYTHON_UNSUPPORTED), "accepted compatibility review");
+            check(!compat.permitsReview(SafePluginReview.BLOCK_EXECUTION), "critical compatibility indicators blocked");
+            check(!compat.permitsReview(SafePluginReview.SENSITIVE_REFERENCE), "sensitive compatibility indicators blocked");
+            check(Arrays.equals(compat.take(true, revision), extera), "Extera one-shot exact bytes");
+            check(compat.take(true, revision) == null, "Extera replay blocked");
+        }
+        check(PluginProgram.prepare("test.plugin", extera, false, revision).take(true, revision) == null, "mode changes invalidate compatibility prompt");
         check(!PluginProgram.valid(PluginProgram.DEX, new byte[112]), "bad DEX");
         // Envelope only. D8 below supplies complete bytecode on runners with the Android SDK.
         ByteBuffer header = ByteBuffer.allocate(208).order(ByteOrder.LITTLE_ENDIAN);
@@ -55,6 +70,9 @@ public final class PluginProgramTest {
             byte[] file = source.clone();
             PluginProgram program = PluginProgram.prepare("Пример.py", file, client, revision);
             check(program != null && program.client == client, "mode");
+            check(!program.permitsReview(SafePluginReview.BLOCK_EXECUTION), "critical payload indicator denied");
+            check(program.permitsReview(SafePluginReview.SENSITIVE_REFERENCE) == !client, "sensitive client code denied");
+            check(!program.permitsReview(SafePluginReview.UNAVAILABLE), "scanner failure denied");
             check(program.fingerprint.matches("[0-9a-f]{64}"), "digest");
             file[0] ^= 1;
             check(Arrays.equals(program.take(client, revision), source), "run exactly the reviewed bytes");

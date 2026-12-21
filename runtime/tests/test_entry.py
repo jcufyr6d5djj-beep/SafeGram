@@ -5,7 +5,7 @@ import unittest
 
 root = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "python"))
-from safegram_entry import run
+from safegram_entry import run, run_extera
 
 
 class ScriptTests(unittest.TestCase):
@@ -28,6 +28,23 @@ class ScriptTests(unittest.TestCase):
         run("flag = 17")
         with self.assertRaises(NameError):
             run("print(flag)")
+
+    def test_extera(self):
+        example = (root.parent / "examples/Local-Settings.plugin").read_text(encoding="utf-8")
+        result = run_extera(example)
+        self.assertIn("Включено · вкл", result)
+        self.assertIn("Стиль · Тёмный", result)
+        self.assertNotIn("Плагин не применён", result)
+        for source in (
+            "import os\n" + example,
+            example.replace("self.log(", "self.hook_all_methods("),
+            example.replace("self.log(", "self.get_private_field("),
+            example.replace("default=1", "default=200"),
+            example + "\nprint('outside')",
+            example.replace("self.log(", "self.__class__("),
+        ):
+            self.assertTrue(run_extera(source).startswith("Плагин не применён"), source)
+        self.assertTrue(run_extera("a" * 131073).startswith("Файл слишком большой"))
 
     def test_failure(self):
         saved = sys.stdout, sys.stderr

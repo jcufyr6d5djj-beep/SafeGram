@@ -22,7 +22,7 @@ T symbol(void *lib, const char *name) {
     return reinterpret_cast<T>(dlsym(lib, name));
 }
 
-jbyteArray run(JNIEnv *env, const std::string &path, const std::string &source) {
+jbyteArray run(JNIEnv *env, const std::string &path, const std::string &source, bool extera) {
     void *lib = dlopen(SAFEGRAM_PYTHON_LIB, RTLD_NOW | RTLD_LOCAL);
     if (!lib) return nullptr;
     auto initialized = symbol<int (*)()>(lib, "Py_IsInitialized");
@@ -46,7 +46,7 @@ jbyteArray run(JNIEnv *env, const std::string &path, const std::string &source) 
     init(0);
     PyObject *entry = importModule("safegram_entry");
     if (!entry) return nullptr;
-    PyObject *result = call(entry, "run", "s", source.c_str());
+    PyObject *result = call(entry, extera ? "run_extera" : "run", "s", source.c_str());
     if (!result) return nullptr;
     Size length = 0;
     const char *bytes = utf8(result, &length);
@@ -61,7 +61,7 @@ jbyteArray run(JNIEnv *env, const std::string &path, const std::string &source) 
 }  // namespace
 
 extern "C" JNIEXPORT jbyteArray JNICALL
-Java_io_safegram_plugins_IsolatedPython_execute(JNIEnv *env, jclass, jstring apk, jbyteArray data) {
+Java_io_safegram_plugins_IsolatedPython_execute(JNIEnv *env, jclass, jstring apk, jbyteArray data, jboolean extera) {
     if (!apk || !data) return nullptr;
     const jsize n = env->GetArrayLength(data);
     if (n <= 0 || n > 128 * 1024) return nullptr;
@@ -72,5 +72,5 @@ Java_io_safegram_plugins_IsolatedPython_execute(JNIEnv *env, jclass, jstring apk
     if (!name) return nullptr;
     std::string path(name);
     env->ReleaseStringUTFChars(apk, name);
-    return run(env, path + "/assets/safegram_python", source);
+    return run(env, path + "/assets/safegram_python", source, extera == JNI_TRUE);
 }

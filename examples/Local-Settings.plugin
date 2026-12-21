@@ -1,0 +1,19 @@
+from base_plugin import BasePlugin
+from ui.settings import Header, Switch, Selector, Text
+
+__id__ = "safegram_local_settings"
+__name__ = "Локальный пример"
+__version__ = "1.0"
+
+class LocalSettings(BasePlugin):
+    def on_plugin_load(self):
+        self.set_setting("enabled", True)
+        self.log("Проверка совместимости выполнена")
+
+    def create_settings(self):
+        return [
+            Header(text="Локальные настройки"),
+            Switch(key="enabled", text="Включено", default=False),
+            Selector(key="style", text="Стиль", items=["Светлый", "Тёмный"], default=1),
+            Text(text="Это предпросмотр; настройки клиента не меняются"),
+        ]

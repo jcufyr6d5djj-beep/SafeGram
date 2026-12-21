@@ -25,3 +25,4 @@ g++ -std=c++17 -fPIC -shared -Wall -Wextra -Werror -I"$JAVA_HOME/include" -I"$JA
     -DSAFEGRAM_PYTHON_LIB="\"$lib\"" "$root/jni/safegram_python.cpp" -ldl -o "$out/libsafegram_python.so"
 javac -d "$out" "$root/java/io/safegram/plugins/IsolatedPython.java" "$root/tests/PythonBridgeTest.java"
 LD_LIBRARY_PATH="$libdir:${LD_LIBRARY_PATH:-}" java -cp "$out" -Djava.library.path="$out" io.safegram.plugins.PythonBridgeTest "$out/app.apk"
+LD_LIBRARY_PATH="$libdir:${LD_LIBRARY_PATH:-}" java -cp "$out" -Djava.library.path="$out" io.safegram.plugins.PythonBridgeTest "$out/app.apk" extera

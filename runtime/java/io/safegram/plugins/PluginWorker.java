@@ -51,8 +51,8 @@ public class PluginWorker extends Service {
     private void execute(int engine, byte[] data, IPluginOutput callback) {
         String result = null;
         try {
-            if (PluginProgram.valid(engine, data)) {
-                result = engine == PluginProgram.PYTHON ? python(data) : dex(data);
+            if (PluginProgram.valid(engine, data) && !(client && engine == PluginProgram.EXTERA)) {
+                result = engine == PluginProgram.DEX ? dex(data) : python(data, engine == PluginProgram.EXTERA);
             }
             if (result != null && result.length() > PluginProgram.MAX_OUTPUT) {
                 result = result.substring(0, PluginProgram.MAX_OUTPUT);
@@ -66,8 +66,9 @@ public class PluginWorker extends Service {
         main.postDelayed(this::exit, 1000);
     }
 
-    private String python(byte[] data) {
-        if (!client) return IsolatedPython.run(getApplicationInfo().sourceDir, data);
+    private String python(byte[] data, boolean extera) {
+        if (!client) return IsolatedPython.run(getApplicationInfo().sourceDir, data, extera);
+        if (extera) return null;
         Python.start(new AndroidPlatform(this));
         return Python.getInstance().getModule("safegram_entry")
                 .callAttr("run", new String(data, StandardCharsets.UTF_8), getApplicationContext()).toString();

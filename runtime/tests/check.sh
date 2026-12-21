@@ -7,7 +7,7 @@ out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 p="$src/java/io/safegram/plugins"
 javac -d "$out" "$p"/{PluginProgram,SafeDexEnvelope,SafeVisualPolicy,SafePluginReview,SafeHookPolicy,SafeAbilityPolicy,SafeDraftTools,SafeVisualCapabilities}.java \
-    "$root/runtime/tests/PluginProgramTest.java"
+    "$src/java/io/safegram/SafeGramOwnerIdentity.java" "$root/runtime/tests/PluginProgramTest.java"
 args=("$root/examples/Hello.py")
 if [[ -n "${ANDROID_HOME:-}" && -x "$ANDROID_HOME/build-tools/36.0.0/d8" && -f "$ANDROID_HOME/platforms/android-36/android.jar" ]]; then
     android="$ANDROID_HOME/platforms/android-36/android.jar"

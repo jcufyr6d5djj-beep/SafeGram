@@ -51,15 +51,17 @@ public final class PluginLauncher implements ServiceConnection {
     public static void confirm(BaseFragment fragment, PluginProgram program, long review, Runnable save) {
         Activity activity = fragment.getParentActivity();
         if (activity == null || Build.VERSION.SDK_INT < 28 || active != null) return;
+        if (!canLaunch(program, review)) return;
         PluginLauncher run = new PluginLauncher(fragment, activity, program);
         if (!run.current()) return;
-        String warning = text(program.client ? R.string.SafeGramRunClientWarning : R.string.SafeGramRunIsolatedWarning);
+        String warning = text(program.engine == PluginProgram.EXTERA ? R.string.SafeGramExteraWarning
+                : program.client ? R.string.SafeGramRunClientWarning : R.string.SafeGramRunIsolatedWarning);
         if (review == SafePluginReview.BLOCK_EXECUTION || review == SafePluginReview.SENSITIVE_REFERENCE) {
             warning += "\n\n" + text(R.string.SafeGramRunSensitive);
         }
         String details = SafeGramStrings.format(R.string.SafeGramRunFile, program.name, program.fingerprint);
         AlertDialog.Builder builder = new AlertDialog.Builder(activity)
-                .setTitle(program.engine == PluginProgram.PYTHON ? "Python" : "DEX")
+                .setTitle(program.engine == PluginProgram.EXTERA ? "exteraGram" : program.engine == PluginProgram.PYTHON ? "Python" : "DEX")
                 .setMessage(warning + "\n\n" + details)
                 .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
                 .setPositiveButton(text(program.client ? R.string.SafeGramRunClient : R.string.SafeGramRunOnce),
@@ -73,6 +75,10 @@ public final class PluginLauncher implements ServiceConnection {
         if (fragment.showDialog(prompt) != null) {
             prompt.getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
         }
+    }
+
+    public static boolean canLaunch(PluginProgram program, long review) {
+        return program != null && program.permitsReview(review);
     }
 
     private boolean current() {
