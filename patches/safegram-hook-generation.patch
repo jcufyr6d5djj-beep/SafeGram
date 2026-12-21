@@ -1,0 +1,495 @@
+diff --git a/Tools/safegram/hook-generation-test/SafeHookSnapshotTest.java b/Tools/safegram/hook-generation-test/SafeHookSnapshotTest.java
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/hook-generation-test/SafeHookSnapshotTest.java
+@@ -0,0 +1,99 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins;
++
++import android.content.Context;
++import io.safegram.plugins.SafeHookPolicy.Event;
++import io.safegram.plugins.SafeHookUi.HookSnapshot;
++import java.nio.charset.StandardCharsets;
++import java.util.concurrent.CountDownLatch;
++import java.util.concurrent.atomic.AtomicInteger;
++import java.util.concurrent.atomic.AtomicReference;
++
++public final class SafeHookSnapshotTest {
++    private static int checks;
++
++    private static void check(boolean ok, String message) {
++        checks++;
++        if (!ok) throw new AssertionError(message);
++    }
++
++    private static long review(String keys) {
++        return SafeHookPolicy.review(("safegram-hooks-v1\n" + keys).getBytes(StandardCharsets.US_ASCII));
++    }
++
++    public static void main(String[] ignored) throws Exception {
++        Context app = new Context(), otherApp = new Context();
++        long chats = review("open_chats=hint\n");
++        long forBoth = review("open_chats=hint\ndraft_preview=trim\n");
++        check(SafeHookPolicy.isReview(chats) && SafeHookPolicy.isReview(forBoth), "real hook policy review");
++
++        HookSnapshot empty = SafeHookUi.snapshot(app);
++        check(empty.isCurrent(app) && empty.configured == 0 && empty.enabled == 0, "empty snapshot");
++        check(!empty.setAllEnabled(app, true) && !empty.remove(app), "empty cannot grant or remove");
++        check(!empty.replace(otherApp, chats) && !empty.isCurrent(otherApp), "token cannot cross app context");
++        check(!empty.replace(app, SafeHookPolicy.INVALID), "reject invalid review");
++        check(empty.replace(app, chats), "initial install");
++        check(!empty.replace(app, forBoth), "stale import cannot replace existing pack");
++
++        HookSnapshot first = SafeHookUi.snapshot(app);
++        check(first.configured == Event.CHATS.bit && first.enabled == 0 && !first.isEnabled(app, Event.CHATS),
++                "configured capability is not automatically enabled");
++        check(!first.setEnabled(app, Event.DRAFT_TRIM, true) && !first.setEnabled(app, null, true),
++                "undeclared and unsupported events cannot be granted");
++        check(first.replace(app, chats), "byte-identical replacement still installs");
++        check(!first.setAllEnabled(app, true) && !first.remove(app), "same-mask replacement invalidates old controls");
++        HookSnapshot sameMask = SafeHookUi.snapshot(app);
++        check(sameMask.setAllEnabled(app, true), "explicit grant currently configured hooks");
++        check(!sameMask.setEnabled(app, Event.CHATS, false) && !sameMask.setAllEnabled(app, false),
++                "stale toggle and stale revoke cannot override a newer grant");
++
++        HookSnapshot granted = SafeHookUi.snapshot(app);
++        check(granted.isEnabled(app, Event.CHATS) && !granted.isEnabled(app, Event.DRAFT_TRIM), "exact snapshot grant");
++        check(granted.setAllEnabled(app, false), "revoke without deleting pack");
++        HookSnapshot declined = SafeHookUi.snapshot(app);
++        check(declined.configured == Event.CHATS.bit && declined.enabled == 0, "revoke retains declaration");
++        check(declined.setEnabled(app, Event.CHATS, true), "grant after revocation");
++        check(!granted.isEnabled(app, Event.CHATS) && !granted.replace(app, forBoth),
++                "revoke-regrant ABA defeats old confirmation");
++
++        HookSnapshot oldRemoval = SafeHookUi.snapshot(app);
++        check(oldRemoval.remove(app), "fresh removal");
++        check(SafeHookUi.snapshot(app).replace(app, forBoth), "new installation");
++        check(!oldRemoval.remove(app) && (SafeHookUi.configured(app) & Event.DRAFT_TRIM.bit) != 0,
++                "remove/reinstall invalidates old remove");
++        HookSnapshot neither = SafeHookUi.snapshot(app);
++        check(neither.setEnabled(app, Event.DRAFT_TRIM, true), "specific authorized hook can be enabled");
++        HookSnapshot trim = SafeHookUi.snapshot(app);
++        check(trim.isEnabled(app, Event.DRAFT_TRIM) && !trim.isEnabled(app, Event.CHATS), "specific toggle not bulk");
++        check(!trim.setEnabled(app, Event.DRAFT_TRIM, true) && trim.isCurrent(app), "no-op does not rotate revision");
++
++        // Verify snapshots also fail closed if local preference values are unexpectedly different.
++        app.getSharedPreferences("safegram_hooks", Context.MODE_PRIVATE).edit()
++                .putLong("enabled", Event.CHATS.bit).apply();
++        check(!trim.isCurrent(app) && !trim.setAllEnabled(app, true), "outside value change does not get accepted");
++        HookSnapshot both = SafeHookUi.snapshot(app);
++        check(both.isCurrent(app), "current after external preference read");
++        CountDownLatch start = new CountDownLatch(1);
++        AtomicInteger writes = new AtomicInteger();
++        AtomicReference<Throwable> failure = new AtomicReference<>();
++        Thread grant = new Thread(() -> compete(start, writes, failure, () -> both.setAllEnabled(app, true)));
++        Thread replace = new Thread(() -> compete(start, writes, failure, () -> both.replace(app, chats)));
++        grant.start();
++        replace.start();
++        start.countDown();
++        grant.join();
++        replace.join();
++        if (failure.get() != null) throw new AssertionError(failure.get());
++        check(writes.get() == 1, "generation check and storage write are indivisible");
++        check(SafeHookUi.snapshot(app).isCurrent(app), "fresh reader after race");
++        System.out.println("SafeGram screen hook snapshot: " + checks + " checks passed");
++    }
++
++    private static void compete(CountDownLatch start, AtomicInteger writes, AtomicReference<Throwable> failure,
++                                java.util.function.BooleanSupplier operation) {
++        try {
++            start.await();
++            if (operation.getAsBoolean()) writes.incrementAndGet();
++        } catch (Throwable error) { failure.compareAndSet(null, error); }
++    }
++}
+diff --git a/Tools/safegram/hook-generation-test/check.sh b/Tools/safegram/hook-generation-test/check.sh
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/hook-generation-test/check.sh
+@@ -0,0 +1,13 @@
++#!/usr/bin/env bash
++# SPDX-License-Identifier: GPL-3.0-or-later
++set -eu
++here=$(cd "$(dirname "$0")" && pwd)
++root=$(cd "$here/../../.." && pwd)
++src="$root/TMessagesProj/src/main/java/io/safegram/plugins"
++out=$(mktemp -d)
++trap 'rm -rf -- "$out"' EXIT
++python3 "$here/stubs.py" "$src/SafeHookUi.java" "$out/stubs"
++if command -v javac >/dev/null; then compiler=(javac); else compiler=(java -m jdk.compiler/com.sun.tools.javac.Main); fi
++"${compiler[@]}" -encoding UTF-8 -d "$out" $(find "$out/stubs" -name '*.java' | sort) \
++    "$src/SafeHookPolicy.java" "$src/SafeHookUi.java" "$here/SafeHookSnapshotTest.java"
++java -cp "$out" io.safegram.plugins.SafeHookSnapshotTest
+diff --git a/Tools/safegram/hook-generation-test/stubs.py b/Tools/safegram/hook-generation-test/stubs.py
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/hook-generation-test/stubs.py
+@@ -0,0 +1,74 @@
++# SPDX-License-Identifier: GPL-3.0-or-later
++"""Minimal local JVM substitutes for Android prefs and unused UI symbols."""
++from pathlib import Path
++import re
++import sys
++
++java = Path(sys.argv[1]).read_text(encoding="utf-8")
++destination = Path(sys.argv[2])
++stubs = {
++    "android/content/Context.java": """
++package android.content;
++public class Context {
++    public static final int MODE_PRIVATE = 0;
++    private final java.util.Map<String, SharedPreferences> files = new java.util.HashMap<>();
++    public Context getApplicationContext() { return this; }
++    public SharedPreferences getSharedPreferences(String name, int mode) {
++        return files.computeIfAbsent(name, ignored -> new SharedPreferences());
++    }
++}
++""",
++    "android/content/SharedPreferences.java": """
++package android.content;
++public class SharedPreferences {
++    private final java.util.Map<String,Object> values = new java.util.HashMap<>();
++    public long getLong(String key,long defaultValue) { return (Long) values.getOrDefault(key, defaultValue); }
++    public int getInt(String key,int defaultValue) { return (Integer) values.getOrDefault(key, defaultValue); }
++    public Editor edit() { return new Editor(); }
++    public class Editor {
++        private final java.util.Map<String,Object> writes = new java.util.HashMap<>();
++        public Editor putLong(String key,long value) { writes.put(key,value); return this; }
++        public Editor remove(String key) { writes.put(key,null); return this; }
++        public void apply() {
++            writes.forEach((key,value) -> { if (value == null) values.remove(key); else values.put(key,value); });
++        }
++    }
++}
++""",
++    "android/os/SystemClock.java": """
++package android.os;
++public final class SystemClock { public static long elapsedRealtime() { return 0; } }
++""",
++    "org/telegram/ui/ActionBar/BaseFragment.java": """
++package org.telegram.ui.ActionBar;
++public class BaseFragment {
++    public Object getVisibleDialog() { return null; }
++    public View getFragmentView() { return null; }
++    public android.content.Context getParentActivity() { return null; }
++    public static class View { public boolean isShown() { return false; } }
++}
++""",
++    "org/telegram/ui/Components/BulletinFactory.java": """
++package org.telegram.ui.Components;
++import org.telegram.ui.ActionBar.BaseFragment;
++public class BulletinFactory {
++    public static boolean canShowBulletin(BaseFragment fragment) { return false; }
++    public static BulletinFactory of(BaseFragment fragment) { return new BulletinFactory(); }
++    public BulletinFactory createSimpleBulletin(int icon, String text, int style) { return this; }
++    public void show() {}
++}
++""",
++    "io/safegram/SafeGramStrings.java": """
++package io.safegram;
++public final class SafeGramStrings { public static String text(int key) { return ""; } }
++""",
++}
++ids = sorted(set(re.findall(r"R\.string\.([A-Za-z0-9_]+)", java)))
++stubs["org/telegram/messenger/R.java"] = (
++    "package org.telegram.messenger; public final class R { public static class raw { public static int info; }"
++    "public static class string {" + "".join(f"public static int {key};" for key in ids) + "} }"
++)
++for name, text in stubs.items():
++    path = destination / name
++    path.parent.mkdir(parents=True, exist_ok=True)
++    path.write_text(text, encoding="utf-8")
+diff --git a/TMessagesProj/src/main/res/values/safegram_hook_generation.xml b/TMessagesProj/src/main/res/values/safegram_hook_generation.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_hook_generation.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramHookSelectionChanged">Screen hooks changed. Nothing was applied. Review them again.</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_hook_generation.xml b/TMessagesProj/src/main/res/values-ru/safegram_hook_generation.xml
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_hook_generation.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="SafeGramHookSelectionChanged">Хуки экранов изменились. Ничего не применено. Проверьте их заново.</string>
++</resources>
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java b/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java
+@@ -29,34 +29,94 @@
+         }
+     }
+ 
++    // Guarded by SafeHookUi.class. A byte-identical replacement is still a new installation.
++    private static Object revision = new Object();
++
+     public static long configured(Context context) {
+         return readMask(context, "configured") & SafeHookPolicy.ALL;
+     }
+ 
+-    public static long enabled(Context context) {
+-        long configured = configured(context);
++    public static synchronized long enabled(Context context) {
++        return readEnabled(context, configured(context));
++    }
++
++    private static long readEnabled(Context context, long configured) {
+         return SafeHookPolicy.approvedMask(configured, readMask(context, "enabled"));
+     }
+ 
+-    public static synchronized void install(Context context, long review) {
+-        long mask = SafeHookPolicy.fromReview(review);
+-        if (mask != 0) prefs(context).edit().putLong("configured", mask).putLong("enabled", 0).apply();
+-    }
+-
+-    public static synchronized void setEnabled(Context context, SafeHookPolicy.Event event, boolean value) {
+-        if ((configured(context) & event.bit) == 0) return;
+-        long mask = enabled(context);
+-        prefs(context).edit().putLong("enabled", value ? mask | event.bit : mask & ~event.bit).apply();
+-    }
+-
+-    public static synchronized void setAllEnabled(Context context, boolean value) {
+-        final long mask = configured(context);
+-        if (mask != 0) prefs(context).edit().putLong("enabled",
+-                SafeHookPolicy.approvedMask(mask, value ? SafeHookPolicy.ALL : 0)).apply();
+-    }
+-
+-    public static synchronized void remove(Context context) {
+-        prefs(context).edit().remove("configured").remove("enabled").apply();
++    /** Capture once when the corresponding row or confirmation is rendered. */
++    public static synchronized HookSnapshot snapshot(Context context) {
++        Context app = context.getApplicationContext();
++        long configured = configured(app);
++        return new HookSnapshot(app, revision, configured, readEnabled(app, configured));
++    }
++
++    public static final class HookSnapshot {
++        public final long configured, enabled;
++        private final Context app;
++        private final Object generation;
++
++        private HookSnapshot(Context app, Object generation, long configured, long enabled) {
++            this.app = app;
++            this.generation = generation;
++            this.configured = configured;
++            this.enabled = enabled;
++        }
++
++        private boolean current(Context context) {
++            if (context == null || context.getApplicationContext() != app || generation != revision) return false;
++            long live = SafeHookUi.configured(app);
++            return live == configured && readEnabled(app, live) == enabled;
++        }
++
++        public boolean isCurrent(Context context) {
++            synchronized (SafeHookUi.class) { return current(context); }
++        }
++
++        public boolean isEnabled(Context context, SafeHookPolicy.Event event) {
++            synchronized (SafeHookUi.class) {
++                return event != null && current(context) && (enabled & event.bit) != 0;
++            }
++        }
++
++        public boolean setEnabled(Context context, SafeHookPolicy.Event event, boolean value) {
++            synchronized (SafeHookUi.class) {
++                if (event == null || !current(context) || (configured & event.bit) == 0) return false;
++                return writeEnabled(value ? enabled | event.bit : enabled & ~event.bit);
++            }
++        }
++
++        public boolean setAllEnabled(Context context, boolean value) {
++            synchronized (SafeHookUi.class) {
++                return current(context) && writeEnabled(value ? configured : 0);
++            }
++        }
++
++        private boolean writeEnabled(long next) {
++            if (next == enabled) return false;
++            revision = new Object();
++            prefs(app).edit().putLong("enabled", next).apply();
++            return true;
++        }
++
++        public boolean remove(Context context) {
++            synchronized (SafeHookUi.class) {
++                if (!current(context) || configured == 0) return false;
++                revision = new Object();
++                prefs(app).edit().remove("configured").remove("enabled").apply();
++                return true;
++            }
++        }
++
++        public boolean replace(Context context, long review) {
++            synchronized (SafeHookUi.class) {
++                long mask = SafeHookPolicy.fromReview(review);
++                if (mask == 0 || !current(context)) return false;
++                revision = new Object();
++                prefs(app).edit().putLong("configured", mask).putLong("enabled", 0).apply();
++                return true;
++            }
++        }
+     }
+ 
+     public static int label(SafeHookPolicy.Event event) {
+diff --git a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -97,6 +97,12 @@
+     private var centerFilter = CenterFilter.ALL
+     private var expandedGroup = 0
+     private val packRows = java.util.IdentityHashMap<UItem, SafeAbilityGrants.PackSnapshot>()
++    private val hookRows = java.util.IdentityHashMap<UItem, SafeHookUi.HookSnapshot>()
++
++    private fun UItem.forHooks(snapshot: SafeHookUi.HookSnapshot): UItem {
++        hookRows[this] = snapshot
++        return this
++    }
+ 
+     private fun UItem.forPack(snapshot: SafeAbilityGrants.PackSnapshot): UItem {
+         packRows[this] = snapshot
+@@ -138,6 +144,7 @@
+ 
+     override fun fillItems(items: ArrayList<UItem>, adapter: UniversalAdapter) {
+         packRows.clear()
++        hookRows.clear()
+         presetHint(parentActivity, io.safegram.plugins.SafePluginEvents.Event.PLUGINS_VIEW)?.let {
+             items.add(UItem.asShadow(it))
+         }
+@@ -178,7 +185,8 @@
+         items.add(uButton(PreferenceItem.DRAFT_OUTLINE, safeString(R.string.SafeGramOutlineTitle), R.drawable.msg_discussion))
+         items.add(uButton(PreferenceItem.TEXT_WORKSHOP, safeString(R.string.SafeGramWorkshopTitle), R.drawable.msg_discussion))
+         parentActivity?.let { activity ->
+-            val screens = CenterPack(SafeHookUi.configured(activity), SafeHookUi.enabled(activity))
++            val hookSnapshot = SafeHookUi.snapshot(activity)
++            val screens = CenterPack(hookSnapshot.configured, hookSnapshot.enabled)
+             val snapshots = listOf(Group.DRAFT, Group.VISUAL).associateWith { SafeAbilityGrants.snapshot(activity, it) }
+             val packs = snapshots.mapValues { (_, pack) -> CenterPack(pack.requested, pack.enabled) }
+             val total = screens.totalCount + packs.values.sumOf { it.totalCount }
+@@ -205,19 +213,19 @@
+                 for (event in SafeHookPolicy.Event.values()) {
+                     if ((visible and event.bit) != 0L) {
+                         items.add(uCheck(HOOK_ITEM_START + event.ordinal, safeString(SafeHookUi.label(event)),
+-                            (enabled and event.bit) != 0L, searchable = false))
++                            (enabled and event.bit) != 0L, searchable = false).forHooks(hookSnapshot))
+                     }
+                 }
+                 if (enabled != configured) {
+                     items.add(uButton(PreferenceItem.GRANT_HOOKS, safeString(R.string.SafeGramHooksGrantAll),
+-                        R.drawable.outline_shield_check, searchable = false))
++                        R.drawable.outline_shield_check, searchable = false).forHooks(hookSnapshot))
+                 }
+                 if (enabled != 0L) {
+                     items.add(uButton(PreferenceItem.REVOKE_HOOKS, safeString(R.string.SafeGramHooksRevokeAll),
+-                        R.drawable.outline_shield_check, searchable = false))
++                        R.drawable.outline_shield_check, searchable = false).forHooks(hookSnapshot))
+                 }
+                 items.add(uButton(PreferenceItem.REMOVE_HOOKS, safeString(R.string.SafeGramHooksRemove),
+-                    R.drawable.msg_delete, searchable = false))
++                    R.drawable.msg_delete, searchable = false).forHooks(hookSnapshot))
+                 }
+             }
+             for ((group, pack) in packs) {
+@@ -442,31 +450,38 @@
+         }
+         val event = SafeHookPolicy.Event.values().getOrNull(item.id - HOOK_ITEM_START)
+         if (event != null) {
+-            SafeHookUi.setEnabled(activity, event, (SafeHookUi.enabled(activity) and event.bit) == 0L)
+-            listView.adapter?.update(false)
++            val snapshot = hookRows[item]
++            if (snapshot == null || !snapshot.setEnabled(activity, event, snapshot.enabled and event.bit == 0L)) {
++                hooksChanged(this)
++            } else listView.adapter?.update(false)
+             return
+         }
+         if (item.id == PreferenceItem.GRANT_HOOKS.id) {
++            val snapshot = hookRows[item]
++            if (snapshot == null || !snapshot.isCurrent(activity)) {
++                hooksChanged(this)
++                return
++            }
+             showDialog(AlertDialog.Builder(activity)
+                 .setTitle(safeString(R.string.SafeGramHooksGrantAll))
+                 .setMessage(safeString(R.string.SafeGramHooksGrantBody))
+                 .setNegativeButton(getString(R.string.Cancel), null)
+                 .setPositiveButton(safeString(R.string.SafeGramHooksGrantAll)) { _, _ ->
+-                    if (parentActivity === activity && !activity.isFinishing) {
+-                        SafeHookUi.setAllEnabled(activity, true)
+-                        listView.adapter?.update(false)
++                    if (canConfirmHooks(this, activity)) {
++                        if (snapshot.setAllEnabled(activity, true)) listView.adapter?.update(false)
++                        else hooksChanged(this)
+                     }
+                 }.create())
+             return
+         }
+         if (item.id == PreferenceItem.REVOKE_HOOKS.id) {
+-            SafeHookUi.setAllEnabled(activity, false)
+-            listView.adapter?.update(false)
++            if (hookRows[item]?.setAllEnabled(activity, false) == true) listView.adapter?.update(false)
++            else hooksChanged(this)
+             return
+         }
+         if (item.id == PreferenceItem.REMOVE_HOOKS.id) {
+-            SafeHookUi.remove(activity)
+-            listView.adapter?.update(false)
++            if (hookRows[item]?.remove(activity) == true) listView.adapter?.update(false)
++            else hooksChanged(this)
+             return
+         }
+         if (item.id == PreferenceItem.WALLPAPER_PICK.id) {
+@@ -711,9 +726,23 @@
+             fragment.showDialog(builder.create())
+         }
+ 
+-        private fun importContext(activity: Activity, group: Group?, fromPinnedChannel: Boolean): String = buildString {
++        private fun canConfirmHooks(fragment: BaseFragment, activity: Activity): Boolean =
++            fragment.parentActivity === activity && !fragment.isPaused() && !fragment.isFinished &&
++                fragment.isLastFragment() && !activity.isFinishing && !activity.isDestroyed
++
++        private fun hooksChanged(fragment: BaseFragment) {
++            if (fragment is PluginsActivity) fragment.listView.adapter?.update(false)
++            if (BulletinFactory.canShowBulletin(fragment)) {
++                BulletinFactory.of(fragment).createSimpleBulletin(R.raw.info,
++                    safeString(R.string.SafeGramHookSelectionChanged), 2).show()
++            }
++        }
++
++        private fun importContext(
++            activity: Activity, group: Group?, fromPinnedChannel: Boolean, hookSnapshot: SafeHookUi.HookSnapshot? = null,
++        ): String = buildString {
+             if (fromPinnedChannel) append("\n\n").append(safeString(R.string.SafeGramChannelBadge))
+-            val hasOld = if (group == null) SafeHookUi.configured(activity) != 0L
++            val hasOld = if (group == null) hookSnapshot != null && hookSnapshot.configured != 0L
+                 else SafeAbilityGrants.configured(activity, group) != 0L
+             if (hasOld) append("\n\n").append(safeString(R.string.SafeGramPluginReplaceNote))
+         }
+@@ -753,16 +782,21 @@
+                 return
+             }
+             if (SafeHookPolicy.isReview(review)) {
++                val previous = SafeHookUi.snapshot(activity)
+                 val chosen = SafeHookPolicy.fromReview(review)
+                 val names = SafeHookPolicy.Event.values().filter { (it.bit and chosen) != 0L }
+                     .joinToString("\n") { "• " + safeString(SafeHookUi.label(it)) }
+                 fragment.showDialog(AlertDialog.Builder(activity)
+                     .setTitle(safeString(R.string.SafeGramHooksTitle))
+-                    .setMessage(safeString(R.string.SafeGramHooksConfirm) + importContext(activity, null, fromPinnedChannel) + "\n\n" + names)
++                    .setMessage(safeString(R.string.SafeGramHooksConfirm) +
++                        importContext(activity, null, fromPinnedChannel, previous) + "\n\n" + names)
+                     .setNegativeButton(getString(R.string.Cancel), null)
+                     .setPositiveButton(safeString(R.string.SafeGramHooksImportOff)) { _, _ ->
+-                        if (fragment.parentActivity === activity && !activity.isFinishing) {
+-                            SafeHookUi.install(activity, review)
++                        if (canConfirmHooks(fragment, activity)) {
++                            if (!previous.replace(activity, review)) {
++                                hooksChanged(fragment)
++                                return@setPositiveButton
++                            }
+                             if (receipt != null) SafePluginReceipts.remember(activity, receipt)
+                             if (fragment is PluginsActivity) fragment.listView.adapter?.update(false)
+                         }
