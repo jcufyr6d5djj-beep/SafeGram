@@ -1,0 +1,170 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageAudio.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageAudio.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageAudio.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageAudio.java
+@@ -32,6 +32,11 @@
+         this.cell = cell;
+     }
+ 
++    private int availableBubbleWidth(MessageObject messageObject, boolean drawAvatar) {
++        final int sideReserve = cell.isSideMenued ? ChatActivity.SIDE_MENU_WIDTH : drawAvatar ? 52 : 0;
++        return Math.max(0, cell.getAudioPaneWidth(messageObject) - dp(50 + sideReserve));
++    }
++
+     void setVoiceContent(MessageObject messageObject, boolean drawAvatar) {
+         cell.drawForwardedName = !cell.isRepliesChat;
+         cell.drawName = (
+@@ -41,12 +46,9 @@
+             messageObject.isImportedForward() && messageObject.messageOwner.fwd_from.from_id == null ||
+             cell.isSideMenuEnabled && !messageObject.isOutOwner() && (cell.isForum || cell.isMonoForum && cell.isAllChats)
+         );
+-        int maxWidth;
+-        if (AndroidUtilities.isTablet()) {
+-            cell.backgroundWidth = maxWidth = Math.min(AndroidUtilities.getMinTabletSide() - dp(50 + (cell.isSideMenued ? ChatActivity.SIDE_MENU_WIDTH : drawAvatar ? 52 : 0)), dp(270));
+-        } else {
+-            cell.backgroundWidth = maxWidth = Math.min(cell.getParentWidth() - dp(50 + (cell.isSideMenued ? ChatActivity.SIDE_MENU_WIDTH : drawAvatar ? 52 : 0)), dp(270));
+-        }
++        final int paneWidth = availableBubbleWidth(messageObject, drawAvatar);
++        final int maxWidth = Math.min(paneWidth, dp(270));
++        cell.backgroundWidth = maxWidth;
+         cell.createDocumentLayout(cell.backgroundWidth, messageObject);
+ 
+         cell.setMessageObjectInternal(messageObject);
+@@ -56,7 +58,7 @@
+             cell.namesOffset -= dp(1);
+         }
+         if (!cell.reactionsLayoutInBubble.isSmall) {
+-            cell.reactionsLayoutInBubble.measure(maxWidth - (messageObject.isOutOwner() ? dp(32) : dp(24)), Gravity.LEFT);
++            cell.reactionsLayoutInBubble.measure(Math.max(0, maxWidth - dp(messageObject.isOutOwner() ? 32 : 24)), Gravity.LEFT);
+             if (!cell.reactionsLayoutInBubble.isEmpty) {
+                 cell.reactionsLayoutInBubble.totalHeight = cell.reactionsLayoutInBubble.height;
+                 if (TextUtils.isEmpty(messageObject.caption)) {
+@@ -65,7 +67,7 @@
+                     cell.reactionsLayoutInBubble.totalHeight += dp(8);
+                 }
+                 if (cell.reactionsLayoutInBubble.width > cell.backgroundWidth) {
+-                    cell.backgroundWidth = cell.reactionsLayoutInBubble.width;
++                    cell.backgroundWidth = Math.min(paneWidth, cell.reactionsLayoutInBubble.width);
+                 }
+                 int timeMore = cell.timeWidth + dp(messageObject.isOutOwner() ? 6 : 24);
+                 if (messageObject.isQuickReply() && !messageObject.isSendError()) {
+@@ -86,14 +88,8 @@
+     void setMusicContent(MessageObject messageObject, boolean drawAvatar) {
+         cell.drawForwardedName = !cell.isRepliesChat && messageObject.messageOwner.fwd_from != null;
+         cell.drawName = cell.isSavedChat && !messageObject.isOutOwner() && (messageObject.getSavedDialogId() < 0 || messageObject.getSavedDialogId() == UserObject.ANONYMOUS) || (messageObject.isFromGroup() && messageObject.isSupergroup() || messageObject.isImportedForward() && messageObject.messageOwner.fwd_from.from_id == null) && (cell.currentPosition == null || (cell.currentPosition.flags & MessageObject.POSITION_FLAG_TOP) != 0);
+-        int maxWidth;
+-        if (AndroidUtilities.isTablet()) {
+-            maxWidth = AndroidUtilities.getMinTabletSide() - dp(50 + (cell.isSideMenued ? ChatActivity.SIDE_MENU_WIDTH : drawAvatar ? 52 : 0));
+-            cell.backgroundWidth = Math.min(dp(270), maxWidth);
+-        } else {
+-            maxWidth = cell.getParentWidth() - dp(50 + (cell.isSideMenued ? ChatActivity.SIDE_MENU_WIDTH : drawAvatar ? 52 : 0));
+-            cell.backgroundWidth = Math.min(dp(270), maxWidth);
+-        }
++        final int maxWidth = availableBubbleWidth(messageObject, drawAvatar);
++        cell.backgroundWidth = Math.min(dp(270), maxWidth);
+         if (cell.currentPosition != null) {
+             cell.backgroundWidth = maxWidth;
+         }
+@@ -121,12 +117,12 @@
+             cell.namesOffset -= dp(1);
+         }
+         if (!cell.reactionsLayoutInBubble.isSmall) {
+-            cell.reactionsLayoutInBubble.measure(maxWidth - dp(24), Gravity.LEFT);
++            cell.reactionsLayoutInBubble.measure(Math.max(0, maxWidth - dp(24)), Gravity.LEFT);
+             if (!cell.reactionsLayoutInBubble.isEmpty) {
+                 cell.reactionsLayoutInBubble.totalHeight = cell.reactionsLayoutInBubble.height + dp(12);
+                 cell.measureTime(messageObject);
+                 if (cell.reactionsLayoutInBubble.width > cell.backgroundWidth) {
+-                    cell.backgroundWidth = cell.reactionsLayoutInBubble.width;
++                    cell.backgroundWidth = Math.min(maxWidth, cell.reactionsLayoutInBubble.width);
+                 }
+                 if (cell.reactionsLayoutInBubble.lastLineX + cell.timeWidth + dp(24) > cell.backgroundWidth) {
+                     cell.reactionsLayoutInBubble.totalHeight += dp(12);
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
+@@ -11941,14 +11941,15 @@
+             ensureAudio();
+             documentAttachType = DOCUMENT_ATTACH_TYPE_MUSIC;
+ 
+-            maxWidth = maxWidth - dp(92);
+-            if (maxWidth < 0) {
+-                maxWidth = dp(100);
+-            }
+-
+-            CharSequence stringFinal = TextUtils.ellipsize(messageObject.getMusicTitle().replace('\n', ' '), Theme.chat_audioTitlePaint, maxWidth - dp(12), TextUtils.TruncateAt.END);
+-            audio.songLayout = new StaticLayout(stringFinal, Theme.chat_audioTitlePaint, maxWidth, Layout.Alignment.ALIGN_NORMAL, 1.0f, 0.0f, false);
+-            if (audio.songLayout.getLineCount() > 0) {
++            final int maxMetadataWidth = Math.max(0, maxWidth - dp(92 + 12));
++            final int layoutWidth = Math.max(1, maxWidth - dp(92));
++            audio.songX = 0;
++            audio.performerX = 0;
++
++            CharSequence stringFinal = maxMetadataWidth == 0 ? "" : TextUtils.ellipsize(
++                    messageObject.getMusicTitle().replace('\n', ' '), Theme.chat_audioTitlePaint, maxMetadataWidth, TextUtils.TruncateAt.END);
++            audio.songLayout = new StaticLayout(stringFinal, Theme.chat_audioTitlePaint, layoutWidth, Layout.Alignment.ALIGN_NORMAL, 1.0f, 0.0f, false);
++            if (maxMetadataWidth > 0 && audio.songLayout.getLineCount() > 0) {
+                 audio.songX = -(int) Math.ceil(audio.songLayout.getLineLeft(0));
+                 int songLayoutWidth = (int) audio.songLayout.getLineWidth(0);
+                 if (songLayoutWidth + dp(92 + 12) > backgroundWidth) {
+@@ -11956,9 +11957,10 @@
+                 }
+             }
+ 
+-            stringFinal = TextUtils.ellipsize(messageObject.getMusicAuthor().replace('\n', ' '), Theme.chat_audioPerformerPaint, maxWidth, TextUtils.TruncateAt.END);
+-            audio.performerLayout = new StaticLayout(stringFinal, Theme.chat_audioPerformerPaint, maxWidth, Layout.Alignment.ALIGN_NORMAL, 1.0f, 0.0f, false);
+-            if (audio.performerLayout.getLineCount() > 0) {
++            stringFinal = maxMetadataWidth == 0 ? "" : TextUtils.ellipsize(
++                    messageObject.getMusicAuthor().replace('\n', ' '), Theme.chat_audioPerformerPaint, maxMetadataWidth, TextUtils.TruncateAt.END);
++            audio.performerLayout = new StaticLayout(stringFinal, Theme.chat_audioPerformerPaint, layoutWidth, Layout.Alignment.ALIGN_NORMAL, 1.0f, 0.0f, false);
++            if (maxMetadataWidth > 0 && audio.performerLayout.getLineCount() > 0) {
+                 audio.performerX = -(int) Math.ceil(audio.performerLayout.getLineLeft(0));
+                 int performerLayoutWidth = (int) audio.performerLayout.getLineWidth(0);
+                 if (performerLayoutWidth + dp(92 + 12) > backgroundWidth) {
+@@ -12834,18 +12836,27 @@
+             measuredParentWidth = parentWidth;
+         }
+         boolean widePostsWidthChanged = false;
++        boolean audioPaneWidthChanged = false;
+         if (measuredParentWidth > 0 && widePostsParentWidth != measuredParentWidth) {
+             int previousGroupWidth = getGroupPhotosWidth(currentMessageObject);
++            final boolean standaloneAudio = currentMessageObject != null && isStandaloneAudio(currentMessageObject);
++            final int previousAudioWidth = standaloneAudio ? getAudioPaneWidth(currentMessageObject) : 0;
+             widePostsParentWidth = measuredParentWidth;
+             widePostsWidthChanged = getGroupPhotosWidth(currentMessageObject) != previousGroupWidth;
++            audioPaneWidthChanged = standaloneAudio && getAudioPaneWidth(currentMessageObject) != previousAudioWidth;
+         }
+         if (currentMessageObject != null && (currentMessageObject.checkLayout()
+                 || lastHeight != AndroidUtilities.displaySize.y
+-                || widePosts && widePostsWidthChanged)) {
++                || widePosts && widePostsWidthChanged
++                || audioPaneWidthChanged)) {
+             inLayout = true;
+             MessageObject messageObject = currentMessageObject;
+             currentMessageObject = null;
+-            setMessageObject(messageObject, currentMessagesGroup, pinnedBottom, pinnedTop, firstInChat);
++            if (audioPaneWidthChanged) {
++                setMessageObject(messageObject, currentMessagesGroup, pinnedBottom, pinnedTop, firstInChat, lastInChatList);
++            } else {
++                setMessageObject(messageObject, currentMessagesGroup, pinnedBottom, pinnedTop, firstInChat);
++            }
+             inLayout = false;
+         }
+         updateSelectionTextPosition();
+@@ -25728,6 +25739,17 @@
+         return AndroidUtilities.displaySize.x;
+     }
+ 
++    private static boolean isStandaloneAudio(MessageObject messageObject) {
++        return messageObject.type == MessageObject.TYPE_VOICE || messageObject.type == MessageObject.TYPE_MUSIC;
++    }
++
++    int getAudioPaneWidth(MessageObject messageObject) {
++        final int screenLimit = AndroidUtilities.isTablet() ? AndroidUtilities.getMinTabletSide() : AndroidUtilities.displaySize.x;
++        // Despite the field name this tracks the measured parent for all chat cells.
++        final int paneWidth = messageObject.preview && parentWidth > 0 ? parentWidth : widePostsParentWidth;
++        return paneWidth > 0 ? Math.min(screenLimit, paneWidth) : screenLimit;
++    }
++
+     protected int getBotButtonsParentWidth() {
+         return getParentWidth();
+     }

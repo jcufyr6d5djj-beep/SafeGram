@@ -1,0 +1,215 @@
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatListCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatListCell.java
+@@ -5,18 +5,21 @@
+ import android.graphics.Color;
+ import android.graphics.Paint;
+ import android.graphics.RectF;
+-import android.text.TextPaint;
++import android.util.TypedValue;
+ import android.view.Gravity;
+-import android.view.accessibility.AccessibilityEvent;
+ import android.view.accessibility.AccessibilityNodeInfo;
+ import android.widget.FrameLayout;
+ import android.widget.LinearLayout;
++import android.widget.TextView;
++
++import androidx.core.graphics.ColorUtils;
+ 
+ import org.telegram.messenger.AndroidUtilities;
+ import org.telegram.messenger.LocaleController;
+ import org.telegram.messenger.R;
+ import org.telegram.messenger.SharedConfig;
+ import org.telegram.ui.ActionBar.Theme;
++import org.telegram.ui.ActionBar.ThemeBind;
+ import org.telegram.ui.Components.LayoutHelper;
+ import org.telegram.ui.Components.RadioButton;
+ 
+@@ -24,19 +27,29 @@
+ 
+     private class ListView extends FrameLayout {
+ 
+-        private RadioButton button;
+-        private boolean isThreeLines;
+-        private RectF rect = new RectF();
+-        private TextPaint textPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
++        private final RadioButton button;
++        private final boolean isThreeLines;
++        private final RectF rect = new RectF();
++        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+ 
+         public ListView(Context context, boolean threeLines) {
+             super(context);
+             setWillNotDraw(false);
++            setMinimumHeight(AndroidUtilities.dp(113));
++            setFocusable(true);
+ 
+             isThreeLines = threeLines;
+-            setContentDescription(threeLines ? LocaleController.getString(R.string.ChatListExpanded) : LocaleController.getString(R.string.ChatListDefault));
++            String title = LocaleController.getString(threeLines ? R.string.ChatListExpanded : R.string.ChatListDefault);
++            setContentDescription(title);
+ 
+-            textPaint.setTextSize(AndroidUtilities.dp(13));
++            TextView caption = new TextView(context);
++            caption.setText(title);
++            caption.setGravity(Gravity.CENTER);
++            caption.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
++            caption.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
++            ThemeBind.textColor(caption, Theme.key_windowBackgroundWhiteBlackText);
++            addView(caption, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT,
++                    Gravity.TOP | Gravity.CENTER_HORIZONTAL, 4, 82, 4, 10));
+ 
+             button = new RadioButton(context) {
+                 @Override
+@@ -46,72 +59,103 @@
+                 }
+             };
+             button.setSize(AndroidUtilities.dp(20));
+-            addView(button, LayoutHelper.createFrame(22, 22, Gravity.RIGHT | Gravity.TOP, 0, 26, 10, 0));
++            button.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
++            addView(button, LayoutHelper.createFrame(22, 22,
++                    (LocaleController.isRTL ? Gravity.LEFT : Gravity.RIGHT) | Gravity.TOP, 10, 26, 10, 0));
+             button.setChecked(isThreeLines && SharedConfig.useThreeLinesLayout || !isThreeLines && !SharedConfig.useThreeLinesLayout, false);
+         }
+ 
+         @Override
+         protected void onDraw(Canvas canvas) {
++            float width = getMeasuredWidth();
++            if (width <= 2 * AndroidUtilities.dp(1)) return;
+             int color = Theme.getColor(Theme.key_switchTrack);
+-            int r = Color.red(color);
+-            int g = Color.green(color);
+-            int b = Color.blue(color);
+-
+-            button.setColor(Theme.getColor(Theme.key_radioBackground), Theme.getColor(Theme.key_radioBackgroundChecked));
+-
+-            rect.set(AndroidUtilities.dp(1), AndroidUtilities.dp(1), getMeasuredWidth() - AndroidUtilities.dp(1), AndroidUtilities.dp(73));
+-            Theme.chat_instantViewRectPaint.setColor(Color.argb((int) (43 * button.getProgress()), r, g, b));
+-            canvas.drawRoundRect(rect, AndroidUtilities.dp(6), AndroidUtilities.dp(6), Theme.chat_instantViewRectPaint);
+-
+-            rect.set(0, 0, getMeasuredWidth(), AndroidUtilities.dp(74));
+-            Theme.dialogs_onlineCirclePaint.setColor(Color.argb((int) (31 * (1.0f - button.getProgress())), r, g, b));
+-            canvas.drawRoundRect(rect, AndroidUtilities.dp(6), AndroidUtilities.dp(6), Theme.dialogs_onlineCirclePaint);
+-
+-            String text = isThreeLines ? LocaleController.getString(R.string.ChatListExpanded) : LocaleController.getString(R.string.ChatListDefault);
+-            int width = (int) Math.ceil(textPaint.measureText(text));
+-
+-            textPaint.setColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+-            canvas.drawText(text, (getMeasuredWidth() - width) / 2, AndroidUtilities.dp(96), textPaint);
++            float progress = button.getProgress();
++            int activeWash = ColorUtils.setAlphaComponent(color, (int) (43 * progress));
++            int idleWash = ColorUtils.setAlphaComponent(color, (int) (31 * (1f - progress)));
++
++            int base = ColorUtils.compositeColors(Theme.getColor(Theme.key_windowBackgroundWhite),
++                    ColorUtils.setAlphaComponent(Theme.getColor(Theme.key_windowBackgroundGray), 255));
++            int surface = ColorUtils.compositeColors(idleWash, ColorUtils.compositeColors(activeWash, base));
++            int normal = contrastInk(Theme.getColor(Theme.key_radioBackground), surface);
++            int selected = contrastInk(Theme.getColor(Theme.key_radioBackgroundChecked), surface);
++            if (normal != button.getColor() || selected != button.getCheckedColor()) {
++                button.setColor(normal, selected);
++            }
+ 
++            float radius = AndroidUtilities.dp(6);
++            rect.set(AndroidUtilities.dp(1), AndroidUtilities.dp(1), width - AndroidUtilities.dp(1), AndroidUtilities.dp(73));
++            paint.setColor(activeWash);
++            canvas.drawRoundRect(rect, radius, radius, paint);
++
++            rect.set(0, 0, width, AndroidUtilities.dp(74));
++            paint.setColor(idleWash);
++            canvas.drawRoundRect(rect, radius, radius, paint);
++
++            if (width < AndroidUtilities.dp(76)) return;
++            int sample = canvas.save();
++            if (LocaleController.isRTL) {
++                canvas.translate(width, 0);
++                canvas.scale(-1f, 1f);
++            }
+             for (int a = 0; a < 2; a++) {
+                 int cy = AndroidUtilities.dp(a == 0 ? 21 : 53);
+-                Theme.dialogs_onlineCirclePaint.setColor(Color.argb(a == 0 ? 204 : 90, r, g, b));
+-                canvas.drawCircle(AndroidUtilities.dp(22), cy, AndroidUtilities.dp(11), Theme.dialogs_onlineCirclePaint);
++                paint.setColor(ColorUtils.setAlphaComponent(color, a == 0 ? 204 : 90));
++                canvas.drawCircle(AndroidUtilities.dp(22), cy, AndroidUtilities.dp(11), paint);
+ 
+                 for (int i = 0; i < (isThreeLines ? 3 : 2); i++) {
+-                    Theme.dialogs_onlineCirclePaint.setColor(Color.argb(i == 0 ? 204 : 90, r, g, b));
++                    float start = AndroidUtilities.dp(41);
++                    float end = width - AndroidUtilities.dp(i == 0 ? 72 : 48);
++                    if (end <= start) continue;
++                    paint.setColor(ColorUtils.setAlphaComponent(color, i == 0 ? 204 : 90));
+                     if (isThreeLines) {
+-                        rect.set(AndroidUtilities.dp(41), cy - AndroidUtilities.dp(8.3f - i * 7), getMeasuredWidth() - AndroidUtilities.dp(i == 0 ? 72 : 48), cy - AndroidUtilities.dp(8.3f - 3 - i * 7));
+-                        canvas.drawRoundRect(rect, AndroidUtilities.dpf2(1.5f), AndroidUtilities.dpf2(1.5f), Theme.dialogs_onlineCirclePaint);
++                        rect.set(start, cy - AndroidUtilities.dp(8.3f - i * 7),
++                                end, cy - AndroidUtilities.dp(8.3f - 3 - i * 7));
++                        float lineRadius = AndroidUtilities.dpf2(1.5f);
++                        canvas.drawRoundRect(rect, lineRadius, lineRadius, paint);
+                     } else {
+-                        rect.set(AndroidUtilities.dp(41), cy - AndroidUtilities.dp(7 - i * 10), getMeasuredWidth() - AndroidUtilities.dp(i == 0 ? 72 : 48), cy - AndroidUtilities.dp(7 - 4 - i * 10));
+-                        canvas.drawRoundRect(rect, AndroidUtilities.dp(2), AndroidUtilities.dp(2), Theme.dialogs_onlineCirclePaint);
++                        rect.set(start, cy - AndroidUtilities.dp(7 - i * 10),
++                                end, cy - AndroidUtilities.dp(7 - 4 - i * 10));
++                        float lineRadius = AndroidUtilities.dp(2);
++                        canvas.drawRoundRect(rect, lineRadius, lineRadius, paint);
+                     }
+                 }
+             }
++            canvas.restoreToCount(sample);
+         }
+ 
+         @Override
+         public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
+             super.onInitializeAccessibilityNodeInfo(info);
+-            info.setClassName(RadioButton.class.getName());
++            info.setClassName(android.widget.RadioButton.class.getName());
+             info.setChecked(button.isChecked());
+             info.setCheckable(true);
+-            info.setContentDescription(isThreeLines ? LocaleController.getString(R.string.ChatListExpanded) : LocaleController.getString(R.string.ChatListDefault));
++            info.setContentDescription(getContentDescription());
+         }
+     }
+ 
+-    private ListView[] listView = new ListView[2];
++    private static int contrastInk(int preferred, int surface) {
++        int shown = ColorUtils.compositeColors(preferred, surface);
++        if (ColorUtils.calculateContrast(shown, surface) >= 3.0) return shown;
++        return ColorUtils.calculateContrast(Color.BLACK, surface) >= ColorUtils.calculateContrast(Color.WHITE, surface)
++                ? Color.BLACK : Color.WHITE;
++    }
++
++    private final ListView[] listView = new ListView[2];
+ 
+     public ChatListCell(Context context) {
+         super(context);
+         setOrientation(HORIZONTAL);
++        setBaselineAligned(false);
++        setLayoutDirection(LocaleController.isRTL ? LAYOUT_DIRECTION_RTL : LAYOUT_DIRECTION_LTR);
+         setPadding(AndroidUtilities.dp(21), AndroidUtilities.dp(10), AndroidUtilities.dp(21), 0);
+ 
+         for (int a = 0; a < listView.length; a++) {
+             boolean isThreeLines = a == 1;
+             listView[a] = new ListView(context, isThreeLines);
+-            addView(listView[a], LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, 0.5f, a == 1 ? 10 : 0, 0, 0, 0));
++            LinearLayout.LayoutParams slot = new LinearLayout.LayoutParams(0, LayoutHelper.MATCH_PARENT, 1f);
++            if (a == 1) slot.setMarginStart(AndroidUtilities.dp(10));
++            addView(listView[a], slot);
+             listView[a].setOnClickListener(v -> {
+                 for (int b = 0; b < 2; b++) {
+                     listView[b].button.setChecked(listView[b] == v, true);
+@@ -128,13 +172,10 @@
+     @Override
+     public void invalidate() {
+         super.invalidate();
+-        for (int a = 0; a < listView.length; a++) {
+-            listView[a].invalidate();
++        if (listView != null) {
++            for (ListView choice : listView) {
++                if (choice != null) choice.invalidate();
++            }
+         }
+     }
+-
+-    @Override
+-    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+-        super.onMeasure(MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(AndroidUtilities.dp(123), MeasureSpec.EXACTLY));
+-    }
+ }

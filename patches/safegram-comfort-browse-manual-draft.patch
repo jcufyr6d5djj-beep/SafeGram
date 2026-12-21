@@ -1,0 +1,176 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/appearance/ComfortSetup.java b/TMessagesProj/src/main/java/io/safegram/appearance/ComfortSetup.java
+--- a/TMessagesProj/src/main/java/io/safegram/appearance/ComfortSetup.java
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/ComfortSetup.java
+@@ -134,6 +134,7 @@
+     private Preset preset;
+     private Values custom;
+     private EnumSet<Field> selected;
++    private EnumSet<Field> parkedCustomSelection = EnumSet.noneOf(Field.class);
+     private Plan lastApplied;
+     private long revision;
+     private boolean writing;
+@@ -147,6 +148,7 @@
+ 
+     public Preset preset() { return preset; }
+     public boolean hasUndo() { return lastApplied != null; }
++    public boolean hasParkedCustomDraft() { return preset != Preset.CUSTOM && !custom.equals(old); }
+     public Values target() {
+         return preset == Preset.CUSTOM ? custom : overlay(old, preset.desired, preset.fields);
+     }
+@@ -154,9 +156,15 @@
+     public void selectPreset(Preset next) {
+         Objects.requireNonNull(next);
+         if (writing || next == preset) return;
++        // Browsing a preset must not turn an unsaved manual draft into a reset.
++        if (preset == Preset.CUSTOM) parkedCustomSelection = selected.clone();
+         preset = next;
+-        if (next == Preset.CUSTOM) custom = old;
+-        selected = recommended();
++        if (next == Preset.CUSTOM) {
++            selected = parkedCustomSelection;
++            parkedCustomSelection = EnumSet.noneOf(Field.class);
++        } else {
++            selected = recommended();
++        }
+         revision++;
+     }
+ 
+@@ -165,6 +173,7 @@
+         Objects.requireNonNull(next);
+         if (writing) return;
+         if (preset != Preset.CUSTOM) {
++            parkedCustomSelection.clear();
+             preset = Preset.CUSTOM;
+             custom = next;
+             selected = recommended();
+@@ -218,6 +227,7 @@
+         Objects.requireNonNull(live);
+         if (writing) return;
+         old = live;
++        discardParkedCustomDraft();
+         selected = recommended();
+         revision++;
+     }
+@@ -248,6 +258,7 @@
+         if (!plan.undo && actual.changedFields.isEmpty()) return Result.UNCHANGED;
+         lastApplied = plan.undo ? null : actual;
+         old = actual.requested;
++        discardParkedCustomDraft();
+         if (plan.undo) selected = recommended();
+         else selected.retainAll(recommended());
+         revision++;
+@@ -267,6 +278,12 @@
+         return new Plan(this, live, desired, fields, overlay(live, desired, changes), changes, conflicts, undo);
+     }
+ 
++    /** A new explicitly accepted baseline cannot revive a dormant draft for the prior one. */
++    private void discardParkedCustomDraft() {
++        parkedCustomSelection.clear();
++        if (preset != Preset.CUSTOM) custom = old;
++    }
++
+     private EnumSet<Field> recommended() {
+         EnumSet<Field> result = EnumSet.noneOf(Field.class);
+         Values desired = target();
+diff --git a/TMessagesProj/src/main/java/io/safegram/appearance/ComfortSetupActivity.kt b/TMessagesProj/src/main/java/io/safegram/appearance/ComfortSetupActivity.kt
+--- a/TMessagesProj/src/main/java/io/safegram/appearance/ComfortSetupActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/ComfortSetupActivity.kt
+@@ -181,6 +181,10 @@
+                 pickPreset(context, session)
+             }, row(12))
+             body.addView(label(context, safeString(presetDetail(session.preset())), 14f), row(6))
++            if (session.hasParkedCustomDraft()) {
++                body.addView(label(context, safeFormat(R.string.sg_comfort_setup_custom_parked,
++                    safeString(presetTitle(Preset.CUSTOM))), 14f), row(6))
++            }
+ 
+             val message = notice
+             if (message != null) {
+diff --git a/TMessagesProj/src/main/res/values/safegram_comfort_setup.xml b/TMessagesProj/src/main/res/values/safegram_comfort_setup.xml
+--- a/TMessagesProj/src/main/res/values/safegram_comfort_setup.xml
++++ b/TMessagesProj/src/main/res/values/safegram_comfort_setup.xml
+@@ -48,6 +48,7 @@
+     <string name="sg_comfort_setup_focus_detail">Suggests a 400 ms slider delay and leaves the four other settings alone.</string>
+     <string name="sg_comfort_setup_custom">Manual setup</string>
+     <string name="sg_comfort_setup_custom_detail">Edit the draft below. A switch changes only its own proposed value.</string>
++    <string name="sg_comfort_setup_custom_parked">Your manual draft is still here. Choose “%1$s” to return to it.</string>
+     <string name="sg_comfort_setup_include">Include this change</string>
+     <string name="sg_comfort_setup_outside">This setup leaves this setting alone.</string>
+     <string name="sg_comfort_setup_same">Already matches.</string>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_comfort_setup.xml b/TMessagesProj/src/main/res/values-ru/safegram_comfort_setup.xml
+--- a/TMessagesProj/src/main/res/values-ru/safegram_comfort_setup.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_comfort_setup.xml
+@@ -48,6 +48,7 @@
+     <string name="sg_comfort_setup_focus_detail">Предлагает задержку озвучивания ползунков 400 мс. Остальные четыре параметра не меняет.</string>
+     <string name="sg_comfort_setup_custom">Свои настройки</string>
+     <string name="sg_comfort_setup_custom_detail">Редактируйте черновик ниже. Переключатель меняет только своё предложенное значение.</string>
++    <string name="sg_comfort_setup_custom_parked">Ручной черновик не сброшен. Выберите «%1$s», чтобы вернуться к нему.</string>
+     <string name="sg_comfort_setup_include">Включить это изменение</string>
+     <string name="sg_comfort_setup_outside">Этот набор не меняет параметр.</string>
+     <string name="sg_comfort_setup_same">Уже совпадает.</string>
+diff --git a/Tools/safegram/ComfortSetupTest.java b/Tools/safegram/ComfortSetupTest.java
+--- a/Tools/safegram/ComfortSetupTest.java
++++ b/Tools/safegram/ComfortSetupTest.java
+@@ -74,6 +74,7 @@
+         var foreign = new ComfortSetup(START, Preset.CUSTOM);
+         check(foreign.execute(session.plan(START), host) == Result.STALE);
+ 
++        parkManualDraft();
+         int scenarios = 0;
+         for (int initialBits = 0; initialBits < 16; initialBits++) for (Delay initialDelay : Delay.values()) {
+             Values initial = values(initialBits, initialDelay);
+@@ -98,6 +99,54 @@
+             }
+         }
+         System.out.println("ComfortSetup: " + checks + " checks passed, " + scenarios + " merge cases");
++    }
++
++    private static void parkManualDraft() {
++        ComfortSetup model = new ComfortSetup(START, Preset.CUSTOM);
++        Values manual = START.withBoolean(Field.SYSTEM_FONTS, true)
++            .withBoolean(Field.SNOW, false).withDelay(Delay.DELIBERATE);
++        model.selectCustom(manual);
++        model.setSelected(Field.SNOW, false);
++        var oldApproval = model.plan(START);
++        Host host = new Host(START);
++
++        model.selectPreset(Preset.LOW_MOTION);
++        check(model.plan(START).changedFields.equals(Set.of(Field.AVATAR_MOTION, Field.SNOW)));
++        model.setSelected(Field.SNOW, false);
++        model.selectPreset(Preset.CLEAR_SURFACES);
++        model.selectPreset(Preset.CUSTOM);
++        check(model.target().equals(manual));
++        check(model.plan(START).changedFields.equals(Set.of(Field.SYSTEM_FONTS, Field.SLIDER_DELAY)));
++        check(model.preview().get(Field.SNOW.ordinal()).changed && !model.preview().get(Field.SNOW.ordinal()).selected);
++        check(model.execute(oldApproval, host) == Result.STALE && host.writes == 0);
++
++        // Merely opening a review and returning from it cannot consume either draft.
++        model.selectPreset(Preset.LOW_MOTION);
++        model.plan(START);
++        model.selectPreset(Preset.CUSTOM);
++        check(model.target().equals(manual) && host.writes == 0);
++        host.live = START.withDelay(Delay.STANDARD);
++        check(model.plan(host.live).conflicts.equals(Set.of(Field.SLIDER_DELAY)) && host.writes == 0);
++
++        // Confirming a preset authorizes only its own selected fields and establishes a new baseline.
++        model.selectPreset(Preset.LOW_MOTION);
++        model.setSelected(Field.SNOW, false);
++        check(model.execute(model.plan(host.live), host) == Result.APPLIED);
++        check(host.writes == 1 && !host.live.avatarMotion && host.live.snow && host.live.delay == Delay.STANDARD);
++        model.selectPreset(Preset.CUSTOM);
++        check(model.target().equals(host.live) && model.plan(host.live).changedFields.isEmpty());
++        check(model.undoPlan(host.live).changedFields.equals(Set.of(Field.AVATAR_MOTION)));
++        check(model.execute(model.undoPlan(host.live), host) == Result.UNDONE && host.writes == 2);
++
++        // The UI's explicit reset/reload path drops manual edits without touching preferences.
++        model.selectCustom(model.target().withBoolean(Field.REDUCED_TRANSPARENCY, true));
++        model.selectPreset(Preset.LOW_MOTION);
++        model.reviewCurrent(host.live);
++        model.selectCustom(host.live);
++        model.setAllSelected(false);
++        model.selectPreset(Preset.BALANCED);
++        model.selectPreset(Preset.CUSTOM);
++        check(model.target().equals(host.live) && model.plan(host.live).changedFields.isEmpty() && host.writes == 2);
+     }
+ 
+     private static Values values(int bits, Delay delay) {
