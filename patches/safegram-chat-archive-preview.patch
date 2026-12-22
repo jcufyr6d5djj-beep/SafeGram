@@ -1,0 +1,574 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
+index 845e3c6..f962209 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
+@@ -335,6 +335,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
+         pendingExternalMedia = null;
+         if (pending != null) pending.cancel();
+         dismissExternalMediaDialog();
++        cancelHistoryPreview();
+     }
+ 
+     private void dismissExternalMediaDialog() {
+@@ -4037,91 +4038,83 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
+         }
+     }
+ 
+-    private String readImport(Uri uri) {
+-        final String filename = FileLoader.fixFileName(MediaController.getFileName(uri));
+-        if (filename != null && filename.endsWith(".zip")) {
+-            String content = null;
+-            try {
+-                try (ZipInputStream zis = new ZipInputStream(getContentResolver().openInputStream(uri))) {
+-                    ZipEntry zipEntry = zis.getNextEntry();
+-                    while (zipEntry != null) {
+-                        String name = zipEntry.getName();
+-                        if (name == null) {
+-                            zipEntry = zis.getNextEntry();
+-                            continue;
+-                        }
+-                        int idx = name.lastIndexOf("/");
+-                        if (idx >= 0) {
+-                            name = name.substring(idx + 1);
+-                        }
+-                        if (name.endsWith(".txt")) {
+-                            try {
+-                                int linesCount = 0;
+-                                BufferedReader r = new BufferedReader(new InputStreamReader(zis));
+-                                StringBuilder total = new StringBuilder();
+-                                for (String line; (line = r.readLine()) != null && linesCount < 100; ) {
+-                                    total.append(line).append('\n');
+-                                    linesCount++;
+-                                }
+-                                content = total.toString();
+-                            } catch (Exception e) {
+-                                FileLog.e(e);
+-                                return null;
+-                            }
+-                            break;
+-                        }
+-                        zipEntry = zis.getNextEntry();
+-                    }
+-                    zis.closeEntry();
+-                } catch (Exception e) {
+-                    FileLog.e(e);
+-                }
+-            } catch (Exception e2) {
+-                FileLog.e(e2);
+-            }
+-            return content;
+-        } else {
+-            String content;
+-            InputStream inputStream = null;
+-            try {
+-                int linesCount = 0;
+-                inputStream = getContentResolver().openInputStream(uri);
+-                BufferedReader r = new BufferedReader(new InputStreamReader(inputStream));
+-                StringBuilder total = new StringBuilder();
+-                for (String line; (line = r.readLine()) != null && linesCount < 100; ) {
+-                    total.append(line).append('\n');
+-                    linesCount++;
+-                }
+-                content = total.toString();
+-            } catch (Exception e) {
+-                FileLog.e(e);
+-                return null;
+-            } finally {
+-                try {
+-                    if (inputStream != null) {
+-                        inputStream.close();
+-                    }
+-                } catch (Exception e2) {
+-                    FileLog.e(e2);
+-                }
+-            }
+-            return content;
++    private long historyEpoch;
++    private AlertDialog historyDialog;
++    private Runnable historyAbort;
++
++    private boolean historyCurrent(long epoch, int account) {
++        return historyEpoch == epoch && !isFinishing() && !isDestroyed() && currentAccount == account
++                && UserConfig.selectedAccount == account && UserConfig.isValidAccount(account)
++                && !SharedConfig.appLocked && !SharedConfig.isWaitingForPasscodeEnter
++                && !AndroidUtilities.needShowPasscode(false);
++    }
++
++    private void cancelHistoryPreview() {
++        historyEpoch++;
++        Runnable abort = historyAbort;
++        historyAbort = null;
++        if (abort != null) abort.run();
++        AlertDialog dialog = historyDialog;
++        historyDialog = null;
++        if (dialog != null) {
++            dialog.setOnCancelListener(null);
++            dialog.dismiss();
+         }
+     }
+ 
+-    private void runImportRequest(final Uri importUri,
+-                                  ArrayList<Uri> documents) {
+-        final int intentAccount = UserConfig.selectedAccount;
+-        final AlertDialog progressDialog = new AlertDialog(this, AlertDialog.ALERT_TYPE_SPINNER);
+-        final int[] requestId = new int[]{0};
+-        Runnable cancelRunnable = null;
++    private void runImportRequest(final Uri importUri, ArrayList<Uri> documents) {
++        cancelHistoryPreview();
++        final long epoch = historyEpoch;
++        final int account = UserConfig.selectedAccount;
++        if (!historyCurrent(epoch, account)) return;
++        // Sharing a file with the app is not consent to send its contents to Telegram for recognition.
++        AlertDialog confirm = new AlertDialog.Builder(this)
++                .setTitle(io.safegram.SafeGramStrings.text(R.string.SafeGramHistoryConfirmTitle))
++                .setMessage(io.safegram.SafeGramStrings.text(R.string.SafeGramHistoryConfirmInfo))
++                .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
++                .setPositiveButton(io.safegram.SafeGramStrings.text(R.string.SafeGramHistoryConfirmAction),
++                        (dialog, which) -> beginHistoryPreview(epoch, account, importUri))
++                .create();
++        historyDialog = confirm;
++        confirm.setOnDismissListener(dialog -> { if (historyDialog == confirm) historyDialog = null; });
++        confirm.show();
++    }
++
++    private void beginHistoryPreview(long epoch, int account, Uri importUri) {
++        if (!historyCurrent(epoch, account)) return;
++        final AlertDialog spinner = new AlertDialog(this, AlertDialog.ALERT_TYPE_SPINNER);
++        historyDialog = spinner;
++        SafeHistoryRead read = new SafeHistoryRead(getApplicationContext().getContentResolver(), importUri, (prefix, error) -> {
++            if (epoch != historyEpoch) return;
++            historyAbort = null;
++            if (!historyCurrent(epoch, account)) { cancelHistoryPreview(); return; }
++            if (error != SafeHistoryRead.Error.NONE) {
++                int id = R.string.SafeGramHistoryReadError;
++                if (error == SafeHistoryRead.Error.LIMIT) id = R.string.SafeGramHistoryLimit;
++                if (error == SafeHistoryRead.Error.FORMAT) id = R.string.SafeGramHistoryFormat;
++                if (error == SafeHistoryRead.Error.TIMEOUT) id = R.string.SafeGramHistoryTimeout;
++                if (error == SafeHistoryRead.Error.BUSY) id = R.string.SafeGramHistoryBusy;
++                cancelHistoryPreview();
++                Toast.makeText(this, io.safegram.SafeGramStrings.text(id), Toast.LENGTH_LONG).show();
++                return;
++            }
++            submitHistoryPrefix(epoch, account, importUri, prefix, spinner);
++        });
++        historyAbort = read::cancel;
++        spinner.setOnCancelListener(dialog -> { if (epoch == historyEpoch) cancelHistoryPreview(); });
++        spinner.showDelayed(300);
++        read.start();
++    }
+ 
+-        String content = readImport(importUri);
+-        if (content == null) return;
++    private void submitHistoryPrefix(long epoch, int intentAccount, Uri importUri, String content, AlertDialog progressDialog) {
+         final TLRPC.TL_messages_checkHistoryImport req = new TLRPC.TL_messages_checkHistoryImport();
+         req.import_head = content;
+-        requestId[0] = ConnectionsManager.getInstance(intentAccount).sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+-            if (!LaunchActivity.this.isFinishing()) {
++        int requestId = ConnectionsManager.getInstance(intentAccount).sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
++            if (historyEpoch != epoch) return;
++            historyAbort = null;
++            if (!historyCurrent(epoch, intentAccount)) { cancelHistoryPreview(); return; }
++            historyDialog = null;
++            try {
+                 if (response != null && actionBarLayout != null) {
+                     final TLRPC.TL_messages_historyImportParsed res = (TLRPC.TL_messages_historyImportParsed) response;
+                     Bundle args = new Bundle();
+@@ -4189,29 +4182,17 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
+                     if (documentsUrisArray == null) {
+                         documentsUrisArray = new ArrayList<>();
+                     }
+-                    documentsUrisArray.add(0, exportingChatUri);
++                    documentsUrisArray.add(0, importUri);
+                     exportingChatUri = null;
++                    Toast.makeText(this, io.safegram.SafeGramStrings.text(R.string.SafeGramHistoryNotRecognized),
++                            Toast.LENGTH_LONG).show();
+                     openDialogsToSend(true);
+                 }
+-                try {
+-                    progressDialog.dismiss();
+-                } catch (Exception e) {
+-                    FileLog.e(e);
+-                }
++            } finally {
++                progressDialog.dismiss();
+             }
+         }, ConnectionsManager.RequestFlagFailOnServerErrors));
+-        final Runnable cancelRunnableFinal = cancelRunnable;
+-        progressDialog.setOnCancelListener(dialog -> {
+-            ConnectionsManager.getInstance(intentAccount).cancelRequest(requestId[0], true);
+-            if (cancelRunnableFinal != null) {
+-                cancelRunnableFinal.run();
+-            }
+-        });
+-        try {
+-            progressDialog.showDelayed(300);
+-        } catch (Exception ignore) {
+-
+-        }
++        historyAbort = () -> ConnectionsManager.getInstance(intentAccount).cancelRequest(requestId, true);
+     }
+ 
+     private void openGroupCall(AccountInstance accountInstance, TLRPC.Chat chat, String hash) {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/SafeHistoryPrefix.java b/TMessagesProj/src/main/java/org/telegram/ui/SafeHistoryPrefix.java
+new file mode 100644
+index 0000000..31450f1
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/SafeHistoryPrefix.java
+@@ -0,0 +1,97 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package org.telegram.ui;
++import java.io.*;
++import java.nio.charset.CharacterCodingException;
++import java.nio.charset.CodingErrorAction;
++import java.nio.charset.StandardCharsets;
++import java.util.Locale;
++import java.util.zip.ZipEntry;
++import java.util.zip.ZipInputStream;
++
++/** Sniffs local UTF-8 text or ZIP. Reads a prefix for Telegram; never extracts any archive file. */
++final class SafeHistoryPrefix {
++    static final int MAX_CHARS=16_384, MAX_LINES=100, MAX_ENTRIES=128, MAX_SCAN=8*1024*1024;
++    interface Check { void run() throws IOException; }
++    static final class Limit extends IOException { }
++    static final class Format extends IOException { }
++
++    private static final class Budget extends FilterInputStream {
++        int remaining=MAX_SCAN;
++        final Check guard;
++        Budget(InputStream input, Check guard){super(input);this.guard=guard;}
++        @Override public int read(byte[] b,int off,int len)throws IOException{
++            guard.run(); if(len==0)return 0;
++            if(remaining==0)throw new Limit();
++            int count=super.read(b,off,Math.min(len,remaining));
++            if(count==0)throw new IOException("No data");
++            if(count>0)remaining-=count;
++            return count;
++        }
++        @Override public int read()throws IOException{
++            byte[] single=new byte[1];
++            return read(single,0,1)==-1 ? -1 : single[0]&255;
++        }
++    }
++
++    static String read(InputStream raw,Check guard)throws IOException{
++        PushbackInputStream input=new PushbackInputStream(new Budget(raw,guard),4);
++        byte[] signature=new byte[4];
++        int n=0;
++        while(n<4){
++            int r=input.read(signature,n,4-n);
++            if(r<0)break;
++            n+=r;
++        }
++        input.unread(signature,0,n);
++        boolean zip=n==4 && signature[0]=='P' && signature[1]=='K' && (signature[2]==3 && signature[3]==4 || signature[2]==5 && signature[3]==6);
++        if(!zip)return text(input,guard);
++        // Skip at most MAX_SCAN uncompressed bytes in total looking for the first TXT.
++        int left=MAX_SCAN;
++        byte[] scratch=new byte[8192];
++        try(ZipInputStream zis=new ZipInputStream(input)){
++            for(int i=0;i<MAX_ENTRIES;i++){
++                guard.run();ZipEntry e=zis.getNextEntry();
++                if(e==null)throw new Format();
++                if(!e.isDirectory() && e.getName().toLowerCase(Locale.ROOT).endsWith(".txt"))
++                    return text(zis,guard);
++                for(;;){
++                    guard.run();
++                    int r=zis.read(scratch,0,Math.min(scratch.length,left+1));
++                    if(r<0)break;
++                    if(r==0 || r>left)throw new Limit();
++                    left-=r;
++                }
++            }
++            throw new Limit();
++        }catch(java.util.zip.ZipException e){throw new Format();}
++    }
++
++    private static String text(InputStream source,Check guard)throws IOException{
++        Reader reader=new InputStreamReader(source, StandardCharsets.UTF_8.newDecoder()
++                .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT));
++        StringBuilder out=new StringBuilder();
++        char[] buf=new char[512];
++        int lines=0;boolean priorCR=false, first=true;
++        try {
++            loop:for(;;){
++                guard.run();int count=reader.read(buf);
++                if(count<0)break;
++                for(int i=0;i<count;i++){
++                    char ch=buf[i];
++                    if(ch=='\0')throw new Format();
++                    if(priorCR && ch=='\n'){priorCR=false;continue;}
++                    priorCR=ch=='\r';
++                    if(first){first=false;if(ch=='\ufeff')continue;}
++                    if(out.length()==MAX_CHARS){
++                        // A giant first line is not a useful header. Otherwise keep complete lines.
++                        int last=out.lastIndexOf("\n");if(last<0)throw new Limit();out.setLength(last+1);break loop;
++                    }
++                    if(ch=='\r' || ch=='\n'){out.append('\n');if(++lines==MAX_LINES)break loop;}
++                    else out.append(ch);
++                }
++            }
++        }catch(CharacterCodingException e){throw new Format();}
++        if(out.toString().trim().isEmpty())throw new Format();
++        return out.toString();
++    }
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/SafeHistoryRead.java b/TMessagesProj/src/main/java/org/telegram/ui/SafeHistoryRead.java
+new file mode 100644
+index 0000000..d2cdc50
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/SafeHistoryRead.java
+@@ -0,0 +1,93 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package org.telegram.ui;
++
++import android.content.ContentResolver;
++import android.content.res.AssetFileDescriptor;
++import android.net.Uri;
++import android.os.CancellationSignal;
++import android.os.Handler;
++import android.os.Looper;
++import android.os.SystemClock;
++
++import org.telegram.messenger.AndroidUtilities;
++import java.io.IOException;
++import java.io.InputStream;
++import java.util.concurrent.ArrayBlockingQueue;
++import java.util.concurrent.FutureTask;
++import java.util.concurrent.RejectedExecutionException;
++import java.util.concurrent.ThreadPoolExecutor;
++import java.util.concurrent.TimeUnit;
++
++/** Bounded worker for optional history recognition; only the activity's currently owned read may deliver. */
++final class SafeHistoryRead {
++    enum Error { NONE, FORMAT, LIMIT, READ, TIMEOUT, BUSY }
++    interface Listener { void done(String prefix, Error error); }
++    private static final long WINDOW=15_000;
++    private static final Handler UI=new Handler(Looper.getMainLooper());
++    private static final ThreadPoolExecutor WORK=pool("SafeGram history preview");
++    private static final ThreadPoolExecutor STOP=pool("SafeGram history cancellation");
++    private final long deadline=SystemClock.elapsedRealtime()+WINDOW;
++    private final CancellationSignal signal=new CancellationSignal();
++    private volatile AssetFileDescriptor descriptor;
++    private volatile boolean stopped;
++    private final FutureTask<Void> task;
++    private final Runnable timer=()->finish(null,Error.TIMEOUT,true);
++    private Listener listener;
++
++    private static ThreadPoolExecutor pool(String name){
++        return new ThreadPoolExecutor(0,1,15,TimeUnit.SECONDS,new ArrayBlockingQueue<>(1),r->{
++            Thread t=new Thread(r,name);t.setDaemon(true);return t;
++        });
++    }
++
++    SafeHistoryRead(ContentResolver resolver, Uri uri, Listener done){
++        listener=done;
++        task=new FutureTask<>(()->{
++            String text=null;Error error=Error.READ;
++            try{
++                check();
++                if(!("content".equals(uri.getScheme()) || "file".equals(uri.getScheme())) || AndroidUtilities.isInternalUri(uri))
++                    throw new IOException("Unreadable URI");
++                try(AssetFileDescriptor afd=resolver.openAssetFileDescriptor(uri,"r",signal)){
++                    if(afd==null)throw new IOException("No descriptor");
++                    descriptor=afd;check();
++                    if(AndroidUtilities.isInternalUri(afd.getParcelFileDescriptor().getFd()))throw new IOException("Unreadable descriptor");
++                    try(InputStream input=afd.createInputStream()){text=SafeHistoryPrefix.read(input,this::check);}
++                }finally{descriptor=null;}
++                check();error=Error.NONE;
++            }catch(SafeHistoryPrefix.Limit e){error=Error.LIMIT;}
++            catch(SafeHistoryPrefix.Format e){error=Error.FORMAT;}
++            catch(IOException|RuntimeException e){error=Error.READ;}
++            final String result=text;final Error reason=error;
++            UI.post(()->finish(result, reason,false));return null;
++        });
++    }
++
++    private void check()throws IOException{
++        if(stopped || Thread.currentThread().isInterrupted() || SystemClock.elapsedRealtime()>=deadline)throw new IOException("Cancelled");
++    }
++    void start(){
++        try {
++            WORK.execute(task);UI.postDelayed(timer,WINDOW);
++        }catch(RejectedExecutionException busy){finish(null,Error.BUSY,false);}
++    }
++    void cancel(){
++        listener=null;UI.removeCallbacks(timer);stop();
++    }
++    private void finish(String prefix,Error reason,boolean timed){
++        Listener dest=listener;if(dest==null)return;
++        listener=null;UI.removeCallbacks(timer);
++        if(timed || SystemClock.elapsedRealtime()>=deadline){stop();dest.done(null,Error.TIMEOUT);}
++        else dest.done(reason==Error.NONE ? prefix : null, reason);
++    }
++    private void stop(){
++        if(stopped)return;stopped=true;task.cancel(true);WORK.remove(task);
++        AssetFileDescriptor fd=descriptor;
++        try {
++            STOP.execute(()->{
++                try {signal.cancel();}catch(RuntimeException ignored){}
++                try {if(fd!=null)fd.close();}catch(IOException|RuntimeException ignored){}
++            });
++        }catch(RejectedExecutionException busy){/* Detached UI. No unbounded cleanup workers. */}
++    }
++}
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_history_preview.xml b/TMessagesProj/src/main/res/values-ru/safegram_history_preview.xml
+new file mode 100644
+index 0000000..b9a2ddd
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_history_preview.xml
+@@ -0,0 +1,11 @@
++<resources>
++    <string name="SafeGramHistoryConfirmTitle">Распознать архив чата?</string>
++    <string name="SafeGramHistoryConfirmInfo">SafeGram прочитает начало файла и отправит в Telegram до 100 строк (не более 16 384 символов), чтобы распознать чат. На этом шаге архив целиком не отправляется.</string>
++    <string name="SafeGramHistoryConfirmAction">Отправить начало</string>
++    <string name="SafeGramHistoryReadError">Не удалось прочитать архив. Выбери файл заново.</string>
++    <string name="SafeGramHistoryFormat">Текст чата не найден. Выбери TXT в кодировке UTF-8 или ZIP с таким файлом.</string>
++    <string name="SafeGramHistoryLimit">Не удалось получить короткое начало в пределах лимита архива. Выбери TXT переписки без медиа.</string>
++    <string name="SafeGramHistoryTimeout">Файл слишком долго открывался. Сохрани копию на телефоне и попробуй ещё раз.</string>
++    <string name="SafeGramHistoryBusy">Другой архив ещё читается. Попробуй чуть позже.</string>
++    <string name="SafeGramHistoryNotRecognized">Telegram не подтвердил, что это архив переписки. Можно выбрать получателя обычного файла или отменить отправку.</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values/safegram_history_preview.xml b/TMessagesProj/src/main/res/values/safegram_history_preview.xml
+new file mode 100644
+index 0000000..09e3990
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_history_preview.xml
+@@ -0,0 +1,11 @@
++<resources>
++    <string name="SafeGramHistoryConfirmTitle">Recognize this chat archive?</string>
++    <string name="SafeGramHistoryConfirmInfo">SafeGram will read a preview locally and send up to 100 lines (at most 16,384 characters) to Telegram to identify the chat. The full archive will not be uploaded at this step.</string>
++    <string name="SafeGramHistoryConfirmAction">Send preview</string>
++    <string name="SafeGramHistoryReadError">Could not read the archive. Choose the file again.</string>
++    <string name="SafeGramHistoryFormat">No readable chat text found. Choose a UTF-8 TXT file or a ZIP containing one.</string>
++    <string name="SafeGramHistoryLimit">Could not find a short preview within the archive limits. Try the exported TXT without media.</string>
++    <string name="SafeGramHistoryTimeout">The file took too long to read. Save a local copy and try again.</string>
++    <string name="SafeGramHistoryBusy">Another archive is being read. Try again shortly.</string>
++    <string name="SafeGramHistoryNotRecognized">Telegram could not confirm a chat archive. You can choose someone to share it with as a regular file, or cancel.</string>
++</resources>
+diff --git a/Tools/safegram/history-preview-test/HistoryPreviewTest.java b/Tools/safegram/history-preview-test/HistoryPreviewTest.java
+new file mode 100644
+index 0000000..f2cc9dd
+--- /dev/null
++++ b/Tools/safegram/history-preview-test/HistoryPreviewTest.java
+@@ -0,0 +1,74 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package org.telegram.ui;
++import android.content.ContentResolver;
++import android.content.res.AssetFileDescriptor;
++import android.net.Uri;
++import android.os.*;
++import java.io.*;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.util.concurrent.*;
++import java.util.concurrent.atomic.AtomicInteger;
++import java.util.zip.*;
++
++public class HistoryPreviewTest {
++    static int checks;
++    static void yes(boolean b){if(!b)throw new AssertionError("check #"+(checks+1));checks++;}
++    static byte[] bytes(String s){return s.getBytes(StandardCharsets.UTF_8);}
++    static String read(byte[] a)throws IOException{
++        return SafeHistoryPrefix.read(new ByteArrayInputStream(a),()->{});
++    }
++    static byte[] zip(String[] names,String[] contents)throws IOException{
++        ByteArrayOutputStream out=new ByteArrayOutputStream();
++        try(ZipOutputStream z=new ZipOutputStream(out)){for(int i=0;i<names.length;i++){z.putNextEntry(new ZipEntry(names[i]));z.write(bytes(contents[i]));z.closeEntry();}}
++        return out.toByteArray();
++    }
++    static void pure()throws IOException{
++        yes(read(bytes("\ufeffПривет\r\nКак дела?\rПока")).equals("Привет\nКак дела?\nПока"));
++        yes(read(zip(new String[]{"photos/","notes/readme.md","notes/CHAT.TXT"},new String[]{"","info","Фото\nГотово"})).equals("Фото\nГотово"));
++        String hundred="abc\n".repeat(100);
++        yes(read(bytes(hundred+"tail")).equals(hundred));
++        yes(read(bytes("hello\n"+"x".repeat(17000))).equals("hello\n"));
++        try{read(bytes("x".repeat(17000)));throw new AssertionError();}catch(SafeHistoryPrefix.Limit good){checks++;}
++        try{read(zip(new String[]{"notes.md"},new String[]{"notes"}));throw new AssertionError();}catch(SafeHistoryPrefix.Format good){checks++;}
++        try{read(bytes("  \n"));throw new AssertionError();}catch(SafeHistoryPrefix.Format good){checks++;}
++        yes(read(bytes("0123")).equals("0123"));
++        yes(read(bytes("字")).equals("字"));
++        try{read(new byte[]{(byte)0xff});throw new AssertionError();}catch(SafeHistoryPrefix.Format good){checks++;}
++        try{SafeHistoryPrefix.read(new ByteArrayInputStream(bytes("hi")),()->{throw new IOException("cancelled");});throw new AssertionError();}
++        catch(IOException good){yes(good.getMessage().equals("cancelled"));}
++    }
++    static class Provider extends ContentResolver {
++        final File file;final boolean wait;final Thread ui=Thread.currentThread();
++        final CountDownLatch entered=new CountDownLatch(1), release=new CountDownLatch(1);
++        volatile boolean offUi;
++        Provider(File f,boolean w){file=f;wait=w;}
++        public AssetFileDescriptor openAssetFileDescriptor(Uri u,String mode,CancellationSignal s)throws FileNotFoundException{
++            offUi=Thread.currentThread()!=ui;
++            entered.countDown();
++            if(wait)try{release.await(2,TimeUnit.SECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();}
++            return new AssetFileDescriptor(file);
++        }
++    }
++    static void pump()throws Exception{Runnable r=Handler.ready.poll(3,TimeUnit.SECONDS);if(r==null)throw new AssertionError("no completion");r.run();}
++    static void worker(Path data)throws Exception{
++        File file=data.resolve("fixture.txt").toFile();
++        Files.write(file.toPath(),bytes("sample\n"));
++        String[] result={""};
++        Provider p=new Provider(file,false);
++        new SafeHistoryRead(p,new Uri(),(v,e)->{yes(e==SafeHistoryRead.Error.NONE);result[0]=v;}).start();
++        pump();yes(p.offUi);yes(result[0].equals("sample\n"));yes(Handler.delayed==null);
++        for(boolean cancel:new boolean[]{true,false}){
++            Provider paused=new Provider(file,true);AtomicInteger callbacks=new AtomicInteger();
++            SafeHistoryRead job=new SafeHistoryRead(paused,new Uri(),(v,e)->{yes(v==null && e==SafeHistoryRead.Error.TIMEOUT);callbacks.incrementAndGet();});
++            job.start();yes(paused.entered.await(2,TimeUnit.SECONDS));
++            if(cancel)job.cancel();else Handler.delayed.run();
++            paused.release.countDown();pump();
++            yes(callbacks.get()==(cancel?0:1));yes(Handler.delayed==null);
++        }
++        Files.write(file.toPath(),new byte[0]);
++        new SafeHistoryRead(new Provider(file,false),new Uri(),(v,e)->yes(v==null && e==SafeHistoryRead.Error.FORMAT)).start();pump();
++    }
++    public static void main(String[] args)throws Exception{pure();worker(Path.of(args[0]));System.out.println(checks+" benign JVM checks passed; no Android device or network.");}
++}
+diff --git a/Tools/safegram/history-preview-test/check.py b/Tools/safegram/history-preview-test/check.py
+new file mode 100644
+index 0000000..26942dd
+--- /dev/null
++++ b/Tools/safegram/history-preview-test/check.py
+@@ -0,0 +1,41 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-3.0-or-later
++"""Host-only tests of the real parser and worker with finite local fixtures."""
++from pathlib import Path
++import re, subprocess, sys, tempfile
++import xml.etree.ElementTree as ET
++here=Path(__file__).resolve().parent
++root=Path(sys.argv[1]).resolve() if sys.argv[1:] else here.parents[2]
++main=root/'TMessagesProj/src/main'; ui=main/'java/org/telegram/ui'
++activity=(ui/'LaunchActivity.java').read_text()
++assert 'String content = readImport(' not in activity
++assert 'private void submitHistoryPrefix(' in activity
++begin=activity.index('private void runImportRequest('); consent=activity.index('setPositiveButton',begin)
++assert begin < consent < activity.index('beginHistoryPreview(epoch',consent) < activity.index('read.start()',consent)
++keys=set(re.findall(r'R\.string\.(SafeGramHistory\w+)',activity))
++for qual in ['values','values-ru']:
++    rows=ET.parse(main/'res'/qual/'safegram_history_preview.xml').getroot()
++    assert {e.get('name') for e in rows}==keys and all((e.text or '').strip() for e in rows)
++stubs={
++'android.os.Looper':'public class Looper {public static Looper getMainLooper(){return new Looper();}}',
++'android.os.SystemClock':'public class SystemClock {public static long elapsedRealtime(){return 1;}}',
++'android.os.Handler':'''public class Handler {public static final java.util.concurrent.LinkedBlockingQueue<Runnable> ready=new java.util.concurrent.LinkedBlockingQueue<>();
++ public static Runnable delayed;public Handler(Looper l){}public boolean post(Runnable r){ready.add(r);return true;}
++ public boolean postDelayed(Runnable r,long ms){delayed=r;return true;}public void removeCallbacks(Runnable r){if(r==delayed)delayed=null;}}''',
++'android.os.CancellationSignal':'public class CancellationSignal {public void cancel(){}}',
++'android.net.Uri':'public class Uri {public String getScheme(){return "content";}}',
++'android.os.ParcelFileDescriptor':'public class ParcelFileDescriptor {public int getFd(){return 1;}}',
++'android.content.res.AssetFileDescriptor':'''public class AssetFileDescriptor implements AutoCloseable {final java.io.File f;
++ public AssetFileDescriptor(java.io.File f){this.f=f;}public android.os.ParcelFileDescriptor getParcelFileDescriptor(){return new android.os.ParcelFileDescriptor();}
++ public java.io.InputStream createInputStream()throws java.io.IOException{return new java.io.FileInputStream(f);} public void close()throws java.io.IOException{}}''',
++'android.content.ContentResolver':'''public abstract class ContentResolver {public abstract android.content.res.AssetFileDescriptor openAssetFileDescriptor(android.net.Uri u,String m,android.os.CancellationSignal s)throws java.io.FileNotFoundException;}''',
++'org.telegram.messenger.AndroidUtilities':'public class AndroidUtilities {public static boolean isInternalUri(android.net.Uri u){return false;}public static boolean isInternalUri(int fd){return false;}}'
++}
++with tempfile.TemporaryDirectory() as wd:
++    tmp=Path(wd);classes=tmp/'classes';classes.mkdir()
++    for q,src in stubs.items():
++        path=tmp/(q.replace('.','/')+'.java');path.parent.mkdir(parents=True,exist_ok=True);path.write_text('package '+q.rsplit('.',1)[0]+';\n'+src)
++    subprocess.run(['java','-m','jdk.compiler/com.sun.tools.javac.Main','-d',str(classes),*map(str,tmp.rglob('*.java')),
++       str(ui/'SafeHistoryPrefix.java'),str(ui/'SafeHistoryRead.java'),str(here/'HistoryPreviewTest.java')],check=True)
++    subprocess.run(['java','-cp',str(classes),'org.telegram.ui.HistoryPreviewTest',str(tmp)],check=True)
++print(f"{len(keys)} localized labels in both XML files; consent precedes reading.")

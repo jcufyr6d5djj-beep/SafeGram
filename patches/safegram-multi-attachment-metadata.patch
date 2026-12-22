@@ -1,0 +1,588 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
+index 845e3c6..65cac96 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
+@@ -326,8 +326,14 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
+     private SafePendingMedia pendingExternalMedia;
+     private AlertDialog pendingExternalDialog;
+     private SafeShareName pendingExternalName;
++    private SafeBatchShare pendingExternalBatch;
++    private long externalShareGeneration;
+ 
+     private void cancelExternalMedia() {
++        externalShareGeneration++;
++        SafeBatchShare batch = pendingExternalBatch;
++        pendingExternalBatch = null;
++        if (batch != null) batch.cancel();
+         SafeShareName name = pendingExternalName;
+         pendingExternalName = null;
+         if (name != null) name.cancel();
+@@ -1857,6 +1863,82 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
+     private boolean continueIntent(Intent intent, boolean isNew, boolean restore, Browser.Progress progress,
+                                    boolean rebuildFragments, boolean openedTelegram, final int[] intentAccount,
+                                    SafePendingMedia media, SafePreparedContact card) {
++        if (!restore && Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())
++                && (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
++            final int account = currentAccount;
++            if (account != intentAccount[0] || !UserConfig.isValidAccount(account)
++                    || !UserConfig.getInstance(account).isClientActivated()) {
++                intent.setAction(null);
++                return false;
++            }
++            final List<Uri> files;
++            try {
++                List<?> streams = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
++                if (streams != null && streams.size() > SafeBatchShare.MAX_ITEMS) {
++                    intent.setAction(null);
++                    Toast.makeText(this, R.string.SafeGramBatchShareTooMany, Toast.LENGTH_LONG).show();
++                    return false;
++                }
++                files = SafeBatchShare.snapshot(streams);
++            } catch (RuntimeException invalid) {
++                intent.setAction(null);
++                Toast.makeText(this, R.string.SafeGramBatchShareInvalid, Toast.LENGTH_LONG).show();
++                return false;
++            }
++            Intent incoming = new Intent(intent);
++            incoming.removeExtra(Intent.EXTRA_STREAM); // from now on, use only the validated immutable list
++            intent.setAction(null);
++            String declared = incoming.getType();
++            if (declared != null && declared.length() > 255) { declared = null; incoming.setType(null); }
++            final long generation = externalShareGeneration;
++            SafeBatchShare job = new SafeBatchShare(getApplicationContext().getContentResolver(), files, declared,
++                    SafeBatchShare.snapshotPatterns(MessagesController.getInstance(account).exportUri), (source, status, entries) -> {
++                if (source != pendingExternalBatch) return;
++                pendingExternalBatch = null;
++                dismissExternalMediaDialog();
++                if (isFinishing() || isDestroyed() || SharedConfig.appLocked || currentAccount != account
++                        || UserConfig.selectedAccount != account || !UserConfig.isValidAccount(account)
++                        || !UserConfig.getInstance(account).isClientActivated() || SharedConfig.isWaitingForPasscodeEnter
++                        || AndroidUtilities.needShowPasscode(false)) return;
++                if (status != SafeBatchShare.Status.READY) {
++                    Toast.makeText(this, status == SafeBatchShare.Status.UNSUPPORTED
++                            ? R.string.SafeGramBatchShareInvalid : R.string.SafeGramBatchShareRetry, Toast.LENGTH_LONG).show();
++                    return;
++                }
++                java.util.function.Consumer<Boolean> proceed = importHistory -> {
++                    if (generation != externalShareGeneration || isFinishing() || isDestroyed() || SharedConfig.appLocked
++                            || UserConfig.selectedAccount != account || currentAccount != account
++                            || !UserConfig.getInstance(account).isClientActivated() || SharedConfig.isWaitingForPasscodeEnter
++                            || AndroidUtilities.needShowPasscode(false)) return;
++                    continueNamedIntent(incoming, isNew, false, progress, rebuildFragments, openedTelegram,
++                            intentAccount, null, null, null, importHistory ? entries : SafeBatchShare.ordinary(entries));
++                };
++                boolean exportFound = false;
++                for (SafeBatchShare.Entry e : entries) if (e.chatExport) { exportFound = true; break; }
++                if (!exportFound) {
++                    proceed.accept(false);
++                    return;
++                }
++                // Export recognition is a hint, not consent to submit the history header to Telegram.
++                AlertDialog choice = new AlertDialog.Builder(this)
++                        .setTitle(getString(R.string.SafeGramBatchHistoryChoice))
++                        .setMessage(getString(R.string.SafeGramBatchHistoryInfo))
++                        .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
++                        .setPositiveButton(getString(R.string.SafeGramBatchOrdinary), (d, w) -> proceed.accept(false))
++                        .setNeutralButton(getString(R.string.SafeGramBatchHistoryImport), (d, w) -> proceed.accept(true))
++                        .create();
++                pendingExternalDialog = choice;
++                choice.setOnDismissListener(d -> { if (pendingExternalDialog == choice) pendingExternalDialog = null; });
++                choice.show();
++            });
++            pendingExternalBatch = job;
++            AlertDialog dialog = new AlertDialog(this, AlertDialog.ALERT_TYPE_SPINNER);
++            pendingExternalDialog = dialog;
++            dialog.setOnCancelListener(ignored -> cancelExternalMedia());
++            dialog.showDelayed(250);
++            job.start();
++            return true;
++        }
+         if (media == null && !restore && Intent.ACTION_SEND.equals(intent.getAction())
+                 && (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
+                 && currentAccount == intentAccount[0] && UserConfig.isValidAccount(currentAccount)) {
+@@ -1882,7 +1964,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
+                             if (isFinishing() || isDestroyed() || SharedConfig.appLocked || currentAccount != account
+                                     || UserConfig.selectedAccount != account || !UserConfig.isValidAccount(account)
+                                     || SharedConfig.isWaitingForPasscodeEnter || AndroidUtilities.needShowPasscode(false)) return;
+-                            continueNamedIntent(incoming, isNew, restore, progress, rebuildFragments, openedTelegram, intentAccount, null, null, name);
++                            continueNamedIntent(incoming, isNew, restore, progress, rebuildFragments, openedTelegram, intentAccount, null, null, name, null);
+                         });
+                         pendingExternalName = job;
+                         job.start();
+@@ -1891,13 +1973,14 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
+                 }
+             }
+         }
+-        return continueNamedIntent(intent, isNew, restore, progress, rebuildFragments, openedTelegram, intentAccount, media, card, null);
++        return continueNamedIntent(intent, isNew, restore, progress, rebuildFragments, openedTelegram, intentAccount, media, card, null, null);
+     }
+ 
+     @SuppressLint("Range")
+     private boolean continueNamedIntent(Intent intent, boolean isNew, boolean restore, Browser.Progress progress,
+                                         boolean rebuildFragments, boolean openedTelegram, final int[] intentAccount,
+-                                        SafePendingMedia media, SafePreparedContact card, String preparedName) {
++                                        SafePendingMedia media, SafePreparedContact card, String preparedName,
++                                        List<SafeBatchShare.Entry> batch) {
+         final int flags = intent.getFlags();
+         final String action = intent.getAction();
+         final boolean isVoipIntent = "voip".equals(action);
+@@ -2110,118 +2193,20 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
+                         importingStickersSoftware = null;
+                     }
+                 } else if (Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())) {
+-                    boolean error = false;
+-                    try {
+-                        ArrayList<Parcelable> uris = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+-                        String type = intent.getType();
+-                        if (uris != null) {
+-                            for (int a = 0; a < uris.size(); a++) {
+-                                Parcelable parcelable = uris.get(a);
+-                                if (!(parcelable instanceof Uri)) {
+-                                    parcelable = Uri.parse(parcelable.toString());
+-                                }
+-                                Uri uri = (Uri) parcelable;
+-                                if (uri != null) {
+-                                    if (AndroidUtilities.isInternalUri(uri)) {
+-                                        uris.remove(a);
+-                                        a--;
+-                                    }
+-                                }
+-                            }
+-                            if (uris.isEmpty()) {
+-                                uris = null;
+-                            }
+-                        }
+-                        if (uris != null) {
+-                            if (type != null && (type.startsWith("image/") || type.startsWith("video/"))) {
+-                                for (int a = 0; a < uris.size(); a++) {
+-                                    Parcelable parcelable = uris.get(a);
+-                                    if (!(parcelable instanceof Uri)) {
+-                                        parcelable = Uri.parse(parcelable.toString());
+-                                    }
+-                                    Uri uri = (Uri) parcelable;
+-                                    final String itemType = getContentResolver().getType(uri);
+-                                    addSharedPhotoUri(uri, itemType != null ? itemType.startsWith("video/") : type.startsWith("video/"));
+-                                }
++                    if (batch == null || batch.isEmpty()) {
++                        Toast.makeText(this, R.string.SafeGramBatchShareInvalid, Toast.LENGTH_SHORT).show();
++                    } else {
++                        for (SafeBatchShare.Entry file : batch) {
++                            if (file.media) {
++                                addSharedPhotoUri(file.uri, file.video);
++                            } else if (file.chatExport && dialogId == 0) {
++                                exportingChatUri = file.uri;
+                             } else {
+-                                Set<String> exportUris = MessagesController.getInstance(intentAccount[0]).exportUri;
+-                                for (int a = 0; a < uris.size(); a++) {
+-                                    Parcelable parcelable = uris.get(a);
+-                                    if (!(parcelable instanceof Uri)) {
+-                                        parcelable = Uri.parse(parcelable.toString());
+-                                    }
+-                                    Uri uri = (Uri) parcelable;
+-                                    final String itemType = getContentResolver().getType(uri);
+-                                    if (itemType != null && (itemType.startsWith("image/") || itemType.startsWith("video/"))) {
+-                                        if (photoPathsArray == null) {
+-                                            photoPathsArray = new ArrayList<>();
+-                                        }
+-                                        SendMessagesHelper.SendingMediaInfo info = new SendMessagesHelper.SendingMediaInfo();
+-                                        info.uri = uri;
+-                                        info.isVideo = itemType.startsWith("video/");
+-                                        photoPathsArray.add(info);
+-                                        continue;
+-                                    }
+-                                    // Keep document selection as a URI until the existing background preparation.
+-                                    String path = BuildVars.NO_SCOPED_STORAGE ? AndroidUtilities.getPath(uri) : null;
+-                                    String originalPath = parcelable.toString();
+-                                    if (originalPath == null) {
+-                                        originalPath = path;
+-                                    }
+-
+-                                    if (BuildVars.LOGS_ENABLED) {
+-                                        FileLog.d("export path = " + originalPath);
+-                                    }
+-                                    if (dialogId == 0 && originalPath != null && exportingChatUri == null) {
+-                                        boolean ok = false;
+-                                        String fileName = FileLoader.fixFileName(MediaController.getFileName(uri));
+-                                        for (String u : exportUris) {
+-                                            try {
+-                                                Pattern pattern = Pattern.compile(u);
+-                                                if (pattern.matcher(originalPath).find() || pattern.matcher(fileName).find()) {
+-                                                    exportingChatUri = uri;
+-                                                    ok = true;
+-                                                    break;
+-                                                }
+-                                            } catch (Exception e) {
+-                                                FileLog.e(e);
+-                                            }
+-                                        }
+-                                        if (ok) {
+-                                            continue;
+-                                        } else if (originalPath.startsWith("content://com.kakao.talk") && originalPath.endsWith("KakaoTalkChats.txt")) {
+-                                            exportingChatUri = uri;
+-                                            continue;
+-                                        }
+-                                    }
+-                                    if (path != null) {
+-                                        if (path.startsWith("file:")) {
+-                                            path = path.replace("file://", "");
+-                                        }
+-                                        if (documentsPathsArray == null) {
+-                                            documentsPathsArray = new ArrayList<>();
+-                                            documentsOriginalPathsArray = new ArrayList<>();
+-                                        }
+-                                        documentsPathsArray.add(path);
+-                                        documentsOriginalPathsArray.add(originalPath);
+-                                    } else {
+-                                        if (documentsUrisArray == null) {
+-                                            documentsUrisArray = new ArrayList<>();
+-                                        }
+-                                        documentsUrisArray.add(uri);
+-                                        documentsMimeType = type;
+-                                    }
+-                                }
++                                if (documentsUrisArray == null) documentsUrisArray = new ArrayList<>();
++                                documentsUrisArray.add(file.uri);
++                                documentsMimeType = intent.getType();
+                             }
+-                        } else {
+-                            error = true;
+                         }
+-                    } catch (Exception e) {
+-                        FileLog.e(e);
+-                        error = true;
+-                    }
+-                    if (error) {
+-                        Toast.makeText(this, LocaleController.getString(R.string.UnsupportedContent), Toast.LENGTH_SHORT).show();
+                     }
+                 } else if (Intent.ACTION_VIEW.equals(intent.getAction())) {
+                     Uri data = intent.getData();
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/SafeBatchShare.java b/TMessagesProj/src/main/java/org/telegram/ui/SafeBatchShare.java
+new file mode 100644
+index 0000000..adf9f5c
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/SafeBatchShare.java
+@@ -0,0 +1,183 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package org.telegram.ui;
++
++import android.content.ContentResolver;
++import android.database.Cursor;
++import android.net.Uri;
++import android.os.CancellationSignal;
++import android.os.Handler;
++import android.os.Looper;
++import android.os.SystemClock;
++import android.provider.OpenableColumns;
++
++import org.telegram.messenger.AndroidUtilities;
++
++import java.io.IOException;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.List;
++import java.util.Set;
++import java.util.concurrent.FutureTask;
++import java.util.concurrent.RejectedExecutionException;
++import java.util.concurrent.SynchronousQueue;
++import java.util.concurrent.ThreadPoolExecutor;
++import java.util.concurrent.TimeUnit;
++import java.util.regex.Pattern;
++import java.util.regex.PatternSyntaxException;
++
++/** External attachment batch: bounded classification; never opens content or sends a message. */
++final class SafeBatchShare {
++    static final int MAX_ITEMS = 64;
++    static final long BUDGET_MS = 6_000;
++    private static final Handler UI = new Handler(Looper.getMainLooper());
++    private static final ThreadPoolExecutor WORK = single("SafeGram attachment metadata");
++    private static final ThreadPoolExecutor STOP = single("SafeGram batch cancellation");
++    private static ThreadPoolExecutor single(String name) {
++        return new ThreadPoolExecutor(0, 1, 15, TimeUnit.SECONDS, new SynchronousQueue<>(), work -> {
++            Thread t = new Thread(work, name);
++            t.setDaemon(true);
++            return t;
++        });
++    }
++
++    enum Status { READY, UNSUPPORTED, BUSY, TIMED_OUT }
++    static final class Entry {
++        final Uri uri;
++        final boolean media, video, chatExport;
++        Entry(Uri u, boolean m, boolean v, boolean e) { uri = u; media = m; video = v; chatExport = e; }
++    }
++    interface Listener { void finished(SafeBatchShare job, Status status, List<Entry> entries); }
++
++    static List<Entry> ordinary(List<Entry> input) {
++        ArrayList<Entry> out = new ArrayList<>(input.size());
++        for (Entry e : input) out.add(e.chatExport ? new Entry(e.uri, e.media, e.video, false) : e);
++        return out;
++    }
++
++    static List<Uri> snapshot(List<?> source) {
++        if (source == null || source.isEmpty() || source.size() > MAX_ITEMS) throw new IllegalArgumentException();
++        ArrayList<Uri> uris = new ArrayList<>(source.size());
++        for (Object value : source) {
++            if (!(value instanceof Uri)) throw new IllegalArgumentException();
++            Uri uri = (Uri)value;
++            if (!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme()) || uri.getAuthority() == null
++                    || uri.getAuthority().isEmpty() || uri.toString().length() > 4096) throw new IllegalArgumentException();
++            uris.add(uri);
++        }
++        return Collections.unmodifiableList(uris);
++    }
++
++    // Copy only the client's configured export patterns. Never compile a pattern supplied as
++    // attachment metadata. Missing optional metadata only changes export auto-detection.
++    static ArrayList<String> snapshotPatterns(Set<String> trusted) {
++        ArrayList<String> out = new ArrayList<>();
++        if (trusted != null) {
++            int seen = 0;
++            for (String pattern : trusted) {
++                if (++seen > 32) break;
++                if (pattern != null && !pattern.isEmpty() && pattern.length() <= 256) out.add(pattern);
++            }
++        }
++        return out;
++    }
++
++    private final CancellationSignal signal = new CancellationSignal();
++    private final FutureTask<Void> task;
++    private final long expires = SystemClock.elapsedRealtime() + BUDGET_MS;
++    private final Runnable deadline = () -> end(Status.TIMED_OUT, null);
++    private Listener listener;
++    private volatile boolean cancelled;
++
++    SafeBatchShare(ContentResolver resolver, List<Uri> items, String declared, List<String> patterns, Listener done) {
++        listener = done;
++        task = new FutureTask<>(() -> {
++            List<Entry> result = null;
++            try {
++                ArrayList<Pattern> matchers = new ArrayList<>();
++                for (String p : patterns) {
++                    try { matchers.add(Pattern.compile(p)); } catch (PatternSyntaxException ignored) {}
++                }
++                ArrayList<Entry> entries = new ArrayList<>(items.size());
++                boolean foundExport = false;
++                for (Uri uri : items) {
++                    check();
++                    if (AndroidUtilities.isInternalUri(uri)) throw new IOException("Unsupported attachment");
++                    String type = null;
++                    try { type = resolver.getType(uri); }
++                    catch (SecurityException denied) { throw denied; }
++                    catch (RuntimeException ignored) { /* provider may omit its MIME type */ }
++                    check();
++                    if (type == null || type.isEmpty() || type.length() > 255) type = declared;
++                    boolean video = type != null && type.startsWith("video/");
++                    boolean media = video || (type != null && type.startsWith("image/"));
++                    boolean export = false;
++                    if (!media && !foundExport) {
++                        String path = uri.toString();
++                        export = path.startsWith("content://com.kakao.talk") && path.endsWith("KakaoTalkChats.txt");
++                        if (!export && !matchers.isEmpty()) {
++                            String name = SafeShareName.safeName(uri.getLastPathSegment());
++                            try (Cursor cursor = resolver.query(uri, new String[]{OpenableColumns.DISPLAY_NAME},
++                                    null, null, null, signal)) {
++                                if (cursor != null && cursor.moveToFirst()) {
++                                    String value = SafeShareName.safeName(cursor.getString(0));
++                                    if (!value.isEmpty()) name = value;
++                                }
++                            } catch (SecurityException denied) { throw denied; }
++                            catch (RuntimeException ignored) { /* keep bounded fallback */ }
++                            check();
++                            for (Pattern matcher : matchers) {
++                                check();
++                                if (matcher.matcher(path).find() || matcher.matcher(name).find()) { export = true; break; }
++                            }
++                        }
++                    }
++                    if (export) foundExport = true;
++                    entries.add(new Entry(uri, media, video, export));
++                }
++                check();
++                result = Collections.unmodifiableList(entries);
++            } catch (IOException | RuntimeException ignored) {
++                // Do not log URI paths, sender metadata or provider details.
++            }
++            List<Entry> completed = result;
++            UI.post(() -> end(completed == null ? Status.UNSUPPORTED : Status.READY, completed));
++            return null;
++        });
++    }
++
++    private void check() throws IOException {
++        if (cancelled || Thread.currentThread().isInterrupted() || SystemClock.elapsedRealtime() >= expires)
++            throw new IOException("Import stopped");
++    }
++
++    void start() {
++        try { WORK.execute(task); UI.postDelayed(deadline, BUDGET_MS); }
++        catch (RejectedExecutionException busy) { end(Status.BUSY, null); }
++    }
++
++    void cancel() {
++        listener = null;
++        UI.removeCallbacks(deadline);
++        stopWork();
++    }
++
++    private void end(Status status, List<Entry> entries) {
++        Listener target = listener;
++        listener = null;
++        UI.removeCallbacks(deadline);
++        if (target == null) return;
++        if (SystemClock.elapsedRealtime() >= expires) status = Status.TIMED_OUT;
++        if (status == Status.TIMED_OUT) stopWork();
++        target.finished(this, status, status == Status.READY ? entries : Collections.emptyList());
++    }
++
++    private void stopWork() {
++        if (cancelled) return;
++        cancelled = true;
++        task.cancel(true);
++        try { STOP.execute(() -> { try { signal.cancel(); } catch (RuntimeException ignored) {} }); }
++        catch (RejectedExecutionException ignored) {
++            // Stuck providers can't enqueue more readers or retain this Activity's callback.
++        }
++    }
++}
+diff --git a/TMessagesProj/src/main/res/values/safegram_batch_share.xml b/TMessagesProj/src/main/res/values/safegram_batch_share.xml
+new file mode 100644
+index 0000000..7aaeb31
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_batch_share.xml
+@@ -0,0 +1,9 @@
++<resources>
++    <string name="SafeGramBatchShareTooMany">Select no more than 64 attachments at a time.</string>
++    <string name="SafeGramBatchShareInvalid">Could not prepare all selected attachments. Choose the files again. Nothing was sent.</string>
++    <string name="SafeGramBatchShareRetry">Attachment details were not available in time. Try again or select fewer files. Nothing was sent.</string>
++    <string name="SafeGramBatchHistoryChoice">Possible chat history file</string>
++    <string name="SafeGramBatchHistoryInfo">Ordinary sharing opens the recipient picker. Importing history opens a separate confirmation before the file header is sent to Telegram.</string>
++    <string name="SafeGramBatchOrdinary">Share normally</string>
++    <string name="SafeGramBatchHistoryImport">Import…</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_batch_share.xml b/TMessagesProj/src/main/res/values-ru/safegram_batch_share.xml
+new file mode 100644
+index 0000000..5c1c6c1
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_batch_share.xml
+@@ -0,0 +1,9 @@
++<resources>
++    <string name="SafeGramBatchShareTooMany">Выберите не больше 64 вложений за раз.</string>
++    <string name="SafeGramBatchShareInvalid">Не удалось подготовить все выбранные вложения. Выберите файлы заново. Ничего не отправлено.</string>
++    <string name="SafeGramBatchShareRetry">Не удалось вовремя получить сведения о вложениях. Повторите или выберите меньше файлов. Ничего не отправлено.</string>
++    <string name="SafeGramBatchHistoryChoice">Возможно, это история чата</string>
++    <string name="SafeGramBatchHistoryInfo">При обычной отправке откроется выбор получателя. Импорт истории откроет отдельное подтверждение перед отправкой начала файла в Telegram.</string>
++    <string name="SafeGramBatchOrdinary">К выбору чата</string>
++    <string name="SafeGramBatchHistoryImport">Импорт…</string>
++</resources>
+diff --git a/Tools/safegram/batch-share-test/BatchShareTest.java b/Tools/safegram/batch-share-test/BatchShareTest.java
+new file mode 100644
+index 0000000..9130353
+--- /dev/null
++++ b/Tools/safegram/batch-share-test/BatchShareTest.java
+@@ -0,0 +1,68 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package org.telegram.ui;
++import android.content.*;
++import android.database.*;
++import android.net.*;
++import android.os.*;
++import java.util.*;
++
++public class BatchShareTest {
++    static int checks;
++    static void ok(boolean pass, String message) { if (!pass) throw new AssertionError(message); checks++; }
++    static Uri doc(String name) { return new Uri("content", "fixtures", name); }
++    static final class Resolver extends ContentResolver {
++        final Thread owner=Thread.currentThread(); int types, queries, closes;
++        public String getType(Uri u) {
++            ok(Thread.currentThread()!=owner,"getType off main"); types++;
++            if ("clip".equals(u.n))return "video/mp4"; if("pic".equals(u.n))return "image/png";
++            if ("opaque".equals(u.n))return null; return "text/plain";
++        }
++        public Cursor query(Uri u,String[] p,String s,String[] a,String o,CancellationSignal c){
++            ok(Thread.currentThread()!=owner,"query off main"); queries++;
++            return new Cursor(){
++                public boolean moveToFirst(){return true;}public String getString(int i){return "log".equals(u.n)?"fixture-export.txt":"notes.txt";}
++                public void close(){closes++;}
++            };
++        }
++    }
++    static void invalid(List<?> list){try{SafeBatchShare.snapshot(list);throw new AssertionError("not rejected");}
++        catch(IllegalArgumentException expected){ checks++; }}
++    public static void main(String[] args)throws Exception {
++        Uri a=doc("doc"), b=doc("clip"), c=doc("log"), d=doc("pic");
++        invalid(null); invalid(List.of()); invalid(List.of("not-a-uri")); invalid(List.of(new Uri("file","files","sample")));
++        invalid(List.of(new Uri("content","","sample"))); invalid(Collections.nCopies(65,a));
++        ok(SafeBatchShare.snapshot(Collections.nCopies(64,a)).size()==64,"64 valid");
++        ArrayList<Uri> raw=new ArrayList<>(List.of(a,b,c,d)); List<Uri> source=SafeBatchShare.snapshot(raw);
++        raw.clear();ok(source.size()==4,"immutable detached copy");
++        var ps=new LinkedHashSet<String>();for(int i=0;i<40;i++)ps.add("pattern-"+i);
++        ok(SafeBatchShare.snapshotPatterns(ps).size()==32,"bounded configured patterns");
++        Resolver rs=new Resolver();
++        ArrayList<SafeBatchShare.Entry> entries=new ArrayList<>();
++        SafeBatchShare first=new SafeBatchShare(rs,source,"*/*",List.of("fixture-export\\.txt"),(job,status,result)->{
++            ok(status==SafeBatchShare.Status.READY,"complete"); entries.addAll(result);
++        });
++        first.start(); Handler.take().run();
++        ok(entries.size()==4 && entries.get(0).uri==a && entries.get(3).uri==d, "order retained");
++        ok(entries.get(1).media && entries.get(1).video && entries.get(3).media && !entries.get(3).video,"typed video and image");
++        ok(entries.get(2).chatExport && !entries.get(0).chatExport, "configured export hint");
++        var ordinary=SafeBatchShare.ordinary(entries);
++        ok(!ordinary.get(2).chatExport && ordinary.get(2).uri==c && entries.get(2).chatExport,"ordinary path disables import only");
++        ok(rs.queries==2 && rs.closes==rs.queries,"bounded metadata for ordinary docs only; cursors closed");
++        SafeBatchShare allOrNone=new SafeBatchShare(rs,List.of(a,new Uri("content","app-private","example")),"text/plain",List.of(),(job,status,r)->{
++            ok(status==SafeBatchShare.Status.UNSUPPORTED && r.isEmpty(),"invalid item prevents partial success");
++        });
++        allOrNone.start(); Handler.take().run();
++        SafeBatchShare fallback=new SafeBatchShare(rs,List.of(doc("opaque")),"video/mp4",List.of(),(job,status,r)->{
++            ok(status==SafeBatchShare.Status.READY && r.get(0).video,"missing provider type uses declared scope");
++        });
++        fallback.start();Handler.take().run();
++        final int[] called={0};
++        SafeBatchShare cancelled=new SafeBatchShare(rs,List.of(a),"text/plain",List.of(),(job,status,r)->called[0]++);
++        cancelled.start();Runnable queued=Handler.take();cancelled.cancel();queued.run();ok(called[0]==0,"stale callback dropped");
++        SafeBatchShare late=new SafeBatchShare(rs,List.of(a),"text/plain",List.of(),(job,status,r)->{
++            ok(status==SafeBatchShare.Status.TIMED_OUT && r.isEmpty(),"deadline before main delivery discards complete data");
++        });
++        late.start();queued=Handler.take();SystemClock.now+=SafeBatchShare.BUDGET_MS+1;queued.run();
++        System.out.println(checks+" batch checks passed (finite synthetic input, JVM, no Android runtime)");
++    }
++}
+diff --git a/Tools/safegram/batch-share-test/check.py b/Tools/safegram/batch-share-test/check.py
+new file mode 100644
+index 0000000..d7d9ba9
+--- /dev/null
++++ b/Tools/safegram/batch-share-test/check.py
+@@ -0,0 +1,31 @@
++"""Offline batch classification tests: compile actual worker with narrow Android test doubles."""
++from pathlib import Path
++import subprocess,sys,tempfile
++root=Path(sys.argv[1]).resolve() if sys.argv[1:] else Path(__file__).resolve().parents[3]
++ui=root/'TMessagesProj/src/main/java/org/telegram/ui'
++stubs={
++ 'android.net.Uri':'''public class Uri {public final String s,a,n; public Uri(String s,String a,String n){this.s=s;this.a=a;this.n=n;}
++ public String getScheme(){return s;}public String getAuthority(){return a;}public String getLastPathSegment(){return n;}
++ public String toString(){return s+"://"+a+"/"+n;}}''',
++ 'android.database.Cursor':'public interface Cursor extends AutoCloseable{boolean moveToFirst();String getString(int i);void close();}',
++ 'android.os.Looper':'public class Looper {public static Looper getMainLooper(){return new Looper();}}',
++ 'android.os.SystemClock':'public class SystemClock {public static volatile long now=1;public static long elapsedRealtime(){return now;}}',
++ 'android.os.CancellationSignal':'public class CancellationSignal{public volatile boolean c;public void cancel(){c=true;}public boolean isCanceled(){return c;}}',
++ 'android.os.Handler':'''public class Handler {public static final java.util.concurrent.BlockingQueue<Runnable> queued=new java.util.concurrent.LinkedBlockingQueue<>();
++ public Handler(Looper l){}public void postDelayed(Runnable r,long ms){}public void removeCallbacks(Runnable r){}
++ public void post(Runnable r){queued.add(r);}public static Runnable take()throws Exception{var r=queued.poll(3,java.util.concurrent.TimeUnit.SECONDS);
++ if(r==null)throw new AssertionError("missing callback");return r;}}''',
++ 'android.provider.OpenableColumns':'public class OpenableColumns{public static final String DISPLAY_NAME="_display_name";}',
++ 'android.content.ContentResolver':'''public abstract class ContentResolver{public static final String SCHEME_CONTENT="content";
++ public abstract String getType(android.net.Uri u);
++ public abstract android.database.Cursor query(android.net.Uri u,String[] p,String s,String[] args,String o,android.os.CancellationSignal cs);}''',
++ 'org.telegram.messenger.AndroidUtilities':'public class AndroidUtilities{public static boolean isInternalUri(android.net.Uri u){return u.a.equals("app-private");}}',
++ 'org.telegram.messenger.FileLoader':'public class FileLoader{public static String fixFileName(String n){return n;}}',
++}
++with tempfile.TemporaryDirectory() as temp:
++ t=Path(temp)
++ for name,text in stubs.items():
++  f=t/(name.replace(".","/")+".java");f.parent.mkdir(parents=True,exist_ok=True);f.write_text("package "+name.rsplit(".",1)[0]+";\n"+text)
++ c=t/'classes';c.mkdir()
++ subprocess.run(['java','-m','jdk.compiler/com.sun.tools.javac.Main','-d',str(c),*map(str,t.rglob('*.java')),str(ui/'SafeShareName.java'),str(ui/'SafeBatchShare.java'),str(Path(__file__).with_name('BatchShareTest.java'))],check=True)
++ subprocess.run(['java','-cp',str(c),'org.telegram.ui.BatchShareTest'],check=True)
