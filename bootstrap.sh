@@ -484,6 +484,18 @@ git -C "$dest" apply --check "$kit/patches/safegram-multi-attachment-metadata.pa
 git -C "$dest" apply "$kit/patches/safegram-multi-attachment-metadata.patch"
 git -C "$dest" apply --check "$kit/patches/safegram-chat-archive-preview.patch"
 git -C "$dest" apply "$kit/patches/safegram-chat-archive-preview.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-local-inventory-report.patch"
+git -C "$dest" apply "$kit/patches/safegram-local-inventory-report.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-readable-settings-rows.patch"
+git -C "$dest" apply "$kit/patches/safegram-readable-settings-rows.patch"
+git -C "$dest" apply --check "$kit/patches/manual-selection-feedback.patch"
+git -C "$dest" apply "$kit/patches/manual-selection-feedback.patch"
+git -C "$dest" apply --check "$kit/patches/manual-folder-navigation.patch"
+git -C "$dest" apply "$kit/patches/manual-folder-navigation.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-revoke-document-choice.patch"
+git -C "$dest" apply "$kit/patches/safegram-revoke-document-choice.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-history-and-share-bindings.patch"
+git -C "$dest" apply "$kit/patches/safegram-history-and-share-bindings.patch"
 # Built-in Kotlin can discover the existing full Java tree even after AGP is
 # pointed elsewhere. Remove the old plugin implementation from the reconstructed
 # checkout before installing only the shim plus SafeGram's guarded UI there.

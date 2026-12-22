@@ -1,0 +1,180 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
+@@ -1840,8 +1840,8 @@
+                             || SharedConfig.isWaitingForPasscodeEnter || AndroidUtilities.needShowPasscode(false)) return;
+                     if (!ready) {
+                         if (card != null) {
+-                            Toast.makeText(this, card.legacyBulkRefused ? R.string.SafeGramVcardLegacyBulk
+-                                    : R.string.SafeGramVcardImportFailed, Toast.LENGTH_LONG).show();
++                            Toast.makeText(this, io.safegram.SafeGramStrings.text(card.legacyBulkRefused ? R.string.SafeGramVcardLegacyBulk
++                                    : R.string.SafeGramVcardImportFailed), Toast.LENGTH_LONG).show();
+                         } else {
+                             Toast.makeText(this, LocaleController.getString(R.string.UnsupportedContent), Toast.LENGTH_SHORT).show();
+                         }
+@@ -1877,13 +1877,13 @@
+                 List<?> streams = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+                 if (streams != null && streams.size() > SafeBatchShare.MAX_ITEMS) {
+                     intent.setAction(null);
+-                    Toast.makeText(this, R.string.SafeGramBatchShareTooMany, Toast.LENGTH_LONG).show();
++                    Toast.makeText(this, io.safegram.SafeGramStrings.text(R.string.SafeGramBatchShareTooMany), Toast.LENGTH_LONG).show();
+                     return false;
+                 }
+                 files = SafeBatchShare.snapshot(streams);
+             } catch (RuntimeException invalid) {
+                 intent.setAction(null);
+-                Toast.makeText(this, R.string.SafeGramBatchShareInvalid, Toast.LENGTH_LONG).show();
++                Toast.makeText(this, io.safegram.SafeGramStrings.text(R.string.SafeGramBatchShareInvalid), Toast.LENGTH_LONG).show();
+                 return false;
+             }
+             Intent incoming = new Intent(intent);
+@@ -1902,8 +1902,8 @@
+                         || !UserConfig.getInstance(account).isClientActivated() || SharedConfig.isWaitingForPasscodeEnter
+                         || AndroidUtilities.needShowPasscode(false)) return;
+                 if (status != SafeBatchShare.Status.READY) {
+-                    Toast.makeText(this, status == SafeBatchShare.Status.UNSUPPORTED
+-                            ? R.string.SafeGramBatchShareInvalid : R.string.SafeGramBatchShareRetry, Toast.LENGTH_LONG).show();
++                    Toast.makeText(this, io.safegram.SafeGramStrings.text(status == SafeBatchShare.Status.UNSUPPORTED
++                            ? R.string.SafeGramBatchShareInvalid : R.string.SafeGramBatchShareRetry), Toast.LENGTH_LONG).show();
+                     return;
+                 }
+                 java.util.function.Consumer<Boolean> proceed = importHistory -> {
+@@ -1922,11 +1922,11 @@
+                 }
+                 // Export recognition is a hint, not consent to submit the history header to Telegram.
+                 AlertDialog choice = new AlertDialog.Builder(this)
+-                        .setTitle(getString(R.string.SafeGramBatchHistoryChoice))
+-                        .setMessage(getString(R.string.SafeGramBatchHistoryInfo))
++                        .setTitle(io.safegram.SafeGramStrings.text(R.string.SafeGramBatchHistoryChoice))
++                        .setMessage(io.safegram.SafeGramStrings.text(R.string.SafeGramBatchHistoryInfo))
+                         .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+-                        .setPositiveButton(getString(R.string.SafeGramBatchOrdinary), (d, w) -> proceed.accept(false))
+-                        .setNeutralButton(getString(R.string.SafeGramBatchHistoryImport), (d, w) -> proceed.accept(true))
++                        .setPositiveButton(io.safegram.SafeGramStrings.text(R.string.SafeGramBatchOrdinary), (d, w) -> proceed.accept(false))
++                        .setNeutralButton(io.safegram.SafeGramStrings.text(R.string.SafeGramBatchHistoryImport), (d, w) -> proceed.accept(true))
+                         .create();
+                 pendingExternalDialog = choice;
+                 choice.setOnDismissListener(d -> { if (pendingExternalDialog == choice) pendingExternalDialog = null; });
+@@ -2195,7 +2195,7 @@
+                     }
+                 } else if (Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())) {
+                     if (batch == null || batch.isEmpty()) {
+-                        Toast.makeText(this, R.string.SafeGramBatchShareInvalid, Toast.LENGTH_SHORT).show();
++                        Toast.makeText(this, io.safegram.SafeGramStrings.text(R.string.SafeGramBatchShareInvalid), Toast.LENGTH_SHORT).show();
+                     } else {
+                         for (SafeBatchShare.Entry file : batch) {
+                             if (file.media) {
+@@ -4176,7 +4176,7 @@
+             } finally {
+                 progressDialog.dismiss();
+             }
+-        }, ConnectionsManager.RequestFlagFailOnServerErrors));
++        }), ConnectionsManager.RequestFlagFailOnServerErrors);
+         historyAbort = () -> ConnectionsManager.getInstance(intentAccount).cancelRequest(requestId, true);
+     }
+ 
+diff --git a/Tools/safegram/release-bindings-test/check.py b/Tools/safegram/release-bindings-test/check.py
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/release-bindings-test/check.py
+@@ -0,0 +1,100 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-3.0-or-later
++"""Source-only regression: check the selected RPC overload and RU/EN resource declarations."""
++from pathlib import Path
++import re
++import sys
++import xml.etree.ElementTree as ET
++
++
++def require(test, reason):
++    if not test:
++        raise ValueError(reason)
++
++
++def code_only(text):
++    # Preserve offsets. Mask comments and Java string/character literals before delimiter tracking.
++    return re.sub(r'''//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*' ''',
++                  lambda m: ' ' * len(m.group()), text, flags=re.X)
++
++
++def call_args(text, ident):
++    clean = code_only(text)
++    matches = list(re.finditer(r'\b' + re.escape(ident) + r'\s*\(', clean))
++    require(len(matches) == 1, f'Expected one invocation: {ident}.')
++    start = matches[0].end()
++    begin = start
++    stack, args = [], []
++    for i in range(start, len(clean)):
++        ch = clean[i]
++        if ch in '({[':
++            stack.append(ch)
++        elif ch in ')}]':
++            if not stack:
++                require(ch == ')', f'Unexpected closing delimiter in {ident}.')
++                args.append(text[begin:i].strip())
++                return args
++            require(stack.pop() == {')':'(', '}':'{', ']':'['}[ch], f'Unmatched delimiter in {ident}.')
++        elif ch == ',' and not stack:
++            args.append(text[begin:i].strip())
++            begin = i + 1
++    raise ValueError(f'Unclosed invocation: {ident}.')
++
++
++def verify_request(method):
++    args = call_args(method, 'sendRequest')
++    require(len(args) == 3 and args[0] == 'req' and
++            args[2] == 'ConnectionsManager.RequestFlagFailOnServerErrors',
++            'Expected the failure policy on the RPC, not a timer or default overload.')
++    require(len(call_args(args[1], 'runOnUIThread')) == 1, 'UI callback should not receive an RPC flag.')
++
++
++def validate_labels(source, prefix, directories):
++    keys = set(re.findall(r'\bR\.string\.(' + prefix + r'\w+)\b', source))
++    require(bool(keys), 'No labels selected.')
++    for directory in directories:
++        expected = {k: [] for k in keys}
++        for path in directory.glob('safegram_*.xml'):
++            for row in ET.parse(path).getroot():
++                if row.tag == 'string' and row.get('name') in expected:
++                    expected[row.get('name')].append(''.join(row.itertext()).strip())
++        require(all(len(v) == 1 and v[0] for v in expected.values()),
++                'Missing, blank or duplicate resource in ' + directory.name)
++    return len(keys)
++
++
++def synthetics():
++    flag = 'ConnectionsManager.RequestFlagFailOnServerErrors'
++    inner = '() -> { dispatch("a,)", 1); /* ) */ }'
++    prefix = '(r, e) -> AndroidUtilities.runOnUIThread(' + inner
++    verify_request('cm.sendRequest(req, ' + prefix + '), ' + flag + ');')
++    for bad in ('cm.sendRequest(req, ' + prefix + ', ' + flag + '));',
++                'cm.sendRequest(req, ' + prefix + ', ' + flag + '), ' + flag + ');',
++                'cm.sendRequest(req, ' + prefix + '), 0);'):
++        try:
++            verify_request(bad)
++        except ValueError:
++            continue
++        raise AssertionError('Wrong overload passed.')
++
++
++def main(root):
++    synthetics()
++    t = root / 'TMessagesProj/src'
++    main = t / 'main'
++    activity = (main/'java/org/telegram/ui/LaunchActivity.java').read_text()
++    part = activity.split('private void submitHistoryPrefix(', 1)[1].split('private void openGroupCall(', 1)[0]
++    verify_request(part)
++    kotlin = (t/'lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt').read_text()
++    labels = 0
++    for text, prefix in ((activity,'SafeGramBatch'), (activity,'SafeGramVcard'),
++                         (activity,'SafeGramHistory'), (kotlin,'SafeGramCenter')):
++        labels += validate_labels(text, prefix, (main/'res'/q for q in ('values','values-ru')))
++    require('getString(R.string.SafeGramBatch' not in activity and
++            not re.search(r'Toast\.makeText\(this,\s*R\.string\.SafeGramBatch', activity),
++            'Use the application-language resolver for batch labels.')
++    print(f'Source only: RPC flag bound; {labels} referenced keys matched in base/Russian resources. No APK built.')
++
++
++if __name__ == '__main__':
++    main(Path(sys.argv[1]).resolve() if len(sys.argv)>1 else Path(__file__).resolve().parents[3])

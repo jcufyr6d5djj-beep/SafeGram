@@ -1,0 +1,131 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java
+@@ -1422,8 +1422,13 @@
+             this.resourcesProvider = resourcesProvider;
+             this.mini = mini;
+             setOrientation(HORIZONTAL);
++            setPadding(0, dp(7), 0, dp(7));
++            setMinimumHeight(dp(mini ? 48 : 50));
++            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
++            ViewCompat.setScreenReaderFocusable(this, true);
+ 
+             iconLayout = new FrameLayout(context);
++            iconLayout.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+             iconLayout.setBackground(iconBackground = new Background());
+ 
+             iconView = new ImageView(context);
+@@ -1431,20 +1436,22 @@
+             iconLayout.addView(iconView, LayoutHelper.createFrame(24, 24, Gravity.CENTER));
+ 
+             textLayout = new LinearLayout(context);
++            textLayout.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+             textLayout.setOrientation(VERTICAL);
+ 
+             titleView = new TextView(context);
+-            titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
++            titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+             titleView.setTypeface(AndroidUtilities.regular());
+             textLayout.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 0));
+ 
+             subtitleView = new TextView(context);
+-            subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
++            subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+             subtitleView.setTypeface(AndroidUtilities.regular());
+             textLayout.addView(subtitleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 0));
+ 
+             valueView = new TextView(context);
+-            valueView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
++            valueView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
++            valueView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+             valueView.setTypeface(AndroidUtilities.regular());
+             if (LocaleController.isRTL) {
+                 addView(valueView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 20, 0, 0, 0));
+@@ -1460,9 +1467,14 @@
+ 
+         @Override
+         public void updateColors() {
+-            titleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider));
+-            subtitleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider));
+-            valueView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, resourcesProvider));
++            final int surface = Theme.getColor(Theme.key_windowBackgroundWhite, resourcesProvider);
++            final int primary = readableColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider),
++                    surface, Color.BLACK);
++            titleView.setTextColor(primary);
++            subtitleView.setTextColor(readableColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider),
++                    surface, primary));
++            valueView.setTextColor(readableColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText, resourcesProvider),
++                    surface, primary));
+             iconBackground.setDrawBorder(hasBackground && (resourcesProvider != null ? resourcesProvider.isDark() : Theme.isCurrentThemeDark()));
+ 
+             var shouldApplyMonet = Theme.isCurrentThemeMonet();
+@@ -1477,11 +1489,27 @@
+         @Override
+         public void addColorKeys(HashSet<Integer> colors) {
+             colors.add(Theme.key_windowBackgroundWhiteBlackText);
++            colors.add(Theme.key_windowBackgroundWhite);
+             colors.add(Theme.key_windowBackgroundWhiteGrayText);
+             colors.add(Theme.key_windowBackgroundWhiteBlueText);
+         }
+ 
+-        private boolean twoLines;
++        private static int readableColor(int requested, int surface, int preferred) {
++            // Translucent custom surfaces have no reliable backing color at bind time.
++            if (Color.alpha(surface) != 255 || androidx.core.graphics.ColorUtils.calculateContrast(requested, surface) >= 4.5) return requested;
++            if (androidx.core.graphics.ColorUtils.calculateContrast(preferred, surface) >= 4.5) return preferred;
++            return androidx.core.graphics.ColorUtils.calculateContrast(Color.WHITE, surface) >= 4.5 ? Color.WHITE : Color.BLACK;
++        }
++
++        private static String rowLabel(CharSequence title, CharSequence subtitle, CharSequence value) {
++            final StringBuilder out = new StringBuilder();
++            for (CharSequence part : new CharSequence[]{title, subtitle, value}) {
++                if (TextUtils.isEmpty(part)) continue;
++                if (out.length() != 0) out.append(", ");
++                out.append(part);
++            }
++            return out.toString();
++        }
+ 
+         public void set(
+             int iconColorTop, int iconColorBottom, int icon,
+@@ -1497,7 +1525,9 @@
+             iconBackground.setColor(iconColorTop, iconColorBottom);
+             iconView.setImageResource(icon);
+             titleView.setText(title);
+-            subtitleView.setVisibility((twoLines = !TextUtils.isEmpty(subtitle)) ? View.VISIBLE : View.GONE);
++            final boolean hasSubtitle = !TextUtils.isEmpty(subtitle);
++            subtitleView.setVisibility(hasSubtitle ? View.VISIBLE : View.GONE);
++            setMinimumHeight(dp(hasSubtitle ? 60 : mini ? 48 : 50));
+             subtitleView.setText(subtitle);
+             setValue(value);
+             updateColors();
+@@ -1506,14 +1536,16 @@
+         public void setValue(CharSequence value) {
+             valueView.setVisibility(!TextUtils.isEmpty(value) ? View.VISIBLE : View.GONE);
+             valueView.setText(value);
++            setContentDescription(rowLabel(titleView.getText(), subtitleView.getText(), value));
+         }
+ 
+         @Override
+         protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+-            super.onMeasure(
+-                MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.EXACTLY),
+-                MeasureSpec.makeMeasureSpec(dp(mini ? 44 : twoLines ? 60 : 50), MeasureSpec.EXACTLY)
+-            );
++            // A trailing value must not starve the main label on narrow screens.
++            final int cap = MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED
++                    ? Integer.MAX_VALUE : Math.max(1, MeasureSpec.getSize(widthMeasureSpec) / 3);
++            if (valueView.getMaxWidth() != cap) valueView.setMaxWidth(cap);
++            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+         }
+ 
+         public static class Background extends Drawable {
+@@ -1614,7 +1646,7 @@
+                 item.id = id;
+                 item.iconResId = icon;
+                 item.text = title;
+-//                item.subtext = subtitle; useless
++                item.subtext = subtitle;
+                 item.textValue = value;
+                 item.longValue = ((long) iconColorBottom << 32) | (iconColorTop & 0xFFFFFFFFL);
+                 return item;

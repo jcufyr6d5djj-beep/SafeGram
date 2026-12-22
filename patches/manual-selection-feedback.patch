@@ -1,0 +1,78 @@
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertDocumentLayout.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertDocumentLayout.java
+@@ -785,6 +785,21 @@
+         });
+     }
+ 
++    private static final long FILE_NO_LONGER_AVAILABLE = -1L;
++    private static final long FILE_NOT_READABLE = -2L;
++
++    // A row is a snapshot; the provider or removable storage can change before a tap.
++    // Inspect metadata only, without opening, copying or replacing the selected file.
++    private static long manualSelectionLength(File file) {
++        try {
++            if (file == null || !file.isFile()) return FILE_NO_LONGER_AVAILABLE;
++            if (!file.canRead()) return FILE_NOT_READABLE;
++            return file.length();
++        } catch (SecurityException denied) {
++            return FILE_NOT_READABLE;
++        }
++    }
++
+     private boolean onItemClick(View view, Object object) {
+         boolean add;
+         if (object instanceof ListItem) {
+@@ -798,15 +813,22 @@
+                 selectedFilesOrder.remove(path);
+                 add = false;
+             } else {
+-                if (!item.file.canRead()) {
+-                    showErrorBox(LocaleController.getString(R.string.AccessError));
++                long selectedLength = manualSelectionLength(item.file);
++                if (selectedLength < 0) {
++                    showErrorBox(selectedLength == FILE_NOT_READABLE
++                            ? LocaleController.getString(R.string.AccessError)
++                            : io.safegram.SafeGramStrings.text(R.string.safegram_selection_unavailable));
++                    return false;
++                }
++                if (selectedLength == 0) {
++                    showErrorBox(io.safegram.SafeGramStrings.text(R.string.safegram_selection_empty));
+                     return false;
+                 }
+                 if (canSelectOnlyImageFiles && item.thumb == null) {
+                     showErrorBox(LocaleController.formatString("PassportUploadNotImage", R.string.PassportUploadNotImage));
+                     return false;
+                 }
+-                if ((item.file.length() > FileLoader.DEFAULT_MAX_FILE_SIZE && !UserConfig.getInstance(UserConfig.selectedAccount).isPremium()) || item.file.length() > FileLoader.DEFAULT_MAX_FILE_SIZE_PREMIUM) {
++                if ((selectedLength > FileLoader.DEFAULT_MAX_FILE_SIZE && !UserConfig.getInstance(UserConfig.selectedAccount).isPremium()) || selectedLength > FileLoader.DEFAULT_MAX_FILE_SIZE_PREMIUM) {
+                     LimitReachedBottomSheet limitReachedBottomSheet = new LimitReachedBottomSheet(parentAlert.baseFragment, parentAlert.getContainer().getContext(), LimitReachedBottomSheet.TYPE_LARGE_FILE, UserConfig.selectedAccount, null);
+                     limitReachedBottomSheet.setVeryLargeFile(true);
+                     limitReachedBottomSheet.show();
+@@ -817,9 +839,6 @@
+                     return false;
+                 }
+                 if (isSoundPicker && !isRingtone(item.file)) {
+-                    return false;
+-                }
+-                if (item.file.length() == 0) {
+                     return false;
+                 }
+                 if (parentAlert.storyMediaPicker) {
+--- a/TMessagesProj/src/main/res/values/safegram_brand_storage.xml
++++ b/TMessagesProj/src/main/res/values/safegram_brand_storage.xml
+@@ -10,4 +10,6 @@
+     <string name="safegram_older_files_pictures">Pictures</string>
+     <string name="safegram_older_files_downloads">Downloads</string>
+     <string name="safegram_older_files_action">Previously saved files, %1$s. Open folder to choose a file. Nothing is moved.</string>
++    <string name="safegram_selection_unavailable">This file is no longer available here. Go back and choose it again.</string>
++    <string name="safegram_selection_empty">This file is empty and cannot be attached. Choose another file.</string>
+ </resources>
+--- a/TMessagesProj/src/main/res/values-ru/safegram_brand_storage.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_brand_storage.xml
+@@ -10,4 +10,6 @@
+     <string name="safegram_older_files_pictures">Изображения</string>
+     <string name="safegram_older_files_downloads">Загрузки</string>
+     <string name="safegram_older_files_action">Ранее сохранённые файлы, %1$s. Откройте папку и выберите файл. Файлы не перемещаются.</string>
++    <string name="safegram_selection_unavailable">Файл больше недоступен здесь. Вернитесь в папку и выберите его снова.</string>
++    <string name="safegram_selection_empty">Файл пуст, его нельзя прикрепить. Выберите другой файл.</string>
+ </resources>

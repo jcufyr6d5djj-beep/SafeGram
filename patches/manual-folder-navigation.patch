@@ -1,0 +1,133 @@
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertDocumentLayout.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertDocumentLayout.java
+@@ -182,8 +182,8 @@
+                 try {
+                     if (currentDir == null) {
+                         listRoots();
+-                    } else {
+-                        listFiles(currentDir);
++                    } else if (!listFiles(currentDir, false)) {
++                        returnToFileRoots();
+                     }
+                     updateSearchButton();
+                 } catch (Exception e) {
+@@ -478,12 +478,7 @@
+                         int top = getTopForScroll();
+                         prepareAnimation();
+                         HistoryEntry he = listAdapter.history.remove(listAdapter.history.size() - 1);
+-                        parentAlert.actionBar.setTitle(he.title);
+-                        if (he.dir != null) {
+-                            listFiles(he.dir);
+-                        } else {
+-                            listRoots();
+-                        }
++                        restoreFolder(he);
+                         updateSearchButton();
+                         layoutManager.scrollToPositionWithOffset(0, top);
+                         runAnimation(ANIMATION_BACKWARD);
+@@ -1205,13 +1200,8 @@
+         if (listAdapter.history.size() > 0) {
+             prepareAnimation();
+             HistoryEntry he = listAdapter.history.remove(listAdapter.history.size() - 1);
+-            parentAlert.actionBar.setTitle(he.title);
+             int top = getTopForScroll();
+-            if (he.dir != null) {
+-                listFiles(he.dir);
+-            } else {
+-                listRoots();
+-            }
++            restoreFolder(he);
+             updateSearchButton();
+             layoutManager.scrollToPositionWithOffset(0, top);
+             runAnimation(ANIMATION_BACKWARD);
+@@ -1238,37 +1228,45 @@
+         delegate = documentSelectActivityDelegate;
+     }
+ 
++    // Browsing a stale or removed directory is not the same as browsing an empty one.
++    private static File[] readPickerEntries(File dir) {
++        try {
++            return dir == null ? null : dir.listFiles();
++        } catch (RuntimeException unavailable) {
++            return null;
++        }
++    }
++
++    private void returnToFileRoots() {
++        listAdapter.history.clear();
++        listRoots();
++        if (parentAlert.getCurrentAttachLayout() == this) {
++            parentAlert.actionBar.setTitle(LocaleController.getString(R.string.SelectFile));
++        }
++    }
++
++    private void restoreFolder(HistoryEntry entry) {
++        if (entry.dir != null && !listFiles(entry.dir, false)) {
++            returnToFileRoots();
++        } else {
++            if (entry.dir == null) listRoots();
++            parentAlert.actionBar.setTitle(entry.title);
++        }
++    }
++
+     private boolean listFiles(File dir) {
++        return listFiles(dir, true);
++    }
++
++    private boolean listFiles(File dir, boolean reportFailure) {
++        File[] files = readPickerEntries(dir);
++        if (files == null) {
++            if (reportFailure) {
++                showErrorBox(io.safegram.SafeGramStrings.text(R.string.safegram_picker_folder_unavailable));
++            }
++            return false;
++        }
+         hasFiles = false;
+-        if (!dir.canRead()) {
+-            if (dir.getAbsolutePath().startsWith(Environment.getExternalStorageDirectory().toString())
+-                    || dir.getAbsolutePath().startsWith("/sdcard")
+-                    || dir.getAbsolutePath().startsWith("/mnt/sdcard")) {
+-                if (!Environment.getExternalStorageState().equals(Environment.MEDIA_MOUNTED)
+-                        && !Environment.getExternalStorageState().equals(Environment.MEDIA_MOUNTED_READ_ONLY)) {
+-                    currentDir = dir;
+-                    listAdapter.items.clear();
+-                    String state = Environment.getExternalStorageState();
+-                    AndroidUtilities.clearDrawableAnimation(listView);
+-                    scrolling = true;
+-                    listAdapter.notifyDataSetChanged();
+-                    return true;
+-                }
+-            }
+-            showErrorBox(LocaleController.getString(R.string.AccessError));
+-            return false;
+-        }
+-        File[] files;
+-        try {
+-            files = dir.listFiles();
+-        } catch (Exception e) {
+-            showErrorBox(e.getLocalizedMessage());
+-            return false;
+-        }
+-        if (files == null) {
+-            showErrorBox(LocaleController.getString(R.string.UnknownError));
+-            return false;
+-        }
+         currentDir = dir;
+         listAdapter.items.clear();
+ 
+--- a/TMessagesProj/src/main/res/values/safegram_brand_storage.xml
++++ b/TMessagesProj/src/main/res/values/safegram_brand_storage.xml
+@@ -12,4 +12,5 @@
+     <string name="safegram_older_files_action">Previously saved files, %1$s. Open folder to choose a file. Nothing is moved.</string>
+     <string name="safegram_selection_unavailable">This file is no longer available here. Go back and choose it again.</string>
+     <string name="safegram_selection_empty">This file is empty and cannot be attached. Choose another file.</string>
++    <string name="safegram_picker_folder_unavailable">This folder is unavailable. It may have moved or its storage may be disconnected. Go back and choose a folder again.</string>
+ </resources>
+--- a/TMessagesProj/src/main/res/values-ru/safegram_brand_storage.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_brand_storage.xml
+@@ -12,4 +12,5 @@
+     <string name="safegram_older_files_action">Ранее сохранённые файлы, %1$s. Откройте папку и выберите файл. Файлы не перемещаются.</string>
+     <string name="safegram_selection_unavailable">Файл больше недоступен здесь. Вернитесь в папку и выберите его снова.</string>
+     <string name="safegram_selection_empty">Файл пуст, его нельзя прикрепить. Выберите другой файл.</string>
++    <string name="safegram_picker_folder_unavailable">Не удалось открыть папку. Возможно, её переместили или отключили накопитель. Вернитесь к списку и выберите папку снова.</string>
+ </resources>

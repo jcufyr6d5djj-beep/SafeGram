@@ -1,0 +1,202 @@
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -132,8 +132,11 @@
+     }
+ 
+     private val runtimeCheck = SafeRuntimeCheck(this)
++    private var inventoryBusy = false
++    private var inventoryScreenVisit = 0L
+ 
+     override fun onPause() {
++        ++inventoryScreenVisit
+         PluginLauncher.cancel(this)
+         runtimeCheck.cancel()
+         super.onPause()
+@@ -174,7 +177,8 @@
+         items.add(uButton(PreferenceItem.BATCH_PREFLIGHT, safeString(R.string.SafeGramBatchTitle), R.drawable.outline_shield_check))
+         items.add(uButton(PreferenceItem.PACK_PRIVACY, safeString(R.string.SafeGramPackPrivacyTitle), R.drawable.outline_shield_check))
+         items.add(uButton(PreferenceItem.INVENTORY, safeString(R.string.SafeGramCheckPlugins),
+-            R.drawable.outline_shield_check))
++            R.drawable.outline_shield_check, subtext = safeString(if (inventoryBusy)
++                R.string.SafeGramAuditReading else R.string.SafeGramAuditLocalOnly)))
+         items.add(uButton(PreferenceItem.CATALOG, safeString(R.string.SafeGramCatalogTitle), R.drawable.outline_shield_check))
+         items.add(uButton(PreferenceItem.EXPLORER, safeString(R.string.SafeGramExplorerTitle), R.drawable.outline_shield_check))
+         items.add(uButton(PreferenceItem.PLUGIN_PROVENANCE, safeString(R.string.SafeGramPluginReceiptTitle), R.drawable.outline_shield_check))
+@@ -599,29 +603,43 @@
+             BulletinFactory.of(this).createSimpleBulletin(R.raw.error, safeString(R.string.SafeGramAndroidVersion)).show()
+             return
+         }
++        if (inventoryBusy) return
++        val owner = SafePluginReviewOrigin.capture(this) ?: return
++        if (!owner.mayPresent()) return
+         val app = activity.applicationContext
++        val visit = inventoryScreenVisit
++        inventoryBusy = true
++        listView.adapter?.update(false)
+         Utilities.globalQueue.postRunnable {
+-            val result = SafePluginInventory.inspect(File(app.filesDir, "plugins").toPath())
+-            val applied = runCatching {
+-                app.getSharedPreferences("safegram_visual", 0).getInt("style", -1)
+-            }.getOrDefault(-2)
+-            val visual = when {
+-                SafeVisualPolicy.isApprovedStyle(applied) -> safeString(R.string.SafeGramAuditVisualValid)
+-                applied == -1 -> safeString(R.string.SafeGramAuditVisualNone)
+-                else -> safeString(R.string.SafeGramAuditVisualInvalid)
+-            }
+-            val report = listOf(
+-                SafeGramStrings.format(R.string.SafeGramAuditSummary,
+-                    result.executable, result.otherUntrusted, result.validatedPresets, result.blockedBinary),
+-                visual,
+-                safeString(if (result.incomplete) R.string.SafeGramAuditPartial else R.string.SafeGramAuditScope),
+-            ).joinToString("\n\n")
++            val result = try { SafePluginInventory.inspect(File(app.filesDir, "plugins").toPath()) }
++                catch (_: RuntimeException) { null }
++            val applied = try { app.getSharedPreferences("safegram_visual", 0).getInt("style", -1) }
++                catch (_: RuntimeException) { null }
+             AndroidUtilities.runOnUIThread {
+-                if (parentActivity === activity && !activity.isFinishing) {
+-                    showDialog(ProtectedReviewBuilder(activity)
+-                        .setTitle(safeString(R.string.SafeGramCheckPlugins)).setMessage(report)
+-                        .setPositiveButton(getString(R.string.OK), null).create())
+-                }
++                inventoryBusy = false
++                if (!owner.isCurrent()) return@runOnUIThread
++                listView.adapter?.update(false)
++                if (visit != inventoryScreenVisit || !owner.mayPresent()) return@runOnUIThread
++                val visual = when {
++                    applied == null -> R.string.SafeGramAuditVisualUnreadable
++                    SafeVisualPolicy.isApprovedStyle(applied) -> R.string.SafeGramAuditVisualValid
++                    applied == -1 -> R.string.SafeGramAuditVisualNone
++                    else -> R.string.SafeGramAuditVisualInvalid
++                }
++                val panel = SafeGramImportReviewDialog(this, activity, safeString(R.string.SafeGramAuditResultTitle))
++                val status = when {
++                    result == null -> R.string.SafeGramAuditUnavailable
++                    result.incomplete -> R.string.SafeGramAuditPartial
++                    else -> R.string.SafeGramAuditComplete
++                }
++                panel.section(safeString(R.string.SafeGramAuditStatus), safeString(status))
++                if (result != null) {
++                    panel.section(safeString(R.string.SafeGramAuditCounts), SafeGramStrings.format(R.string.SafeGramAuditSummary,
++                        result.executable, result.otherUntrusted, result.validatedPresets, result.blockedBinary))
++                }
++                panel.section(safeString(R.string.SafeGramAuditSavedStyle), safeString(visual))
++                panel.section(safeString(R.string.SafeGramAuditLimits), safeString(R.string.SafeGramAuditScope))
++                panel.show(null, null, null)
+             }
+         }
+     }
+--- a/TMessagesProj/src/main/res/values/safegram.xml
++++ b/TMessagesProj/src/main/res/values/safegram.xml
+@@ -42,13 +42,13 @@
+     <string name="SafeGramHeaderProgressive">Header: progressive blur</string>
+     <string name="SafeGramMenuGlass">Message menu: glass</string>
+     <string name="SafeGramMenuFlat">Message menu: solid</string>
+-    <string name="SafeGramCheckPlugins">Check all my plugins</string>
+-    <string name="SafeGramAuditSummary">Files with code indicators blocked: %1$d (binary or archive: %4$d). Valid-format presets: %3$d. Other unverified entries: %2$d.</string>
++    <string name="SafeGramCheckPlugins">Check plugin files</string>
++    <string name="SafeGramAuditSummary">Code or package indicators: %1$d (binary or archive signatures: %4$d). Recognized preset format: %3$d. Other entries: %2$d.</string>
+     <string name="SafeGramAuditVisualValid">The saved visual settings match the allowed format.</string>
+     <string name="SafeGramAuditVisualNone">No saved visual plugin.</string>
+     <string name="SafeGramAuditVisualInvalid">The saved visual settings contain an invalid record.</string>
+-    <string name="SafeGramAuditScope">Checked this app’s plugin folder. No files were run or deleted. This cannot tell whether another app or an earlier session was compromised.</string>
+-    <string name="SafeGramAuditPartial">Some entries could not be checked. They remain blocked; nothing was run or deleted.</string>
++    <string name="SafeGramAuditScope">This check covers only the local plugin folder and saved appearance. Nothing was started, changed or removed. A recognized format or known source is not proof that a file is safe.</string>
++    <string name="SafeGramAuditPartial">Some entries could not be checked. The counts below cover only the entries reached.</string>
+     <string name="SafeGramCatalogBadge">Built-in reviewed preset</string>
+     <string name="SafeGramUnknownPlugin">External file: format checked, author not verified.</string>
+     <string name="SafeGramTitleCenter">Title: centered</string>
+@@ -286,4 +286,14 @@
+     <string name="SafeGramPermissionRevokePack">Revoke all pack permissions</string>
+     <string name="SafeGramExteraReviewTitle">SafeGram · exteraGram plugin</string>
+     <string name="SafeGramExteraPreview">Open preview</string>
++    <string name="SafeGramAuditResultTitle">Plugin file report</string>
++    <string name="SafeGramAuditVisualUnreadable">The saved appearance could not be read.</string>
++    <string name="SafeGramAuditReading">Checking local files…</string>
++    <string name="SafeGramAuditLocalOnly">Local folder only · no files are run</string>
++    <string name="SafeGramAuditUnavailable">The folder could not be read. File counts are unavailable.</string>
++    <string name="SafeGramAuditComplete">The local folder check finished.</string>
++    <string name="SafeGramAuditCounts">What was found</string>
++    <string name="SafeGramAuditSavedStyle">Saved appearance</string>
++    <string name="SafeGramAuditLimits">Scope of this check</string>
++    <string name="SafeGramAuditStatus">Check status</string>
+ </resources>
+--- a/TMessagesProj/src/main/res/values-ru/safegram.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram.xml
+@@ -42,13 +42,13 @@
+     <string name="SafeGramHeaderProgressive">Шапка: плавное размытие</string>
+     <string name="SafeGramMenuGlass">Меню сообщения: стекло</string>
+     <string name="SafeGramMenuFlat">Меню сообщения: сплошное</string>
+-    <string name="SafeGramCheckPlugins">Проверить все мои плагины</string>
+-    <string name="SafeGramAuditSummary">Заблокированных файлов с признаками кода: %1$d (из них бинарных или архивов: %4$d). Пресетов допустимого формата: %3$d. Прочих непроверенных записей: %2$d.</string>
++    <string name="SafeGramCheckPlugins">Проверить файлы плагинов</string>
++    <string name="SafeGramAuditSummary">Признаки кода или пакета: %1$d (из них по сигнатуре двоичного файла или архива: %4$d). Знакомый формат набора: %3$d. Прочие записи: %2$d.</string>
+     <string name="SafeGramAuditVisualValid">Сохранённые настройки оформления соответствуют разрешённому формату.</string>
+     <string name="SafeGramAuditVisualNone">Сохранённых плагинов оформления нет.</string>
+     <string name="SafeGramAuditVisualInvalid">В сохранённых настройках оформления некорректная запись.</string>
+-    <string name="SafeGramAuditScope">Проверена папка плагинов этого приложения. Файлы не запускались и не удалялись. Нельзя определить, пострадало ли другое приложение или прежняя сессия.</string>
+-    <string name="SafeGramAuditPartial">Часть записей не удалось проверить. Они остаются заблокированными; ничего не запущено и не удалено.</string>
++    <string name="SafeGramAuditScope">Проверка касается только папки плагинов на этом устройстве и сохранённого оформления. Проверка не запускает, не изменяет и не удаляет файлы. Знакомый формат или известный источник не гарантируют безопасность.</string>
++    <string name="SafeGramAuditPartial">Часть записей проверить не удалось. Ниже приведён неполный подсчёт.</string>
+     <string name="SafeGramCatalogBadge">Встроенный проверенный пресет</string>
+     <string name="SafeGramUnknownPlugin">Сторонний файл: формат проверен, автор не подтверждён.</string>
+     <string name="SafeGramTitleCenter">Заголовок: по центру</string>
+@@ -286,4 +286,14 @@
+     <string name="SafeGramPermissionRevokePack">Отозвать все разрешения набора</string>
+     <string name="SafeGramExteraReviewTitle">SafeGram · плагин exteraGram</string>
+     <string name="SafeGramExteraPreview">Открыть предпросмотр</string>
++    <string name="SafeGramAuditResultTitle">Результаты проверки плагинов</string>
++    <string name="SafeGramAuditVisualUnreadable">Не удалось прочитать сохранённые настройки оформления.</string>
++    <string name="SafeGramAuditReading">Идёт проверка файлов…</string>
++    <string name="SafeGramAuditLocalOnly">Локальная папка · без запуска файлов</string>
++    <string name="SafeGramAuditUnavailable">Папку не удалось прочитать. Количество файлов неизвестно.</string>
++    <string name="SafeGramAuditComplete">Проверка папки завершена.</string>
++    <string name="SafeGramAuditCounts">Что найдено</string>
++    <string name="SafeGramAuditSavedStyle">Сохранённое оформление</string>
++    <string name="SafeGramAuditLimits">Что проверялось</string>
++    <string name="SafeGramAuditStatus">Статус проверки</string>
+ </resources>
+diff --git a/Tools/safegram/plugin-inventory-ui-test/check.py b/Tools/safegram/plugin-inventory-ui-test/check.py
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/plugin-inventory-ui-test/check.py
+@@ -0,0 +1,28 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-3.0-or-later
++"""Static regression coverage for a read-only inventory report and its accessible controls."""
++from pathlib import Path
++import re
++import xml.etree.ElementTree as ET
++
++root = Path(__file__).resolve().parents[3] / 'TMessagesProj/src'
++host = (root / 'lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt').read_text()
++s = host.split('    private fun checkExisting() {',1)[1].split('    companion object',1)[0]
++panel = (root / 'main/java/io/safegram/plugins/review/SafeGramImportReviewDialog.java').read_text()
++assert 'if (inventoryBusy) return' in s and s.index('inventoryBusy = true') < s.index('globalQueue.postRunnable')
++assert 'visit != inventoryScreenVisit || !owner.mayPresent()' in s
++assert s.index('inventoryBusy = false') < s.index('if (!owner.isCurrent())')
++assert 'panel.show(null, null, null)' in s and s.count('panel.section(') == 4
++assert 'button.setMinHeight(dp(48))' in panel and 'markHeading(heading)' in panel
++assert 'result == null -> R.string.SafeGramAuditUnavailable' in s and 'if (result != null)' in s
++assert 'result.incomplete -> R.string.SafeGramAuditPartial' in s
++assert 'applied == null -> R.string.SafeGramAuditVisualUnreadable' in s
++for lang in ('values','values-ru'):
++    xml = ET.parse(root / 'main/res' / lang / 'safegram.xml')
++    labels = {node.attrib['name']: node.text for node in xml.findall('string')}
++    for key in set(re.findall(r'R\.string\.(SafeGramAudit\w+)',s)) | {'SafeGramAuditReading','SafeGramAuditLocalOnly'}:
++        assert labels.get(key), key
++    assert sorted(re.findall(r'%[1-4]\$d',labels['SafeGramAuditSummary'])) == ['%1$d','%2$d','%3$d','%4$d']
++    assert 'block' not in labels['SafeGramAuditSummary'].lower() and 'блок' not in labels['SafeGramAuditSummary'].lower()
++    assert len({labels['SafeGramAuditUnavailable'],labels['SafeGramAuditPartial'],labels['SafeGramAuditComplete']}) == 3
++print('Plugin inventory UI: scope, outcomes, presentation, labels and close-only report verified')
+--- a/Tools/safegram/plugin-review-touch-test/check.py
++++ b/Tools/safegram/plugin-review-touch-test/check.py
+@@ -9,7 +9,7 @@
+ builder = (review / 'ProtectedReviewBuilder.java').read_text()
+ panel = (review / 'SafeGramImportReviewDialog.java').read_text()
+ checks = {
+-    'plugin manager dialogs use dedicated builder': host.count('ProtectedReviewBuilder(') == 8 and 'AlertDialog.Builder(' not in host,
++    'plugin manager dialogs use dedicated builder': host.count('ProtectedReviewBuilder(') == 7 and 'SafeGramImportReviewDialog(this, activity, safeString(R.string.SafeGramAuditResultTitle))' in host and 'AlertDialog.Builder(' not in host,
+     'report uses dedicated builder': 'new ProtectedReviewBuilder(' in panel and 'new AlertDialog.Builder(' not in panel,
+     'report keeps explicit native action-button filter': 'button.setFilterTouchesWhenObscured(true)' in panel,
+     'direct settings controls opt into system filter': 'super.createView(context).apply {' in host and 'filterTouchesWhenObscured = true' in host,
