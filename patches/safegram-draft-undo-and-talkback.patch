@@ -1,0 +1,241 @@
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/SafeGramInteractionPolicy.java
+@@ -0,0 +1,18 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram;
++
++/** Pure guard for short-lived, app-owned interaction preferences. */
++public final class SafeGramInteractionPolicy {
++    public static final int DEFAULT_SEEK_ANNOUNCEMENT_DELAY_MS = 200;
++    private SafeGramInteractionPolicy() {}
++
++    public static int seekAnnouncementDelay(int stored) {
++        return stored == 0 || stored == 400 ? stored : DEFAULT_SEEK_ANNOUNCEMENT_DELAY_MS;
++    }
++
++    public static boolean canUndo(long expectedRevision, long currentRevision,
++                                  String expectedText, CharSequence currentText) {
++        return expectedRevision == currentRevision && expectedText != null
++                && currentText != null && expectedText.contentEquals(currentText);
++    }
++}
+--- /dev/null
++++ b/Tools/safegram/InteractionPolicyTest.java
+@@ -0,0 +1,19 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram;
++
++public final class InteractionPolicyTest {
++    public static void main(String[] args) {
++        require(SafeGramInteractionPolicy.seekAnnouncementDelay(0) == 0);
++        require(SafeGramInteractionPolicy.seekAnnouncementDelay(200) == 200);
++        require(SafeGramInteractionPolicy.seekAnnouncementDelay(400) == 400);
++        require(SafeGramInteractionPolicy.seekAnnouncementDelay(-1) == 200);
++        require(SafeGramInteractionPolicy.seekAnnouncementDelay(Integer.MAX_VALUE) == 200);
++        require(SafeGramInteractionPolicy.canUndo(18, 18, "новый", new StringBuilder("новый")));
++        require(!SafeGramInteractionPolicy.canUndo(18, 19, "новый", "новый"));
++        require(!SafeGramInteractionPolicy.canUndo(18, 18, "новый", "изменён"));
++        require(!SafeGramInteractionPolicy.canUndo(18, 18, "новый", null));
++        require(!SafeGramInteractionPolicy.canUndo(18, 18, null, null));
++        System.out.println("SafeGram interaction policy: 10 checks passed.");
++    }
++    private static void require(boolean ok) { if (!ok) throw new AssertionError(); }
++}
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+@@ -527,6 +527,7 @@
+     private ActionBarMenu.LazyItem attachItem;
+     private ActionBarMenuItem.Item savedChatsItem, savedChatsGap;
+     private ActionBarMenuItem.Item safeGramTrimDraftItem;
++    private long safeGramDraftRevision;
+     private ActionBarMenuItem headerItem;
+     protected ActionBarMenuItem searchItem;
+     protected ActionBarMenuItem topicCreateItem;
+@@ -2531,6 +2532,7 @@
+ 
+         @Override
+         public void onTextChanged(final CharSequence text, boolean bigChange, boolean fromDraft) {
++            safeGramDraftRevision++;
+             MediaController.getInstance().setInputFieldHasText(!TextUtils.isEmpty(text) || chatActivityEnterView.isEditingMessage());
+             if (mentionContainer != null && mentionContainer.getAdapter() != null) {
+                 mentionContainer.getAdapter().searchUsernameOrHashtag(text, chatActivityEnterView.getCursorPosition(), messages, false, false);
+@@ -29833,6 +29835,7 @@
+ 
+     @Override
+     public void onBecomeFullyHidden() {
++        safeGramDraftRevision++;
+         hideTagSelector();
+         if (!getMessagesController().premiumFeaturesBlocked() && getMessagesController().transcribeAudioTrialWeeklyNumber <= 0 && !getMessagesController().didPressTranscribeButtonEnough() && !getUserConfig().isPremium() && messages != null && !VoiceRecognitionController.isCustomRecognitionEnabled()) {
+             for (int i = 0; i < messages.size(); ++i) {
+@@ -33505,6 +33508,20 @@
+                 // Only the user-confirmed editor replacement; no send operation.
+                 // Host API suppresses the text watcher's send-on-Enter path.
+                 composer.setFieldText(result, true, true);
++                final long appliedRevision = safeGramDraftRevision;
++                if (!result.contentEquals(field.getText()) || !BulletinFactory.canShowBulletin(this)) return;
++                BulletinFactory.of(this).createUndoBulletin(
++                        io.safegram.SafeGramStrings.text(R.string.SafeGramDraftChanged),
++                        () -> {
++                            if (!safeGramDraftContextAvailable() || getParentActivity() != activity || !isLastFragment()
++                                    || currentAccount != account || getDialogId() != dialog || getTopicId() != topic
++                                    || chatActivityEnterView != composer || composer.getEditField() != field
++                                    || !io.safegram.SafeGramInteractionPolicy.canUndo(appliedRevision,
++                                        safeGramDraftRevision, result, field.getText())
++                                    || !safeGramPlainDraft(field.getText())) return;
++                            composer.setFieldText(source, true, true);
++                        }, null).show();
++
+             });
+         } else {
+             builder.setPositiveButton(getString(R.string.OK), null);
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/SeekBarAccessibilityDelegate.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/SeekBarAccessibilityDelegate.java
+@@ -12,12 +12,27 @@
+ import androidx.annotation.Nullable;
+ import androidx.core.view.ViewCompat;
+ 
++import org.telegram.messenger.MessagesController;
++import io.safegram.SafeGramInteractionPolicy;
++
+ import java.util.HashMap;
+ import java.util.Map;
+ 
+ public abstract class SeekBarAccessibilityDelegate extends View.AccessibilityDelegate {
+ 
+     private static final CharSequence SEEK_BAR_CLASS_NAME = SeekBar.class.getName();
++    private static final String ANNOUNCEMENT_DELAY_KEY = "safegram_seek_accessibility_delay_ms";
++
++    public static int getAnnouncementDelay() {
++        return SafeGramInteractionPolicy.seekAnnouncementDelay(MessagesController.getGlobalMainSettings()
++                .getInt(ANNOUNCEMENT_DELAY_KEY, SafeGramInteractionPolicy.DEFAULT_SEEK_ANNOUNCEMENT_DELAY_MS));
++    }
++
++    public static void setAnnouncementDelay(int value) {
++        MessagesController.getGlobalMainSettings().edit().putInt(ANNOUNCEMENT_DELAY_KEY,
++                SafeGramInteractionPolicy.seekAnnouncementDelay(value)).apply();
++    }
++
+ 
+     private final Map<View, Runnable> accessibilityEventRunnables = new HashMap<>(4);
+     private final View.OnAttachStateChangeListener onAttachStateChangeListener = new View.OnAttachStateChangeListener() {
+@@ -27,7 +42,8 @@
+ 
+         @Override
+         public void onViewDetachedFromWindow(View v) {
+-            v.removeCallbacks(accessibilityEventRunnables.remove(v));
++            Runnable pending = accessibilityEventRunnables.remove(v);
++            if (pending != null) v.removeCallbacks(pending);
+             v.removeOnAttachStateChangeListener(this);
+         }
+     };
+@@ -56,15 +72,27 @@
+         if (!ViewCompat.isAttachedToWindow(host)) {
+             return;
+         }
+-        Runnable runnable = accessibilityEventRunnables.get(host);
+-        if (runnable == null) {
+-            accessibilityEventRunnables.put(host, runnable = () -> sendAccessibilityEvent(host, AccessibilityEvent.TYPE_VIEW_SELECTED));
+-            host.addOnAttachStateChangeListener(onAttachStateChangeListener);
+-        } else {
+-            host.removeCallbacks(runnable);
++        Runnable previous = accessibilityEventRunnables.remove(host);
++        if (previous != null) {
++            host.removeCallbacks(previous);
+             host.removeOnAttachStateChangeListener(onAttachStateChangeListener);
+         }
+-        host.postDelayed(runnable, 200);
++        final int delay = getAnnouncementDelay();
++        if (delay == 0) {
++            sendAccessibilityEvent(host, AccessibilityEvent.TYPE_VIEW_SELECTED);
++            return;
++        }
++        Runnable runnable = () -> {
++            accessibilityEventRunnables.remove(host);
++            host.removeOnAttachStateChangeListener(onAttachStateChangeListener);
++            if (ViewCompat.isAttachedToWindow(host)) sendAccessibilityEvent(host, AccessibilityEvent.TYPE_VIEW_SELECTED);
++        };
++        accessibilityEventRunnables.put(host, runnable);
++        host.addOnAttachStateChangeListener(onAttachStateChangeListener);
++        if (!host.postDelayed(runnable, delay)) {
++            accessibilityEventRunnables.remove(host);
++            host.removeOnAttachStateChangeListener(onAttachStateChangeListener);
++        }
+     }
+ 
+     @Override
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AppearancePreferencesActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AppearancePreferencesActivity.kt
+@@ -93,7 +93,8 @@
+         NEW_NAVIGATION_BAR_STYLE,
+         NEW_FAB_STYLE,
+         NEW_PROFILE_ACTIONS_STYLE,
+-        NEW_PLAYER_STYLE;
++        NEW_PLAYER_STYLE,
++        SAFEGRAM_SLIDER_ANNOUNCEMENT;
+ 
+         val id: Int = ordinal + 1
+     }
+@@ -210,6 +211,12 @@
+         items.add(uCheck(AppearanceItem.USE_SYSTEM_FONTS, getString(R.string.UseSystemFonts), useSystemFonts, linkAlias = "useSystemFonts"))
+         items.add(uCheck(AppearanceItem.USE_SYSTEM_EMOJI, getString(R.string.UseSystemEmoji), SharedConfig.useSystemEmoji, linkAlias = "useSystemEmoji"))
+         md3Styles.fill(items)
++        val sliderDelay = org.telegram.ui.Components.SeekBarAccessibilityDelegate.getAnnouncementDelay()
++        items.add(uButton(AppearanceItem.SAFEGRAM_SLIDER_ANNOUNCEMENT,
++            io.safegram.SafeGramStrings.text(R.string.SafeGramSeekAnnouncement),
++            value = safeGramSeekAnnouncementOptions()[if (sliderDelay == 0) 0 else if (sliderDelay == 400) 2 else 1],
++            linkAlias = "seekAnnouncement"))
++
+         items.add(uCheck(AppearanceItem.GOOEY_AVATAR_ANIMATION, getString(R.string.GooeyAvatarAnimation), gooeyAvatarAnimation, linkAlias = "gooeyAvatarAnimation"))
+         items.add(uCheck(AppearanceItem.CUSTOM_THEMES, getString(R.string.CustomChatThemes), customThemes, linkAlias = "customThemes"))
+         items.add(UItem.asShadow(getString(R.string.CustomChatThemesInfo)))
+@@ -230,10 +237,26 @@
+         items.add(UItem.asShadow())
+     }
+ 
++    private fun safeGramSeekAnnouncementOptions(): Array<CharSequence> = arrayOf(
++        io.safegram.SafeGramStrings.text(R.string.SafeGramSeekAnnouncementImmediate),
++        io.safegram.SafeGramStrings.text(R.string.SafeGramSeekAnnouncementDefault),
++        io.safegram.SafeGramStrings.text(R.string.SafeGramSeekAnnouncementDelayed),
++    )
++
+     override fun onClick(item: UItem, view: View, position: Int, x: Float, y: Float) {
+         if (item.id <= 0 || item.id > AppearanceItem.entries.size) return
+         val clickedItem = AppearanceItem.entries[item.id - 1]
+         when (clickedItem) {
++            AppearanceItem.SAFEGRAM_SLIDER_ANNOUNCEMENT -> {
++                val delays = intArrayOf(0, 200, 400)
++                val selected = delays.indexOf(org.telegram.ui.Components.SeekBarAccessibilityDelegate.getAnnouncementDelay())
++                showListDialog(item, safeGramSeekAnnouncementOptions(),
++                    io.safegram.SafeGramStrings.text(R.string.SafeGramSeekAnnouncement), selected) { i ->
++                    org.telegram.ui.Components.SeekBarAccessibilityDelegate.setAnnouncementDelay(delays.getOrElse(i) { 200 })
++                    listView.adapter?.update(false)
++                }
++            }
++
+             AppearanceItem.SINGLE_CORNER_RADIUS -> {
+                 toggleBooleanSettingAndRefresh(item) { singleCornerRadius = it }
+                 parentLayout.rebuildFragments(0)
+--- a/TMessagesProj/src/main/res/values/safegram.xml
++++ b/TMessagesProj/src/main/res/values/safegram.xml
+@@ -239,4 +239,9 @@
+     <string name="SafeGramAbilityMedia">Media</string>
+     <string name="SafeGramAbilityGroups">Groups in common</string>
+     <string name="SafeGramAbilityChats">Chats</string>
++    <string name="SafeGramDraftChanged">Draft changed</string>
++    <string name="SafeGramSeekAnnouncement">TalkBack slider announcements</string>
++    <string name="SafeGramSeekAnnouncementImmediate">Immediately</string>
++    <string name="SafeGramSeekAnnouncementDefault">After a 200 ms pause</string>
++    <string name="SafeGramSeekAnnouncementDelayed">After a 400 ms pause</string>
+ </resources>
+--- a/TMessagesProj/src/main/res/values-ru/safegram.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram.xml
+@@ -239,4 +239,9 @@
+     <string name="SafeGramAbilityMedia">Медиа</string>
+     <string name="SafeGramAbilityGroups">Общие группы</string>
+     <string name="SafeGramAbilityChats">Чаты</string>
++    <string name="SafeGramDraftChanged">Черновик изменён</string>
++    <string name="SafeGramSeekAnnouncement">Озвучивание ползунков TalkBack</string>
++    <string name="SafeGramSeekAnnouncementImmediate">Сразу</string>
++    <string name="SafeGramSeekAnnouncementDefault">После паузы 200 мс</string>
++    <string name="SafeGramSeekAnnouncementDelayed">После паузы 400 мс</string>
+ </resources>

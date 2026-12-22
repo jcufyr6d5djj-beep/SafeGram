@@ -1,0 +1,121 @@
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/LiteMode.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/LiteMode.java
+@@ -48,6 +48,7 @@
+     public static final int FLAG_CHAT_SCALE = 32768;
+     public static final int FLAG_CHAT_THANOS = 65536;
+     public static final int FLAG_LIQUID_GLASS = 1 << 18;
++    private static final int TRANSPARENCY_FLAGS = FLAG_CHAT_BLUR | FLAG_LIQUID_GLASS;
+     public static final int FLAGS_CHAT = FLAG_CHAT_BACKGROUND | FLAG_CHAT_FORUM_TWOCOLUMN | FLAG_CHAT_SPOILER | FLAG_CHAT_BLUR | FLAG_CHAT_SCALE | FLAG_CHAT_THANOS | FLAG_LIQUID_GLASS;
+ 
+     public static final int FLAG_CALLS_ANIMATIONS = 512;
+@@ -101,6 +102,8 @@
+ 
+     private static int value;
+     private static boolean loaded;
++    private static final String REDUCED_TRANSPARENCY_KEY = "safegram_reduced_transparency";
++    private static volatile boolean reducedTransparency;
+ 
+     public static int getValue() {
+         return getValue(false);
+@@ -220,7 +223,23 @@
+             // always enabled for tablets
+             return true;
+         }
+-        return (getValue() & preprocessFlag(flag)) > 0;
++        final int active = getValue();
++        final int accessible = reducedTransparency ? active & ~TRANSPARENCY_FLAGS : active;
++        return (accessible & preprocessFlag(flag)) > 0;
++    }
++
++    public static boolean isReducedTransparency() {
++        if (!loaded) loadPreference();
++        return reducedTransparency;
++    }
++
++    public static void setReducedTransparency(boolean enabled) {
++        if (isReducedTransparency() == enabled) return;
++        reducedTransparency = enabled;
++        MessagesController.getGlobalMainSettings().edit()
++            .putBoolean(REDUCED_TRANSPARENCY_KEY, enabled)
++            .apply();
++        GlassEngine.getCurrentGlassSettings();
+     }
+ 
+     public static boolean isEnabledSetting(int flag) {
+@@ -228,7 +247,10 @@
+     }
+ 
+     public static void toggleFlag(int flag) {
+-        toggleFlag(flag, !isEnabled(flag));
++        final boolean enabled = isReducedTransparency() && (flag & TRANSPARENCY_FLAGS) != 0
++            ? isEnabledSetting(flag)
++            : isEnabled(flag);
++        toggleFlag(flag, !enabled);
+     }
+ 
+     public static void toggleFlag(int flag, boolean enabled) {
+@@ -345,6 +367,7 @@
+             }
+         }
+ 
++        reducedTransparency = preferences.getBoolean(REDUCED_TRANSPARENCY_KEY, false);
+         int prevValue = value;
+         value = preferences.getInt("lite_mode6", defaultValue);
+         if (loaded) {
+--- a/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AppearancePreferencesActivity.kt
++++ b/TMessagesProj/src/main/java/com/exteragram/messenger/preferences/appearance/AppearancePreferencesActivity.kt
+@@ -35,6 +35,7 @@
+ import com.exteragram.messenger.utils.folders.FolderCounters
+ import com.exteragram.messenger.utils.text.LocaleUtils
+ import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.LiteMode
+ import org.telegram.messenger.LocaleController
+ import org.telegram.messenger.LocaleController.getString
+ import org.telegram.messenger.NotificationCenter
+@@ -94,7 +95,8 @@
+         NEW_FAB_STYLE,
+         NEW_PROFILE_ACTIONS_STYLE,
+         NEW_PLAYER_STYLE,
+-        SAFEGRAM_SLIDER_ANNOUNCEMENT;
++        SAFEGRAM_SLIDER_ANNOUNCEMENT,
++        REDUCED_TRANSPARENCY;
+ 
+         val id: Int = ordinal + 1
+     }
+@@ -231,6 +233,11 @@
+         items.add(UItem.asShadow())
+ 
+         items.add(UItem.asHeader(getString(R.string.BlurOptions)))
++        items.add(uCheck(AppearanceItem.REDUCED_TRANSPARENCY,
++            io.safegram.SafeGramStrings.text(R.string.SafeGramReduceTransparency),
++            LiteMode.isReducedTransparency(),
++            subtext = io.safegram.SafeGramStrings.text(R.string.SafeGramReduceTransparencyDetail),
++            linkAlias = "reduceTransparency"))
+         items.add(uButton(AppearanceItem.GLASS_OUTLINE_STYLE, getString(R.string.GlassOutlineStyle), value = glassOutlineStyles[glassOutlineStyle.ordinal], linkAlias = "glassOutlineStyle"))
+         items.add(uCheck(AppearanceItem.GLASS_MESSAGE_MENU, getString(R.string.GlassMessageMenu), glassMessageMenu, getString(R.string.GlassMessageMenuInfo), linkAlias = "glassMessageMenu"))
+         items.addIf(Build.VERSION.SDK_INT >= Build.VERSION_CODES.S, uButton(AppearanceItem.HEADER_BLUR_STYLE, getString(R.string.HeaderBlurStyle), value = getHeaderBlurStyleName(currentHeaderBlurStyle()), linkAlias = "headerBlurStyle"))
+@@ -334,6 +341,10 @@
+                 toggleBooleanSettingAndRefresh(item) { forceSnow = it }
+                 chatListPreviewCell?.invalidate()
+             }
++            AppearanceItem.REDUCED_TRANSPARENCY -> {
++                toggleBooleanSettingAndRefresh(item) { LiteMode.setReducedTransparency(it) }
++                parentLayout.rebuildFragments(0)
++            }
+             AppearanceItem.GLASS_OUTLINE_STYLE ->
+                 showListDialog(item, glassOutlineStyles, getString(R.string.GlassOutlineStyle), glassOutlineStyle.ordinal) { i ->
+                     glassOutlineStyle = GlassOutlineStyle.entries[i]
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_accessibility.xml
+@@ -0,0 +1,4 @@
++<resources>
++    <string name="SafeGramReduceTransparency">Reduce transparency</string>
++    <string name="SafeGramReduceTransparencyDetail">Turns off blur and liquid glass on supported surfaces. Your power-saving preferences are kept.</string>
++</resources>
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_accessibility.xml
+@@ -0,0 +1,4 @@
++<resources>
++    <string name="SafeGramReduceTransparency">Меньше прозрачности</string>
++    <string name="SafeGramReduceTransparencyDetail">Убирает размытие и Liquid Glass с поддерживаемых панелей. Настройки энергосбережения сохраняются.</string>
++</resources>

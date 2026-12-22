@@ -1,0 +1,840 @@
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookPolicy.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookPolicy.java
+@@ -5,9 +5,9 @@
+ 
+ /** A finite event selection. No custom text, handlers, paths, or access to app objects. */
+ public final class SafeHookPolicy {
+-    public static final int INVALID = -1;
+-    public static final int ALL = 0xFFF;
+-    private static final int TAG = 0x20000;
++    public static final long INVALID = -1;
++    public static final long ALL = (1L << 62) - 1;
++    private static final long TAG = 1L << 62;
+     private static final int MAX_BYTES = 2048;
+ 
+     public enum Event {
+@@ -22,11 +22,61 @@
+         PRIVACY("open_privacy", "org.telegram.ui.PrivacySettingsActivity", 256),
+         NOTIFICATIONS("open_notifications", "org.telegram.ui.NotificationsSettingsActivity", 512),
+         DATA("open_data", "org.telegram.ui.DataSettingsActivity", 1024),
+-        LANGUAGE("open_language", "org.telegram.ui.LanguageSelectActivity", 2048);
++        LANGUAGE("open_language", "org.telegram.ui.LanguageSelectActivity", 2048),
++        ARCHIVE("open_archive", "org.telegram.ui.ArchiveSettingsActivity", 1L << 12),
++        ARCHIVED_STICKERS("open_archived_stickers", "org.telegram.ui.ArchivedStickersActivity", 1L << 13),
++        CACHE("open_cache", "org.telegram.ui.CacheControlActivity", 1L << 14),
++        CHAT_CACHE("open_chat_cache", "org.telegram.ui.CacheChatsExceptionsFragment", 1L << 15),
++        CALLS("open_calls", "org.telegram.ui.CallLogActivity", 1L << 16),
++        BIO("open_bio", "org.telegram.ui.ChangeBioActivity", 1L << 17),
++        NAME("open_name", "org.telegram.ui.ChangeNameActivity", 1L << 18),
++        USERNAME("open_username", "org.telegram.ui.ChangeUsernameActivity", 1L << 19),
++        CHANNEL_COLOR("open_channel_color", "org.telegram.ui.ChannelColorActivity", 1L << 20),
++        CHANNEL_WALLPAPER("open_channel_wallpaper", "org.telegram.ui.ChannelWallpaperActivity", 1L << 21),
++        CHAT_INFO_EDIT("open_chat_info_edit", "org.telegram.ui.ChatEditActivity", 1L << 22),
++        CHAT_REACTIONS("open_chat_reactions", "org.telegram.ui.ChatReactionsEditActivity", 1L << 23),
++        MEMBERS("open_members", "org.telegram.ui.ChatUsersActivity", 1L << 24),
++        AUTODOWNLOAD("open_autodownload", "org.telegram.ui.DataAutoDownloadActivity", 1L << 25),
++        DATA_USAGE("open_data_usage", "org.telegram.ui.DataUsage2Activity", 1L << 26),
++        FEATURED("open_featured", "org.telegram.ui.FeaturedStickersActivity", 1L << 27),
++        FOLDER_EDIT("open_folder_edit", "org.telegram.ui.FilterCreateActivity", 1L << 28),
++        FOLDERS("open_folders", "org.telegram.ui.FiltersSetupActivity", 1L << 29),
++        GROUP_STICKERS("open_group_stickers", "org.telegram.ui.GroupStickersActivity", 1L << 30),
++        INVITE("open_invite", "org.telegram.ui.InviteContactsActivity", 1L << 31),
++        LITE_MODE("open_lite_mode", "org.telegram.ui.LiteModeSettingsActivity", 1L << 32),
++        INVITE_LINKS("open_invite_links", "org.telegram.ui.ManageLinksActivity", 1L << 33),
++        JOIN_REQUESTS("open_join_requests", "org.telegram.ui.MemberRequestsActivity", 1L << 34),
++        CUSTOM_NOTIFICATIONS("open_custom_notifications", "org.telegram.ui.NotificationsCustomSettingsActivity", 1L << 35),
++        SOUNDS("open_sounds", "org.telegram.ui.NotificationsSoundActivity", 1L << 36),
++        PEER_COLOR("open_peer_color", "org.telegram.ui.PeerColorActivity", 1L << 37),
++        POLLS("open_polls", "org.telegram.ui.PollCreateActivity", 1L << 38),
++        PRIVACY_RULE("open_privacy_rule", "org.telegram.ui.PrivacyControlActivity", 1L << 39),
++        PRIVACY_EXCEPTIONS("open_privacy_exceptions", "org.telegram.ui.PrivacyUsersActivity", 1L << 40),
++        PEER_NOTIFICATIONS("open_peer_notifications", "org.telegram.ui.ProfileNotificationsActivity", 1L << 41),
++        DOUBLE_TAP("open_double_tap", "org.telegram.ui.ReactionsDoubleTapManageActivity", 1L << 42),
++        TRANSLATION_LANGUAGES("open_translation_languages", "org.telegram.ui.RestrictedLanguagesSelectActivity", 1L << 43),
++        GALLERY("open_gallery", "org.telegram.ui.SaveToGallerySettingsActivity", 1L << 44),
++        STICKERS("open_stickers", "org.telegram.ui.StickersActivity", 1L << 45),
++        THEME("open_theme", "org.telegram.ui.ThemeActivity", 1L << 46),
++        THEME_PREVIEW("open_theme_preview", "org.telegram.ui.ThemePreviewActivity", 1L << 47),
++        WALLPAPERS("open_wallpapers", "org.telegram.ui.WallpapersListActivity", 1L << 48),
++        TOPICS("open_topics", "org.telegram.ui.TopicsFragment", 1L << 49),
++        CALENDAR("open_calendar", "org.telegram.ui.CalendarActivity", 1L << 50),
++        WIDGET_EDIT("open_widget_edit", "org.telegram.ui.EditWidgetActivity", 1L << 51),
++        MEMBER_PICKER("open_member_picker", "org.telegram.ui.GroupCreateActivity", 1L << 52),
++        TOPIC_EDIT("open_topic_edit", "org.telegram.ui.TopicCreateFragment", 1L << 53),
++        DISCUSSION("open_discussion", "org.telegram.ui.ChatLinkActivity", 1L << 54),
++        LINK_EDIT("open_link_edit", "org.telegram.ui.LinkEditActivity", 1L << 55),
++        AUDIO_RECORDER("open_audio_recorder", "org.telegram.ui.AudioRecorderSettingsActivity", 1L << 56),
++        ROUND_VIDEO("open_round_video", "org.telegram.ui.RoundVideoSettingsActivity", 1L << 57),
++        CROP("open_crop", "org.telegram.ui.PhotoCropActivity", 1L << 58),
++        CONTACT_EDIT("open_contact_edit", "org.telegram.ui.ContactAddActivity", 1L << 59),
++        GROUP_INVITE("open_group_invite", "org.telegram.ui.GroupInviteActivity", 1L << 60),
++        FOLDER_INVITE("open_folder_invite", "org.telegram.ui.FilterChatlistActivity", 1L << 61);
+         public final String key, screen;
+-        public final int bit;
++        public final long bit;
+ 
+-        Event(String key, String screen, int bit) {
++        Event(String key, String screen, long bit) {
+             this.key = key;
+             this.screen = screen;
+             this.bit = bit;
+@@ -40,7 +90,7 @@
+ 
+     private SafeHookPolicy() {}
+ 
+-    public static int review(byte[] bytes) {
++    public static long review(byte[] bytes) {
+         if (bytes == null || bytes.length == 0 || bytes.length > MAX_BYTES) return INVALID;
+         for (byte b : bytes)
+             if (b != 10 && b != 13 && (b < 32 || b > 126)) return INVALID;
+@@ -48,7 +98,7 @@
+         if (text.endsWith("\n")) text = text.substring(0, text.length() - 1);
+         String[] lines = text.split("\n", -1);
+         if (lines.length < 2 || lines.length > Event.values().length + 1 || !"safegram-hooks-v1".equals(lines[0])) return INVALID;
+-        int seen = 0, allowed = 0;
++        long seen = 0, allowed = 0;
+         for (int i = 1; i < lines.length; i++) {
+             int equal = lines[i].indexOf('=');
+             if (equal < 0) return INVALID;
+@@ -69,15 +119,15 @@
+         return allowed == 0 ? INVALID : TAG + allowed;
+     }
+ 
+-    public static boolean isReview(int value) {
++    public static boolean isReview(long value) {
+         return value > TAG && value <= TAG + ALL;
+     }
+ 
+-    public static int approvedMask(int configured, int requested) {
++    public static long approvedMask(long configured, long requested) {
+         return configured & requested & ALL;
+     }
+ 
+-    public static int fromReview(int value) {
++    public static long fromReview(long value) {
+         return isReview(value) ? value - TAG : 0;
+     }
+ }
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java
+@@ -11,7 +11,7 @@
+ 
+ /** App-owned, UI-thread only. Never calls code from an imported file. */
+ public final class SafeHookUi {
+-    private static int shown;
++    private static long shown;
+     private static long lastShown = -4000;
+ 
+     private SafeHookUi() {}
+@@ -20,28 +20,37 @@
+         return context.getApplicationContext().getSharedPreferences("safegram_hooks", Context.MODE_PRIVATE);
+     }
+ 
+-    public static int configured(Context context) {
+-        return prefs(context).getInt("configured", 0) & SafeHookPolicy.ALL;
+-    }
+-
+-    public static int enabled(Context context) {
+-        return SafeHookPolicy.approvedMask(configured(context), prefs(context).getInt("enabled", 0));
+-    }
+-
+-    public static void install(Context context, int review) {
+-        int mask = SafeHookPolicy.fromReview(review);
+-        if (mask != 0) prefs(context).edit().putInt("configured", mask).putInt("enabled", 0).apply();
++    private static long readMask(Context context, String key) {
++        try {
++            return prefs(context).getLong(key, 0L);
++        } catch (ClassCastException oldFormat) {
++            try { return prefs(context).getInt(key, 0); }
++            catch (ClassCastException invalid) { return 0L; }
++        }
++    }
++
++    public static long configured(Context context) {
++        return readMask(context, "configured") & SafeHookPolicy.ALL;
++    }
++
++    public static long enabled(Context context) {
++        return SafeHookPolicy.approvedMask(configured(context), readMask(context, "enabled"));
++    }
++
++    public static void install(Context context, long review) {
++        long mask = SafeHookPolicy.fromReview(review);
++        if (mask != 0) prefs(context).edit().putLong("configured", mask).putLong("enabled", 0).apply();
+     }
+ 
+     public static void setEnabled(Context context, SafeHookPolicy.Event event, boolean value) {
+         if ((configured(context) & event.bit) == 0) return;
+-        int mask = enabled(context);
+-        prefs(context).edit().putInt("enabled", value ? mask | event.bit : mask & ~event.bit).apply();
++        long mask = enabled(context);
++        prefs(context).edit().putLong("enabled", value ? mask | event.bit : mask & ~event.bit).apply();
+     }
+ 
+     public static void setAllEnabled(Context context, boolean value) {
+-        final int mask = configured(context);
+-        if (mask != 0) prefs(context).edit().putInt("enabled",
++        final long mask = configured(context);
++        if (mask != 0) prefs(context).edit().putLong("enabled",
+                 SafeHookPolicy.approvedMask(mask, value ? SafeHookPolicy.ALL : 0)).apply();
+     }
+ 
+@@ -62,6 +71,56 @@
+             case NOTIFICATIONS: return R.string.SafeGramHookLabelNotifications;
+             case DATA: return R.string.SafeGramHookLabelData;
+             case LANGUAGE: return R.string.SafeGramHookLabelLanguage;
++            case ARCHIVE: return R.string.SafeGramScreenLabelArchiveSettingsActivity;
++            case ARCHIVED_STICKERS: return R.string.SafeGramScreenLabelArchivedStickersActivity;
++            case CACHE: return R.string.SafeGramScreenLabelCacheControlActivity;
++            case CHAT_CACHE: return R.string.SafeGramScreenLabelCacheChatsExceptionsFragment;
++            case CALLS: return R.string.SafeGramScreenLabelCallLogActivity;
++            case BIO: return R.string.SafeGramScreenLabelChangeBioActivity;
++            case NAME: return R.string.SafeGramScreenLabelChangeNameActivity;
++            case USERNAME: return R.string.SafeGramScreenLabelChangeUsernameActivity;
++            case CHANNEL_COLOR: return R.string.SafeGramScreenLabelChannelColorActivity;
++            case CHANNEL_WALLPAPER: return R.string.SafeGramScreenLabelChannelWallpaperActivity;
++            case CHAT_INFO_EDIT: return R.string.SafeGramScreenLabelChatEditActivity;
++            case CHAT_REACTIONS: return R.string.SafeGramScreenLabelChatReactionsEditActivity;
++            case MEMBERS: return R.string.SafeGramScreenLabelChatUsersActivity;
++            case AUTODOWNLOAD: return R.string.SafeGramScreenLabelDataAutoDownloadActivity;
++            case DATA_USAGE: return R.string.SafeGramScreenLabelDataUsage2Activity;
++            case FEATURED: return R.string.SafeGramScreenLabelFeaturedStickersActivity;
++            case FOLDER_EDIT: return R.string.SafeGramScreenLabelFilterCreateActivity;
++            case FOLDERS: return R.string.SafeGramScreenLabelFiltersSetupActivity;
++            case GROUP_STICKERS: return R.string.SafeGramScreenLabelGroupStickersActivity;
++            case INVITE: return R.string.SafeGramScreenLabelInviteContactsActivity;
++            case LITE_MODE: return R.string.SafeGramScreenLabelLiteModeSettingsActivity;
++            case INVITE_LINKS: return R.string.SafeGramScreenLabelManageLinksActivity;
++            case JOIN_REQUESTS: return R.string.SafeGramScreenLabelMemberRequestsActivity;
++            case CUSTOM_NOTIFICATIONS: return R.string.SafeGramScreenLabelNotificationsCustomSettingsActivity;
++            case SOUNDS: return R.string.SafeGramScreenLabelNotificationsSoundActivity;
++            case PEER_COLOR: return R.string.SafeGramScreenLabelPeerColorActivity;
++            case POLLS: return R.string.SafeGramScreenLabelPollCreateActivity;
++            case PRIVACY_RULE: return R.string.SafeGramScreenLabelPrivacyControlActivity;
++            case PRIVACY_EXCEPTIONS: return R.string.SafeGramScreenLabelPrivacyUsersActivity;
++            case PEER_NOTIFICATIONS: return R.string.SafeGramScreenLabelProfileNotificationsActivity;
++            case DOUBLE_TAP: return R.string.SafeGramScreenLabelReactionsDoubleTapManageActivity;
++            case TRANSLATION_LANGUAGES: return R.string.SafeGramScreenLabelRestrictedLanguagesSelectActivity;
++            case GALLERY: return R.string.SafeGramScreenLabelSaveToGallerySettingsActivity;
++            case STICKERS: return R.string.SafeGramScreenLabelStickersActivity;
++            case THEME: return R.string.SafeGramScreenLabelThemeActivity;
++            case THEME_PREVIEW: return R.string.SafeGramScreenLabelThemePreviewActivity;
++            case WALLPAPERS: return R.string.SafeGramScreenLabelWallpapersListActivity;
++            case TOPICS: return R.string.SafeGramScreenLabelTopicsFragment;
++            case CALENDAR: return R.string.SafeGramScreenLabelCalendarActivity;
++            case WIDGET_EDIT: return R.string.SafeGramScreenLabelEditWidgetActivity;
++            case MEMBER_PICKER: return R.string.SafeGramScreenLabelGroupCreateActivity;
++            case TOPIC_EDIT: return R.string.SafeGramScreenLabelTopicCreateFragment;
++            case DISCUSSION: return R.string.SafeGramScreenLabelChatLinkActivity;
++            case LINK_EDIT: return R.string.SafeGramScreenLabelLinkEditActivity;
++            case AUDIO_RECORDER: return R.string.SafeGramScreenLabelAudioRecorderSettingsActivity;
++            case ROUND_VIDEO: return R.string.SafeGramScreenLabelRoundVideoSettingsActivity;
++            case CROP: return R.string.SafeGramScreenLabelPhotoCropActivity;
++            case CONTACT_EDIT: return R.string.SafeGramScreenLabelContactAddActivity;
++            case GROUP_INVITE: return R.string.SafeGramScreenLabelGroupInviteActivity;
++            case FOLDER_INVITE: return R.string.SafeGramScreenLabelFilterChatlistActivity;
+             case DRAFT_TRIM: return R.string.SafeGramDraftTrimLabel;
+             default: return R.string.SafeGramHooksTitle;
+         }
+@@ -80,18 +139,78 @@
+             case NOTIFICATIONS: return R.string.SafeGramHookHintNotifications;
+             case DATA: return R.string.SafeGramHookHintData;
+             case LANGUAGE: return R.string.SafeGramHookHintLanguage;
++            case ARCHIVE: return R.string.SafeGramScreenHintArchiveSettingsActivity;
++            case ARCHIVED_STICKERS: return R.string.SafeGramScreenHintArchivedStickersActivity;
++            case CACHE: return R.string.SafeGramScreenHintCacheControlActivity;
++            case CHAT_CACHE: return R.string.SafeGramScreenHintCacheChatsExceptionsFragment;
++            case CALLS: return R.string.SafeGramScreenHintCallLogActivity;
++            case BIO: return R.string.SafeGramScreenHintChangeBioActivity;
++            case NAME: return R.string.SafeGramScreenHintChangeNameActivity;
++            case USERNAME: return R.string.SafeGramScreenHintChangeUsernameActivity;
++            case CHANNEL_COLOR: return R.string.SafeGramScreenHintChannelColorActivity;
++            case CHANNEL_WALLPAPER: return R.string.SafeGramScreenHintChannelWallpaperActivity;
++            case CHAT_INFO_EDIT: return R.string.SafeGramScreenHintChatEditActivity;
++            case CHAT_REACTIONS: return R.string.SafeGramScreenHintChatReactionsEditActivity;
++            case MEMBERS: return R.string.SafeGramScreenHintChatUsersActivity;
++            case AUTODOWNLOAD: return R.string.SafeGramScreenHintDataAutoDownloadActivity;
++            case DATA_USAGE: return R.string.SafeGramScreenHintDataUsage2Activity;
++            case FEATURED: return R.string.SafeGramScreenHintFeaturedStickersActivity;
++            case FOLDER_EDIT: return R.string.SafeGramScreenHintFilterCreateActivity;
++            case FOLDERS: return R.string.SafeGramScreenHintFiltersSetupActivity;
++            case GROUP_STICKERS: return R.string.SafeGramScreenHintGroupStickersActivity;
++            case INVITE: return R.string.SafeGramScreenHintInviteContactsActivity;
++            case LITE_MODE: return R.string.SafeGramScreenHintLiteModeSettingsActivity;
++            case INVITE_LINKS: return R.string.SafeGramScreenHintManageLinksActivity;
++            case JOIN_REQUESTS: return R.string.SafeGramScreenHintMemberRequestsActivity;
++            case CUSTOM_NOTIFICATIONS: return R.string.SafeGramScreenHintNotificationsCustomSettingsActivity;
++            case SOUNDS: return R.string.SafeGramScreenHintNotificationsSoundActivity;
++            case PEER_COLOR: return R.string.SafeGramScreenHintPeerColorActivity;
++            case POLLS: return R.string.SafeGramScreenHintPollCreateActivity;
++            case PRIVACY_RULE: return R.string.SafeGramScreenHintPrivacyControlActivity;
++            case PRIVACY_EXCEPTIONS: return R.string.SafeGramScreenHintPrivacyUsersActivity;
++            case PEER_NOTIFICATIONS: return R.string.SafeGramScreenHintProfileNotificationsActivity;
++            case DOUBLE_TAP: return R.string.SafeGramScreenHintReactionsDoubleTapManageActivity;
++            case TRANSLATION_LANGUAGES: return R.string.SafeGramScreenHintRestrictedLanguagesSelectActivity;
++            case GALLERY: return R.string.SafeGramScreenHintSaveToGallerySettingsActivity;
++            case STICKERS: return R.string.SafeGramScreenHintStickersActivity;
++            case THEME: return R.string.SafeGramScreenHintThemeActivity;
++            case THEME_PREVIEW: return R.string.SafeGramScreenHintThemePreviewActivity;
++            case WALLPAPERS: return R.string.SafeGramScreenHintWallpapersListActivity;
++            case TOPICS: return R.string.SafeGramScreenHintTopicsFragment;
++            case CALENDAR: return R.string.SafeGramScreenHintCalendarActivity;
++            case WIDGET_EDIT: return R.string.SafeGramScreenHintEditWidgetActivity;
++            case MEMBER_PICKER: return R.string.SafeGramScreenHintGroupCreateActivity;
++            case TOPIC_EDIT: return R.string.SafeGramScreenHintTopicCreateFragment;
++            case DISCUSSION: return R.string.SafeGramScreenHintChatLinkActivity;
++            case LINK_EDIT: return R.string.SafeGramScreenHintLinkEditActivity;
++            case AUDIO_RECORDER: return R.string.SafeGramScreenHintAudioRecorderSettingsActivity;
++            case ROUND_VIDEO: return R.string.SafeGramScreenHintRoundVideoSettingsActivity;
++            case CROP: return R.string.SafeGramScreenHintPhotoCropActivity;
++            case CONTACT_EDIT: return R.string.SafeGramScreenHintContactAddActivity;
++            case GROUP_INVITE: return R.string.SafeGramScreenHintGroupInviteActivity;
++            case FOLDER_INVITE: return R.string.SafeGramScreenHintFilterChatlistActivity;
+             default: return R.string.SafeGramHooksTitle;
+         }
+     }
+ 
++    private static SafeHookPolicy.Event eventForFragment(BaseFragment fragment) {
++        for (Class<?> screen = fragment.getClass(); screen != null && screen != BaseFragment.class;
++                screen = screen.getSuperclass()) {
++            SafeHookPolicy.Event event = SafeHookPolicy.Event.forScreen(screen.getName());
++            if (event != null) return event;
++        }
++        return null;
++    }
++
+     public static void onScreenShown(BaseFragment fragment) {
+-        final SafeHookPolicy.Event event = SafeHookPolicy.Event.forScreen(fragment.getClass().getName());
++        final SafeHookPolicy.Event event = eventForFragment(fragment);
+         if (event == null || (shown & event.bit) != 0) return;
+         final long now = SystemClock.elapsedRealtime();
+         if (now - lastShown < 4000 || !BulletinFactory.canShowBulletin(fragment)
+                 || fragment.getFragmentView() == null || !fragment.getFragmentView().isShown()
+                 || fragment.getVisibleDialog() != null) return;
+-        if ((enabled(fragment.getParentActivity()) & event.bit) == 0) return;
++        Context context = fragment.getParentActivity();
++        if (context == null || (enabled(context) & event.bit) == 0) return;
+         shown |= event.bit;
+         lastShown = now;
+         BulletinFactory.of(fragment).createSimpleBulletin(R.raw.info, SafeGramStrings.text(hint(event)), 2).show();
+--- a/TMessagesProj/src/main/res/values/safegram.xml
++++ b/TMessagesProj/src/main/res/values/safegram.xml
+@@ -113,4 +113,104 @@
+     <string name="SafeGramHookHintData">В настройках автозагрузки можно экономить мобильный трафик.</string>
+     <string name="SafeGramHookLabelLanguage">Язык</string>
+     <string name="SafeGramHookHintLanguage">Язык SafeGram можно изменить отдельно от языка телефона.</string>
++    <string name="SafeGramScreenLabelArchiveSettingsActivity">Archive</string>
++    <string name="SafeGramScreenHintArchiveSettingsActivity">Choose which chats stay archived here.</string>
++    <string name="SafeGramScreenLabelArchivedStickersActivity">Archived stickers</string>
++    <string name="SafeGramScreenHintArchivedStickersActivity">Restore archived packs to your sticker panel.</string>
++    <string name="SafeGramScreenLabelCacheControlActivity">Storage usage</string>
++    <string name="SafeGramScreenHintCacheControlActivity">Clearing the cache removes local copies, not messages.</string>
++    <string name="SafeGramScreenLabelCacheChatsExceptionsFragment">Storage exceptions</string>
++    <string name="SafeGramScreenHintCacheChatsExceptionsFragment">Set a different cache retention period for individual chats.</string>
++    <string name="SafeGramScreenLabelCallLogActivity">Calls</string>
++    <string name="SafeGramScreenHintCallLogActivity">Review recent and missed calls here.</string>
++    <string name="SafeGramScreenLabelChangeBioActivity">Bio</string>
++    <string name="SafeGramScreenHintChangeBioActivity">Check the text first: your bio may be visible to others.</string>
++    <string name="SafeGramScreenLabelChangeNameActivity">Profile name</string>
++    <string name="SafeGramScreenHintChangeNameActivity">Changing your display name does not change your username.</string>
++    <string name="SafeGramScreenLabelChangeUsernameActivity">Username</string>
++    <string name="SafeGramScreenHintChangeUsernameActivity">Changing your username changes your profile link.</string>
++    <string name="SafeGramScreenLabelChannelColorActivity">Channel color</string>
++    <string name="SafeGramScreenHintChannelColorActivity">Check that text stays readable on the chosen background.</string>
++    <string name="SafeGramScreenLabelChannelWallpaperActivity">Channel wallpaper</string>
++    <string name="SafeGramScreenHintChannelWallpaperActivity">Preview the wallpaper before applying it.</string>
++    <string name="SafeGramScreenLabelChatEditActivity">Edit group or channel</string>
++    <string name="SafeGramScreenHintChatEditActivity">Changes to the name and description may be visible to members.</string>
++    <string name="SafeGramScreenLabelChatReactionsEditActivity">Chat reactions</string>
++    <string name="SafeGramScreenHintChatReactionsEditActivity">Choose which reactions members can use.</string>
++    <string name="SafeGramScreenLabelChatUsersActivity">Members</string>
++    <string name="SafeGramScreenHintChatUsersActivity">Check a member’s role before changing permissions.</string>
++    <string name="SafeGramScreenLabelDataAutoDownloadActivity">Automatic downloads</string>
++    <string name="SafeGramScreenHintDataAutoDownloadActivity">Set separate download limits for different connections.</string>
++    <string name="SafeGramScreenLabelDataUsage2Activity">Data usage</string>
++    <string name="SafeGramScreenHintDataUsage2Activity">Compare data usage by connection type.</string>
++    <string name="SafeGramScreenLabelFeaturedStickersActivity">Featured stickers</string>
++    <string name="SafeGramScreenHintFeaturedStickersActivity">Preview a sticker pack before adding it.</string>
++    <string name="SafeGramScreenLabelFilterCreateActivity">Edit folder</string>
++    <string name="SafeGramScreenHintFilterCreateActivity">Check exclusions if a chat does not appear in the folder.</string>
++    <string name="SafeGramScreenLabelFiltersSetupActivity">Chat folders</string>
++    <string name="SafeGramScreenHintFiltersSetupActivity">Use folders to separate work and personal chats.</string>
++    <string name="SafeGramScreenLabelGroupStickersActivity">Group stickers</string>
++    <string name="SafeGramScreenHintGroupStickersActivity">Review the selected pack before saving.</string>
++    <string name="SafeGramScreenLabelInviteContactsActivity">Invite contacts</string>
++    <string name="SafeGramScreenHintInviteContactsActivity">Invitations are not sent until you take action.</string>
++    <string name="SafeGramScreenLabelLiteModeSettingsActivity">Power saving</string>
++    <string name="SafeGramScreenHintLiteModeSettingsActivity">Disabling animations reduces strain on the device.</string>
++    <string name="SafeGramScreenLabelManageLinksActivity">Invite links</string>
++    <string name="SafeGramScreenHintManageLinksActivity">Set expiry dates and member limits for links.</string>
++    <string name="SafeGramScreenLabelMemberRequestsActivity">Join requests</string>
++    <string name="SafeGramScreenHintMemberRequestsActivity">Opening a request does not approve it.</string>
++    <string name="SafeGramScreenLabelNotificationsCustomSettingsActivity">Notification exceptions</string>
++    <string name="SafeGramScreenHintNotificationsCustomSettingsActivity">Exceptions override general notification settings.</string>
++    <string name="SafeGramScreenLabelNotificationsSoundActivity">Notification sounds</string>
++    <string name="SafeGramScreenHintNotificationsSoundActivity">Preview the sound before choosing it.</string>
++    <string name="SafeGramScreenLabelPeerColorActivity">Profile color</string>
++    <string name="SafeGramScreenHintPeerColorActivity">Review how the chosen color looks on your profile.</string>
++    <string name="SafeGramScreenLabelPollCreateActivity">Create a poll</string>
++    <string name="SafeGramScreenHintPollCreateActivity">Check the options and anonymity setting before sending.</string>
++    <string name="SafeGramScreenLabelPrivacyControlActivity">Privacy rule</string>
++    <string name="SafeGramScreenHintPrivacyControlActivity">Check exceptions: they can override the general rule.</string>
++    <string name="SafeGramScreenLabelPrivacyUsersActivity">Privacy exceptions</string>
++    <string name="SafeGramScreenHintPrivacyUsersActivity">Check which exception list a contact is in.</string>
++    <string name="SafeGramScreenLabelProfileNotificationsActivity">Chat notifications</string>
++    <string name="SafeGramScreenHintProfileNotificationsActivity">Changing notifications for this chat does not affect other chats.</string>
++    <string name="SafeGramScreenLabelReactionsDoubleTapManageActivity">Quick reaction</string>
++    <string name="SafeGramScreenHintReactionsDoubleTapManageActivity">Choose the reaction used on double-tap.</string>
++    <string name="SafeGramScreenLabelRestrictedLanguagesSelectActivity">Translation exclusions</string>
++    <string name="SafeGramScreenHintRestrictedLanguagesSelectActivity">Exclude languages you do not need translated.</string>
++    <string name="SafeGramScreenLabelSaveToGallerySettingsActivity">Save to gallery</string>
++    <string name="SafeGramScreenHintSaveToGallerySettingsActivity">Review the settings for private chats, groups, and channels separately.</string>
++    <string name="SafeGramScreenLabelStickersActivity">Stickers and emoji</string>
++    <string name="SafeGramScreenHintStickersActivity">Manage installed packs here.</string>
++    <string name="SafeGramScreenLabelThemeActivity">Chat theme</string>
++    <string name="SafeGramScreenHintThemeActivity">Check message bubble and text contrast when choosing a theme.</string>
++    <string name="SafeGramScreenLabelThemePreviewActivity">Theme preview</string>
++    <string name="SafeGramScreenHintThemePreviewActivity">Review the theme before applying it.</string>
++    <string name="SafeGramScreenLabelWallpapersListActivity">Chat wallpapers</string>
++    <string name="SafeGramScreenHintWallpapersListActivity">Preview a wallpaper to check readability.</string>
++    <string name="SafeGramScreenLabelTopicsFragment">Group topics</string>
++    <string name="SafeGramScreenHintTopicsFragment">Topics organize conversations into separate threads.</string>
++    <string name="SafeGramScreenLabelCalendarActivity">Chat calendar</string>
++    <string name="SafeGramScreenHintCalendarActivity">Select a date to jump to that point in the history.</string>
++    <string name="SafeGramScreenLabelEditWidgetActivity">Widget settings</string>
++    <string name="SafeGramScreenHintEditWidgetActivity">Choose which chats appear in the widget.</string>
++    <string name="SafeGramScreenLabelGroupCreateActivity">Member selection</string>
++    <string name="SafeGramScreenHintGroupCreateActivity">Review the selected people before continuing.</string>
++    <string name="SafeGramScreenLabelTopicCreateFragment">Topic editor</string>
++    <string name="SafeGramScreenHintTopicCreateFragment">Use a descriptive title to make the topic easier to find.</string>
++    <string name="SafeGramScreenLabelChatLinkActivity">Channel discussion</string>
++    <string name="SafeGramScreenHintChatLinkActivity">Configure the discussion group for the channel here.</string>
++    <string name="SafeGramScreenLabelLinkEditActivity">Invite link editor</string>
++    <string name="SafeGramScreenHintLinkEditActivity">Review the invite link limits before saving.</string>
++    <string name="SafeGramScreenLabelAudioRecorderSettingsActivity">Audio recorder</string>
++    <string name="SafeGramScreenHintAudioRecorderSettingsActivity">Configure noise suppression for recordings here.</string>
++    <string name="SafeGramScreenLabelRoundVideoSettingsActivity">Video messages</string>
++    <string name="SafeGramScreenHintRoundVideoSettingsActivity">Adjust recording settings for video messages here.</string>
++    <string name="SafeGramScreenLabelPhotoCropActivity">Crop image</string>
++    <string name="SafeGramScreenHintPhotoCropActivity">Check which parts of the image remain in the frame.</string>
++    <string name="SafeGramScreenLabelContactAddActivity">Contact editor</string>
++    <string name="SafeGramScreenHintContactAddActivity">Check the contact name before saving.</string>
++    <string name="SafeGramScreenLabelGroupInviteActivity">Group invitation</string>
++    <string name="SafeGramScreenHintGroupInviteActivity">Share this link only where you want to invite people.</string>
++    <string name="SafeGramScreenLabelFilterChatlistActivity">Shared folder invitation</string>
++    <string name="SafeGramScreenHintFilterChatlistActivity">Review the chats included in the folder link.</string>
+ </resources>
+--- a/TMessagesProj/src/main/res/values-ru/safegram.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram.xml
+@@ -113,4 +113,104 @@
+     <string name="SafeGramHookHintData">Adjust automatic downloads to save mobile data.</string>
+     <string name="SafeGramHookLabelLanguage">Language</string>
+     <string name="SafeGramHookHintLanguage">Change the SafeGram language without changing your phone language.</string>
++    <string name="SafeGramScreenLabelArchiveSettingsActivity">Архив</string>
++    <string name="SafeGramScreenHintArchiveSettingsActivity">Здесь настраивается, какие чаты остаются в архиве.</string>
++    <string name="SafeGramScreenLabelArchivedStickersActivity">Архив стикеров</string>
++    <string name="SafeGramScreenHintArchivedStickersActivity">Архивированные наборы можно вернуть в панель стикеров.</string>
++    <string name="SafeGramScreenLabelCacheControlActivity">Использование памяти</string>
++    <string name="SafeGramScreenHintCacheControlActivity">Очистка кэша удаляет копии файлов на телефоне, а не сообщения.</string>
++    <string name="SafeGramScreenLabelCacheChatsExceptionsFragment">Исключения хранения</string>
++    <string name="SafeGramScreenHintCacheChatsExceptionsFragment">Для отдельных чатов можно выбрать свой срок хранения кэша.</string>
++    <string name="SafeGramScreenLabelCallLogActivity">Журнал звонков</string>
++    <string name="SafeGramScreenHintCallLogActivity">В журнале можно сверить недавние и пропущенные звонки.</string>
++    <string name="SafeGramScreenLabelChangeBioActivity">О себе</string>
++    <string name="SafeGramScreenHintChangeBioActivity">Сначала проверь текст: описание профиля может быть видно другим.</string>
++    <string name="SafeGramScreenLabelChangeNameActivity">Имя профиля</string>
++    <string name="SafeGramScreenHintChangeNameActivity">Изменение имени не меняет имя пользователя.</string>
++    <string name="SafeGramScreenLabelChangeUsernameActivity">Имя пользователя</string>
++    <string name="SafeGramScreenHintChangeUsernameActivity">При смене имени пользователя старая ссылка на профиль меняется.</string>
++    <string name="SafeGramScreenLabelChannelColorActivity">Цвет канала</string>
++    <string name="SafeGramScreenHintChannelColorActivity">Проверь, читается ли текст на выбранном фоне.</string>
++    <string name="SafeGramScreenLabelChannelWallpaperActivity">Обои канала</string>
++    <string name="SafeGramScreenHintChannelWallpaperActivity">Проверь фон на предпросмотре до применения.</string>
++    <string name="SafeGramScreenLabelChatEditActivity">Настройки группы или канала</string>
++    <string name="SafeGramScreenHintChatEditActivity">Изменения названия и описания могут быть видны участникам.</string>
++    <string name="SafeGramScreenLabelChatReactionsEditActivity">Реакции чата</string>
++    <string name="SafeGramScreenHintChatReactionsEditActivity">Здесь можно выбрать набор реакций для участников.</string>
++    <string name="SafeGramScreenLabelChatUsersActivity">Участники</string>
++    <string name="SafeGramScreenHintChatUsersActivity">Проверь роль участника, прежде чем менять его права.</string>
++    <string name="SafeGramScreenLabelDataAutoDownloadActivity">Автозагрузка</string>
++    <string name="SafeGramScreenHintDataAutoDownloadActivity">Лимиты можно настроить отдельно для разных подключений.</string>
++    <string name="SafeGramScreenLabelDataUsage2Activity">Расход трафика</string>
++    <string name="SafeGramScreenHintDataUsage2Activity">Сравни передачу данных по типам подключения.</string>
++    <string name="SafeGramScreenLabelFeaturedStickersActivity">Рекомендуемые стикеры</string>
++    <string name="SafeGramScreenHintFeaturedStickersActivity">Набор можно посмотреть до добавления.</string>
++    <string name="SafeGramScreenLabelFilterCreateActivity">Редактор папки</string>
++    <string name="SafeGramScreenHintFilterCreateActivity">Проверь исключения, если нужный чат не виден в папке.</string>
++    <string name="SafeGramScreenLabelFiltersSetupActivity">Папки чатов</string>
++    <string name="SafeGramScreenHintFiltersSetupActivity">Раздели рабочие и личные чаты по папкам.</string>
++    <string name="SafeGramScreenLabelGroupStickersActivity">Стикеры группы</string>
++    <string name="SafeGramScreenHintGroupStickersActivity">Проверь выбранный набор перед сохранением.</string>
++    <string name="SafeGramScreenLabelInviteContactsActivity">Приглашение контактов</string>
++    <string name="SafeGramScreenHintInviteContactsActivity">Ссылка приглашения не отправляется без твоего действия.</string>
++    <string name="SafeGramScreenLabelLiteModeSettingsActivity">Энергосбережение</string>
++    <string name="SafeGramScreenHintLiteModeSettingsActivity">Отключение анимаций уменьшает нагрузку на телефон.</string>
++    <string name="SafeGramScreenLabelManageLinksActivity">Ссылки-приглашения</string>
++    <string name="SafeGramScreenHintManageLinksActivity">Для ссылок можно задавать срок действия и лимит участников.</string>
++    <string name="SafeGramScreenLabelMemberRequestsActivity">Заявки на вступление</string>
++    <string name="SafeGramScreenHintMemberRequestsActivity">Открытие заявки не означает её одобрения.</string>
++    <string name="SafeGramScreenLabelNotificationsCustomSettingsActivity">Исключения уведомлений</string>
++    <string name="SafeGramScreenHintNotificationsCustomSettingsActivity">Исключения переопределяют общие настройки уведомлений.</string>
++    <string name="SafeGramScreenLabelNotificationsSoundActivity">Звук уведомлений</string>
++    <string name="SafeGramScreenHintNotificationsSoundActivity">Проверь звук перед выбором.</string>
++    <string name="SafeGramScreenLabelPeerColorActivity">Цвет профиля</string>
++    <string name="SafeGramScreenHintPeerColorActivity">Проверь, как выбранный цвет выглядит в профиле.</string>
++    <string name="SafeGramScreenLabelPollCreateActivity">Создание опроса</string>
++    <string name="SafeGramScreenHintPollCreateActivity">Перед отправкой проверь варианты и настройку анонимности.</string>
++    <string name="SafeGramScreenLabelPrivacyControlActivity">Правило конфиденциальности</string>
++    <string name="SafeGramScreenHintPrivacyControlActivity">Проверь исключения: они могут изменить действие общего правила.</string>
++    <string name="SafeGramScreenLabelPrivacyUsersActivity">Исключения конфиденциальности</string>
++    <string name="SafeGramScreenHintPrivacyUsersActivity">Проверь, к какой группе исключений относится выбранный контакт.</string>
++    <string name="SafeGramScreenLabelProfileNotificationsActivity">Уведомления чата</string>
++    <string name="SafeGramScreenHintProfileNotificationsActivity">Личная настройка для этого чата не меняет остальные чаты.</string>
++    <string name="SafeGramScreenLabelReactionsDoubleTapManageActivity">Быстрая реакция</string>
++    <string name="SafeGramScreenHintReactionsDoubleTapManageActivity">Здесь выбирается реакция для двойного касания.</string>
++    <string name="SafeGramScreenLabelRestrictedLanguagesSelectActivity">Языки без перевода</string>
++    <string name="SafeGramScreenHintRestrictedLanguagesSelectActivity">Исключи языки, которые не нужно предлагать переводить.</string>
++    <string name="SafeGramScreenLabelSaveToGallerySettingsActivity">Сохранение в галерею</string>
++    <string name="SafeGramScreenHintSaveToGallerySettingsActivity">Проверь отдельно настройки для личных чатов, групп и каналов.</string>
++    <string name="SafeGramScreenLabelStickersActivity">Стикеры и эмодзи</string>
++    <string name="SafeGramScreenHintStickersActivity">В этом разделе можно управлять установленными наборами.</string>
++    <string name="SafeGramScreenLabelThemeActivity">Оформление чатов</string>
++    <string name="SafeGramScreenHintThemeActivity">Проверь контраст пузырей сообщений и текста на новой теме.</string>
++    <string name="SafeGramScreenLabelThemePreviewActivity">Предпросмотр темы</string>
++    <string name="SafeGramScreenHintThemePreviewActivity">Предпросмотр позволяет оценить тему до применения.</string>
++    <string name="SafeGramScreenLabelWallpapersListActivity">Обои чатов</string>
++    <string name="SafeGramScreenHintWallpapersListActivity">Для проверки читаемости открой предпросмотр обоев.</string>
++    <string name="SafeGramScreenLabelTopicsFragment">Темы группы</string>
++    <string name="SafeGramScreenHintTopicsFragment">В темах можно разделить разговоры по отдельным веткам.</string>
++    <string name="SafeGramScreenLabelCalendarActivity">Календарь чата</string>
++    <string name="SafeGramScreenHintCalendarActivity">Используй дату, чтобы перейти к нужному месту в истории.</string>
++    <string name="SafeGramScreenLabelEditWidgetActivity">Настройка виджета</string>
++    <string name="SafeGramScreenHintEditWidgetActivity">Выбери, какие чаты показывает виджет.</string>
++    <string name="SafeGramScreenLabelGroupCreateActivity">Выбор участников</string>
++    <string name="SafeGramScreenHintGroupCreateActivity">Проверь список выбранных участников перед продолжением.</string>
++    <string name="SafeGramScreenLabelTopicCreateFragment">Редактор темы</string>
++    <string name="SafeGramScreenHintTopicCreateFragment">Название темы помогает найти её в списке.</string>
++    <string name="SafeGramScreenLabelChatLinkActivity">Обсуждение канала</string>
++    <string name="SafeGramScreenHintChatLinkActivity">Здесь настраивается группа обсуждения канала.</string>
++    <string name="SafeGramScreenLabelLinkEditActivity">Редактор ссылки</string>
++    <string name="SafeGramScreenHintLinkEditActivity">Перед сохранением проверь ограничения ссылки.</string>
++    <string name="SafeGramScreenLabelAudioRecorderSettingsActivity">Запись голоса</string>
++    <string name="SafeGramScreenHintAudioRecorderSettingsActivity">Здесь можно настроить подавление шума при записи.</string>
++    <string name="SafeGramScreenLabelRoundVideoSettingsActivity">Видеосообщения</string>
++    <string name="SafeGramScreenHintRoundVideoSettingsActivity">Здесь меняются параметры записи видеосообщений.</string>
++    <string name="SafeGramScreenLabelPhotoCropActivity">Кадрирование</string>
++    <string name="SafeGramScreenHintPhotoCropActivity">Проверь, какие части изображения останутся в кадре.</string>
++    <string name="SafeGramScreenLabelContactAddActivity">Карточка контакта</string>
++    <string name="SafeGramScreenHintContactAddActivity">Проверь имя контакта перед сохранением.</string>
++    <string name="SafeGramScreenLabelGroupInviteActivity">Приглашение в группу</string>
++    <string name="SafeGramScreenHintGroupInviteActivity">Публикуй ссылку только там, где хочешь пригласить людей.</string>
++    <string name="SafeGramScreenLabelFilterChatlistActivity">Приглашение в папку</string>
++    <string name="SafeGramScreenHintFilterChatlistActivity">Проверь, какие чаты включены в ссылку на папку.</string>
+ </resources>
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReview.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReview.java
+@@ -31,23 +31,27 @@
+ 
+     private SafePluginReview() {}
+ 
+-    public static boolean isResult(int value) {
+-        return SafeVisualPolicy.isApprovedReview(value) || SafeHookPolicy.isReview(value) || (value <= UNAVAILABLE && value >= BLOCK_EXECUTION)
++    public static boolean isResult(long value) {
++        return isVisualResult(value) || SafeHookPolicy.isReview(value) || (value <= UNAVAILABLE && value >= BLOCK_EXECUTION)
+                 || blockedCapabilities(value) != 0;
+     }
+ 
+-    public static int blockedCapabilities(int value) {
+-        return value < CAP_BASE && value >= CAP_BASE - CAP_ALL ? CAP_BASE - value : 0;
++    public static boolean isVisualResult(long value) {
++        return value >= 0 && value <= Integer.MAX_VALUE && SafeVisualPolicy.isApprovedReview((int) value);
+     }
+ 
+-    public static int inspect(byte[] data, boolean allowAppearance) {
++    public static int blockedCapabilities(long value) {
++        return value < CAP_BASE && value >= CAP_BASE - CAP_ALL ? (int) (CAP_BASE - value) : 0;
++    }
++
++    public static long inspect(byte[] data, boolean allowAppearance) {
+         if (data == null) return UNAVAILABLE;
+         if (data.length == 0) return EMPTY;
+         if (data.length > MAX_BYTES) return TOO_LARGE;
+         if (allowAppearance) {
+             int style = SafeVisualPolicy.review(data);
+             if (SafeVisualPolicy.isApprovedReview(style)) return style;
+-            int hooks = SafeHookPolicy.review(data);
++            long hooks = SafeHookPolicy.review(data);
+             if (SafeHookPolicy.isReview(hooks)) return hooks;
+         }
+ 
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginService.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginService.java
+@@ -27,7 +27,7 @@
+             boolean allowAppearance = request.what == VALIDATE;
+             if ((!allowAppearance && request.what != INSPECT_ONLY) || request.replyTo == null
+                     || request.sendingUid != getApplicationInfo().uid) return true;
+-            int review = SafePluginReview.UNAVAILABLE;
++            long review = SafePluginReview.UNAVAILABLE;
+             try {
+                 Bundle args = request.peekData();
+                 if (args != null && args.size() == 1) {
+@@ -37,7 +37,8 @@
+                 // Dropped transport or malformed Bundle: deny.
+             }
+             Message response = Message.obtain(null, RESULT);
+-            response.arg1 = review;
++            response.arg1 = (int) review;
++            response.arg2 = (int) (review >>> 32);
+             try { request.replyTo.send(response); } catch (RemoteException ignored) {}
+             return true;
+         })).getBinder();
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeVisualPluginClient.java
+@@ -29,7 +29,7 @@
+ import java.util.concurrent.Executors;
+ import java.util.concurrent.Executor;
+ import java.util.concurrent.atomic.AtomicBoolean;
+-import java.util.function.IntConsumer;
++import java.util.function.LongConsumer;
+ 
+ /** Same-app caller, single active request, no capability or URI is provided to the worker. */
+ public final class SafeVisualPluginClient {
+@@ -40,15 +40,15 @@
+ 
+     private SafeVisualPluginClient() {}
+ 
+-    public static void validate(Context context, File file, IntConsumer done) {
++    public static void validate(Context context, File file, LongConsumer done) {
+         validateInput(context, () -> readFile(file), true, null, done);
+     }
+ 
+-    public static void inspectLegacy(Context context, File file, IntConsumer done) {
++    public static void inspectLegacy(Context context, File file, LongConsumer done) {
+         validateInput(context, () -> readFile(file), false, null, done);
+     }
+ 
+-    public static void validateDocument(Context context, Uri uri, IntConsumer done) {
++    public static void validateDocument(Context context, Uri uri, LongConsumer done) {
+         final Context app = context.getApplicationContext();
+         final CancellationSignal signal = new CancellationSignal();
+         validateInput(app, () -> {
+@@ -66,7 +66,7 @@
+     }
+ 
+     private static void validateInput(Context context, Supplier<byte[]> reader, boolean allowAppearance,
+-                                      CancellationSignal signal, IntConsumer done) {
++                                      CancellationSignal signal, LongConsumer done) {
+         final Context app = context.getApplicationContext();
+         if (Build.VERSION.SDK_INT < 28 || !BUSY.compareAndSet(false, true)) {
+             UI.post(() -> done.accept(SafePluginReview.UNAVAILABLE));
+@@ -100,12 +100,12 @@
+ 
+     private static final class ReadJob {
+         private final Context app;
+-        private final IntConsumer done;
++        private final LongConsumer done;
+         private final boolean allowAppearance;
+         private final CancellationSignal signal;
+         private boolean timedOut;
+ 
+-        private ReadJob(Context app, IntConsumer done, boolean allowAppearance, CancellationSignal signal) {
++        private ReadJob(Context app, LongConsumer done, boolean allowAppearance, CancellationSignal signal) {
+             this.app = app;
+             this.done = done;
+             this.allowAppearance = allowAppearance;
+@@ -144,14 +144,14 @@
+ 
+     private static final class Exchange implements ServiceConnection {
+         private final Context context;
+-        private final IntConsumer done;
++        private final LongConsumer done;
+         private final byte[] bytes;
+         private final Runnable timeout = () -> finish(SafePluginReview.UNAVAILABLE);
+         private final boolean allowAppearance;
+         private boolean bound;
+         private boolean complete;
+ 
+-        Exchange(Context context, IntConsumer done, byte[] bytes, boolean allowAppearance) {
++        Exchange(Context context, LongConsumer done, byte[] bytes, boolean allowAppearance) {
+             this.context = context;
+             this.done = done;
+             this.bytes = bytes;
+@@ -172,13 +172,14 @@
+         public void onServiceConnected(ComponentName name, IBinder binder) {
+             if (complete) return;
+             Messenger once = new Messenger(new Handler(Looper.getMainLooper(), response -> {
++                final long result = ((long) response.arg2 << 32) | Integer.toUnsignedLong(response.arg1);
+                 final boolean valid = response.what == SafeVisualPluginService.RESULT
+                         && response.sendingUid > 0 && response.sendingUid != Process.myUid()
+                         && (Build.VERSION.SDK_INT < 34 || Process.isIsolatedUid(response.sendingUid))
+                         && response.peekData() == null
+-                        && SafePluginReview.isResult(response.arg1)
+-                        && (allowAppearance || !SafeVisualPolicy.isApprovedReview(response.arg1));
+-                finish(valid ? response.arg1 : SafePluginReview.UNAVAILABLE);
++                        && SafePluginReview.isResult(result)
++                        && (allowAppearance || result < 0);
++                finish(valid ? result : SafePluginReview.UNAVAILABLE);
+                 return true;
+             }));
+             Message message = Message.obtain(null, allowAppearance
+@@ -195,7 +196,7 @@
+         @Override public void onBindingDied(ComponentName name) { finish(SafePluginReview.UNAVAILABLE); }
+         @Override public void onNullBinding(ComponentName name) { finish(SafePluginReview.UNAVAILABLE); }
+ 
+-        private void finish(int style) {
++        private void finish(long style) {
+             if (complete) return;
+             complete = true;
+             UI.removeCallbacks(timeout);
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -81,20 +81,20 @@
+         items.add(uButton(PreferenceItem.STYLE, safeString(R.string.SafeGramStylePreset), R.drawable.msg_theme))
+         parentActivity?.let { activity ->
+             val configured = SafeHookUi.configured(activity)
+-            if (configured != 0) {
++            if (configured != 0L) {
+                 items.add(UItem.asHeader(safeString(R.string.SafeGramHooksTitle)))
+                 val enabled = SafeHookUi.enabled(activity)
+                 for (event in SafeHookPolicy.Event.values()) {
+-                    if ((configured and event.bit) != 0) {
++                    if ((configured and event.bit) != 0L) {
+                         items.add(uCheck(HOOK_ITEM_START + event.ordinal, safeString(SafeHookUi.label(event)),
+-                            (enabled and event.bit) != 0, searchable = false))
++                            (enabled and event.bit) != 0L, searchable = false))
+                     }
+                 }
+                 if (enabled != configured) {
+                     items.add(uButton(PreferenceItem.GRANT_HOOKS, safeString(R.string.SafeGramHooksGrantAll),
+                         R.drawable.outline_shield_check, searchable = false))
+                 }
+-                if (enabled != 0) {
++                if (enabled != 0L) {
+                     items.add(uButton(PreferenceItem.REVOKE_HOOKS, safeString(R.string.SafeGramHooksRevokeAll),
+                         R.drawable.outline_shield_check, searchable = false))
+                 }
+@@ -108,7 +108,7 @@
+         val activity = parentActivity ?: return
+         val event = SafeHookPolicy.Event.values().getOrNull(item.id - HOOK_ITEM_START)
+         if (event != null) {
+-            SafeHookUi.setEnabled(activity, event, (SafeHookUi.enabled(activity) and event.bit) == 0)
++            SafeHookUi.setEnabled(activity, event, (SafeHookUi.enabled(activity) and event.bit) == 0L)
+             listView.adapter?.update(false)
+             return
+         }
+@@ -256,7 +256,7 @@
+             val activity = fragment.parentActivity ?: return
+             SafeVisualPluginClient.inspectLegacy(activity, file) { review ->
+                 if (!activity.isFinishing && fragment.parentActivity === activity)
+-                    showRejectedReview(fragment, activity, review, inChat, save)
++                    showRejectedReview(fragment, activity, review.toInt(), inChat, save)
+             }
+         }
+ 
+@@ -327,11 +327,11 @@
+         }
+ 
+         private fun showVisualReview(
+-            fragment: BaseFragment, activity: Activity, review: Int, fromPinnedChannel: Boolean, inChat: Boolean, save: Runnable?,
++            fragment: BaseFragment, activity: Activity, review: Long, fromPinnedChannel: Boolean, inChat: Boolean, save: Runnable?,
+         ) {
+             if (SafeHookPolicy.isReview(review)) {
+                 val chosen = SafeHookPolicy.fromReview(review)
+-                val names = SafeHookPolicy.Event.values().filter { (it.bit and chosen) != 0 }
++                val names = SafeHookPolicy.Event.values().filter { (it.bit and chosen) != 0L }
+                     .joinToString("\n") { "• " + safeString(SafeHookUi.label(it)) }
+                 fragment.showDialog(AlertDialog.Builder(activity)
+                     .setTitle(safeString(R.string.SafeGramHooksTitle))
+@@ -345,15 +345,15 @@
+                     }.create())
+                 return
+             }
+-            val style = SafeVisualPolicy.styleFromReview(review)
++            val style = SafeVisualPolicy.styleFromReview(if (SafePluginReview.isVisualResult(review)) review.toInt() else -1)
+             if (!SafeVisualPolicy.isApprovedStyle(style)) {
+-                showRejectedReview(fragment, activity, review, inChat, save)
++                showRejectedReview(fragment, activity, review.toInt(), inChat, save)
+                 return
+             }
+             val lines = mutableListOf(
+                 safeString(when {
+                     fromPinnedChannel -> R.string.SafeGramChannelBadge
+-                    SafeVisualPolicy.isReviewedCatalogPreset(review) -> R.string.SafeGramCatalogBadge
++                    SafeVisualPolicy.isReviewedCatalogPreset(review.toInt()) -> R.string.SafeGramCatalogBadge
+                     else -> R.string.SafeGramUnknownPlugin
+                 }),
+                 safeString(R.string.SafeGramPluginConfirm),
+--- a/Tools/safegram/VisualPolicyTest.java
++++ b/Tools/safegram/VisualPolicyTest.java
+@@ -10,7 +10,7 @@
+     private static int parse(String text) {
+         return SafeVisualPolicy.parse(text.getBytes(StandardCharsets.UTF_8));
+     }
+-    private static int review(String text) {
++    private static long review(String text) {
+         return SafePluginReview.inspect(text.getBytes(StandardCharsets.UTF_8), true);
+     }
+ 
+@@ -40,7 +40,7 @@
+         check(SafeVisualPolicy.hasLayout(edited) && !SafeVisualPolicy.isReviewedCatalogPreset(edited), "modified preset is not verified");
+         String chatAppearance = official.replace("-v2", "-v3") +
+                 "bubble_tail=hide\nedited=icon\nreply_colors=on\nreply_emoji=off\nreply_background=on\n";
+-        int v3style = review(chatAppearance);
++        int v3style = Math.toIntExact(review(chatAppearance));
+         check(SafeVisualPolicy.hasChatAppearance(v3style) && SafeVisualPolicy.hasLayout(v3style), "v3 data-only preset");
+         check(SafeVisualPolicy.styleFromReview(v3style) == v3style, "preserve v3 option sharing legacy badge bit");
+         check((v3style & SafeVisualPolicy.EDITED_ICON) != 0 &&
+@@ -51,13 +51,13 @@
+         check(parse(chatAppearance.replace("-v3", "-v2")) < 0, "legacy header rejects v3 fields");
+         check(!SafeVisualPolicy.isApprovedStyle(2048), "reject unassigned style range");
+         String hooks = "safegram-hooks-v1\nopen_chat=hint\nopen_profile=off\n";
+-        int h = review(hooks);
++        long h = review(hooks);
+         check(SafeHookPolicy.isReview(h) && SafePluginReview.isResult(h), "typed hook preset");
+         check(SafeHookPolicy.fromReview(h) == SafeHookPolicy.Event.CHAT.bit, "only declared event accepted");
+         check(SafeHookPolicy.approvedMask(SafeHookPolicy.fromReview(h), 0) == 0, "no default rights");
+         check(SafeHookPolicy.approvedMask(SafeHookPolicy.fromReview(h), Integer.MAX_VALUE)
+                 == SafeHookPolicy.Event.CHAT.bit, "grant all cannot add forbidden or undeclared rights");
+-        check(!SafeVisualPolicy.isApprovedReview(h), "hook tag distinct from styles");
++        check(!SafePluginReview.isVisualResult(h), "hook tag distinct from styles");
+         check(!SafeHookPolicy.isReview(review(hooks + "open_chat=off\n")), "duplicate event rejected");
+         check(!SafeHookPolicy.isReview(review(hooks.replace("hint", "send"))), "unapproved action rejected");
+         check(SafeHookPolicy.fromReview(review("safegram-hooks-v1\ndraft_preview=trim\n"))
+@@ -78,10 +78,12 @@
+                 check(SafeHookPolicy.Event.forScreen(event.screen) == event, "registered screen: " + event.key);
+             }
+         }
+-        int allReview = review(allHooks.toString());
+-        check(SafeHookPolicy.fromReview(allReview) == 0xFFF, "all twelve actions parse");
++        long allReview = review(allHooks.toString());
++        check(SafeHookPolicy.fromReview(allReview) == (1L << 62) - 1, "61 screen events and manual trim parse");
+         check(SafeHookPolicy.approvedMask(SafeHookPolicy.Event.CONTACTS.bit, SafeHookPolicy.ALL)
+                 == SafeHookPolicy.Event.CONTACTS.bit, "no implicit access to other new hooks");
++        check(!SafeHookPolicy.isReview(allReview | Long.MIN_VALUE), "sign bit rejected");
++        check(SafeHookPolicy.approvedMask(SafeHookPolicy.Event.FOLDER_INVITE.bit, -1L) == (1L << 61), "highest screen bit preserved");
+         check(!SafeHookPolicy.isReview(review("safegram-hooks-v1\nopen_privacy=send\n")), "screen cannot send");
+         check(SafeHookPolicy.Event.forScreen("") == null, "draft is not an implicit screen hook");
+         check(!SafeHookPolicy.isReview(review(hooks + "server=remote\n")), "unknown field rejected");
+@@ -111,7 +113,7 @@
+                 SafePluginEvents.Hint.NONE, "stored reply flags cannot enable hints");
+         check(SafePluginReview.inspect(valid.getBytes(StandardCharsets.UTF_8), true) == 7,
+                 "existing visual preset accepted");
+-        check(!SafeVisualPolicy.isApprovedReview(SafePluginReview.inspect(valid.getBytes(StandardCharsets.UTF_8), false)),
++        check(!SafePluginReview.isVisualResult(SafePluginReview.inspect(valid.getBytes(StandardCharsets.UTF_8), false)),
+                 "legacy filename cannot result in approved appearance");
+         check(SafePluginReview.inspect(official.getBytes(StandardCharsets.US_ASCII), true) == badge,
+                 "reviewed visual badge remains exact");
+@@ -134,11 +136,11 @@
+         check(review("from android import MediaRecorder\n") == SafePluginReview.SENSITIVE_REFERENCE,
+                 "sensitive references do not claim execution");
+         check(review(valid + "x=typo") == SafePluginReview.THEME_INVALID, "invalid appearance option is not called dangerous");
+-        int denied = review(valid + "session=read\nmicrophone=true\nnetwork=true\n");
++        long denied = review(valid + "session=read\nmicrophone=true\nnetwork=true\n");
+         check(SafePluginReview.blockedCapabilities(denied)
+                         == (SafePluginReview.CAP_SESSION | SafePluginReview.CAP_MIC | SafePluginReview.CAP_NETWORK),
+                 "forbidden manifest fields returned as individual typed reasons");
+-        check(SafePluginReview.isResult(denied) && !SafeVisualPolicy.isApprovedReview(denied)
++        check(SafePluginReview.isResult(denied) && !SafePluginReview.isVisualResult(denied)
+                         && !SafePluginReview.isResult(-128) && !SafePluginReview.isResult(-256)
+                         && !SafePluginReview.isResult(65),
+                 "bounded result types cannot be confused with appearance");
