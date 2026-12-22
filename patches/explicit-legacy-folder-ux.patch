@@ -1,0 +1,121 @@
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertDocumentLayout.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertDocumentLayout.java
+@@ -163,6 +163,7 @@
+         public int icon;
+         public String title;
+         public String subtitle = "";
++        public String accessibilityLabel;
+         public String ext = "";
+         public String thumb;
+         public File file;
+@@ -998,7 +999,7 @@
+     }
+ 
+     // Read-only, explicit attachment picker access; never relocate or remove old media.
+-    private void addReadableLegacyFolderShortcut(File root) {
++    private void addReadableLegacyFolderShortcut(File root, String location) {
+         if (root == null) return;
+         try {
+             File folder = new File(root.getCanonicalFile(), SafeGramStorage.LEGACY_FOLDER);
+@@ -1008,7 +1009,8 @@
+             }
+             ListItem item = new ListItem();
+             item.title = io.safegram.SafeGramStrings.text(R.string.safegram_older_files);
+-            item.subtitle = folder.getAbsolutePath();
++            item.subtitle = location;
++            item.accessibilityLabel = io.safegram.SafeGramStrings.format(R.string.safegram_older_files_action, location);
+             item.icon = R.drawable.files_folder;
+             item.file = folder;
+             listAdapter.items.add(item);
+@@ -1024,7 +1026,16 @@
+             for (int a = 0; a < files.length; a++) {
+                 File file = files[a];
+                 if (includeAppFolders && file.isDirectory() && SafeGramStorage.isKnownFolder(file.getName())) {
+-                    checkDirectory(file, false);
++                    // Legacy media is never enumerated for Recents. Browse it explicitly.
++                    if (SafeGramStorage.FOLDER.equals(file.getName())) {
++                        try {
++                            if (file.getCanonicalFile().equals(new File(rootDir.getCanonicalFile(), file.getName()))) {
++                                checkDirectory(file, false);
++                            }
++                        } catch (java.io.IOException | SecurityException ignored) {
++                            // An unavailable or redirected directory is not a recent-file source.
++                        }
++                    }
+                     continue;
+                 }
+                 if (file.equals(storiesDir)) {
+@@ -1400,7 +1411,7 @@
+             File appFiles = ApplicationLoader.applicationContext.getExternalFilesDir(null);
+             if (appFiles != null) {
+                 addAppFolderShortcut(new File(appFiles, SafeGramStorage.FOLDER), LocaleController.getString(R.string.AppName));
+-                addAppFolderShortcut(new File(appFiles, SafeGramStorage.LEGACY_FOLDER), io.safegram.SafeGramStrings.text(R.string.safegram_older_files));
++                addReadableLegacyFolderShortcut(appFiles, io.safegram.SafeGramStrings.text(R.string.safegram_older_files_app));
+             }
+         } catch (Exception e) {
+             FileLog.e(e);
+@@ -1409,12 +1420,15 @@
+         try {
+             File[] mediaRoots = ApplicationLoader.applicationContext.getExternalMediaDirs();
+             if (mediaRoots != null) {
+-                for (File mediaRoot : mediaRoots) addReadableLegacyFolderShortcut(mediaRoot);
++                for (int i = 0; i < mediaRoots.length; i++) {
++                    addReadableLegacyFolderShortcut(mediaRoots[i], io.safegram.SafeGramStrings.format(R.string.safegram_older_files_media_volume, i + 1));
++                }
+             }
+             String storageState = Environment.getExternalStorageState();
+             if (Environment.MEDIA_MOUNTED.equals(storageState) || Environment.MEDIA_MOUNTED_READ_ONLY.equals(storageState)) {
+-                addReadableLegacyFolderShortcut(Environment.getExternalStorageDirectory());
+-                addReadableLegacyFolderShortcut(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES));
++                addReadableLegacyFolderShortcut(Environment.getExternalStorageDirectory(), io.safegram.SafeGramStrings.text(R.string.safegram_older_files_storage));
++                addReadableLegacyFolderShortcut(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), io.safegram.SafeGramStrings.text(R.string.safegram_older_files_pictures));
++                addReadableLegacyFolderShortcut(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), io.safegram.SafeGramStrings.text(R.string.safegram_older_files_downloads));
+             }
+         } catch (SecurityException ignored) {
+             // No new permissions are requested.
+@@ -1556,6 +1570,7 @@
+                 case 1:
+                     ListItem item = getItem(position);
+                     SharedDocumentCell documentCell = (SharedDocumentCell) holder.itemView;
++                    documentCell.setContentDescription(item.accessibilityLabel);
+                     if (item.icon != 0) {
+                         documentCell.setTextAndValueAndTypeAndThumb(item.title, item.subtitle, null, null, item.icon, position != items.size() - 1);
+                     } else {
+@@ -2251,9 +2266,11 @@
+                 case 1:
+                 case 4: {
+                     SharedDocumentCell sharedDocumentCell = (SharedDocumentCell) holder.itemView;
++                    sharedDocumentCell.setContentDescription(null);
+                     if (section == 0) {
+                         ListItem item = (ListItem) getItem(position);
+                         SharedDocumentCell documentCell = (SharedDocumentCell) holder.itemView;
++                        documentCell.setContentDescription(item.accessibilityLabel);
+                         if (item.icon != 0) {
+                             documentCell.setTextAndValueAndTypeAndThumb(item.title, item.subtitle, null, null, item.icon, false);
+                         } else {
+--- a/TMessagesProj/src/main/res/values/safegram_brand_storage.xml
++++ b/TMessagesProj/src/main/res/values/safegram_brand_storage.xml
+@@ -4,4 +4,10 @@
+     <string name="safegram_pause_minimize_info">Pauses playback when the device is locked or the app goes into the background.</string>
+     <string name="safegram_page_blocked_description">SafeGram blocked this page:\n**%1$s**</string>
+     <string name="safegram_local_premium_emoji_hint">Without Telegram Premium, only compatible clients can see this emoji.</string>
++    <string name="safegram_older_files_app">App files</string>
++    <string name="safegram_older_files_media_volume">App media · storage %1$d</string>
++    <string name="safegram_older_files_storage">Shared storage</string>
++    <string name="safegram_older_files_pictures">Pictures</string>
++    <string name="safegram_older_files_downloads">Downloads</string>
++    <string name="safegram_older_files_action">Previously saved files, %1$s. Open folder to choose a file. Nothing is moved.</string>
+ </resources>
+--- a/TMessagesProj/src/main/res/values-ru/safegram_brand_storage.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_brand_storage.xml
+@@ -4,4 +4,10 @@
+     <string name="safegram_pause_minimize_info">Останавливает воспроизведение, когда устройство заблокировано или приложение свёрнуто.</string>
+     <string name="safegram_page_blocked_description">SafeGram заблокировал эту страницу:\n**%1$s**</string>
+     <string name="safegram_local_premium_emoji_hint">Без Telegram Premium этот эмодзи увидят только пользователи совместимых приложений.</string>
++    <string name="safegram_older_files_app">Файлы приложения</string>
++    <string name="safegram_older_files_media_volume">Медиа приложения · накопитель %1$d</string>
++    <string name="safegram_older_files_storage">Общая память</string>
++    <string name="safegram_older_files_pictures">Изображения</string>
++    <string name="safegram_older_files_downloads">Загрузки</string>
++    <string name="safegram_older_files_action">Ранее сохранённые файлы, %1$s. Откройте папку и выберите файл. Файлы не перемещаются.</string>
+ </resources>

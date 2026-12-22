@@ -1,0 +1,148 @@
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -231,10 +231,10 @@
+                         R.drawable.outline_shield_check, searchable = false).forHooks(hookSnapshot))
+                 }
+                 if (enabled != 0L) {
+-                    items.add(uButton(PreferenceItem.REVOKE_HOOKS, safeString(R.string.SafeGramHooksRevokeAll),
++                    items.add(uButton(PreferenceItem.REVOKE_HOOKS, safeString(R.string.SafeGramCenterDisableScreens),
+                         R.drawable.outline_shield_check, searchable = false).forHooks(hookSnapshot))
+                 }
+-                items.add(uButton(PreferenceItem.REMOVE_HOOKS, safeString(R.string.SafeGramHooksRemove),
++                items.add(uButton(PreferenceItem.REMOVE_HOOKS, safeString(R.string.SafeGramCenterRemoveScreens),
+                     R.drawable.msg_delete, searchable = false).forHooks(hookSnapshot))
+                 }
+             }
+@@ -266,11 +266,13 @@
+                 }
+                 if (granted != 0L) {
+                     val revoke = if (group == Group.DRAFT) PreferenceItem.REVOKE_DRAFTS else PreferenceItem.REVOKE_VISUAL
+-                    items.add(uButton(revoke, safeString(R.string.SafeGramPermissionRevokePack),
++                    val label = if (group == Group.DRAFT) R.string.SafeGramCenterDisableDrafts else R.string.SafeGramCenterDisableVisual
++                    items.add(uButton(revoke, safeString(label),
+                         R.drawable.outline_shield_check, searchable = false).forPack(snapshot))
+                 }
+                 val remove = if (group == Group.DRAFT) PreferenceItem.REMOVE_DRAFTS else PreferenceItem.REMOVE_VISUAL
+-                items.add(uButton(remove, safeString(R.string.SafeGramAbilityRemove), R.drawable.msg_delete, searchable = false).forPack(snapshot))
++                val removeLabel = if (group == Group.DRAFT) R.string.SafeGramCenterRemoveDrafts else R.string.SafeGramCenterRemoveVisual
++                items.add(uButton(remove, safeString(removeLabel), R.drawable.msg_delete, searchable = false).forPack(snapshot))
+             }
+             if (Build.VERSION.SDK_INT >= 28) {
+                 val group = Group.RUNTIME
+@@ -284,7 +286,7 @@
+                 items.add(uButton(PreferenceItem.CHECK_PYTHON, group.label(Option.PYTHON.ordinal, ru), searchable = false))
+                 items.add(uButton(PreferenceItem.CHECK_DEX, group.label(Option.DEX.ordinal, ru), searchable = false))
+                 if (requested != 0L) {
+-                    items.add(uButton(PreferenceItem.REMOVE_RUNTIME, safeString(R.string.SafeGramAbilityRemove),
++                    items.add(uButton(PreferenceItem.REMOVE_RUNTIME, safeString(R.string.SafeGramCenterRemoveRuntime),
+                         R.drawable.msg_delete, searchable = false).also { runtimeRows[it] = requests })
+                 }
+                 items.add(uButton(PreferenceItem.DIAGNOSTICS, safeString(R.string.SafeGramRuntimeBoth),
+@@ -817,11 +819,12 @@
+                 fragment.showDialog(ProtectedReviewBuilder(activity, fragment.resourceProvider)
+                     .setTitle(abilityTitle(group))
+                     .setMessage(safeString(when {
+-                        group == Group.RUNTIME -> R.string.SafeGramRuntimeInfo
++                        group == Group.RUNTIME -> R.string.SafeGramCenterExplainRuntime
+                         else -> R.string.SafeGramAbilityImport
+                     }) + importContext(fromPinnedChannel, hasOld, runtime != null) + "\n\n" + names)
+-                    .setNegativeButton(getString(R.string.Cancel), null)
+-                    .setPositiveButton(safeString(R.string.SafeGramHooksImportOff)) { _, _ ->
++                    .setNegativeButton(safeString(R.string.SafeGramCenterDeclineImport), null)
++                    .setPositiveButton(safeString(if (runtime != null) R.string.SafeGramCenterSaveRuntime
++                        else R.string.SafeGramHooksImportOff)) { _, _ ->
+                         if (origin.isCurrent()) {
+                             val updated = runtime?.replace(activity, review) ?: previous?.replace(activity, review) ?: false
+                             if (!updated) {
+@@ -850,7 +853,7 @@
+                     .setTitle(safeString(R.string.SafeGramHooksTitle))
+                     .setMessage(safeString(R.string.SafeGramHooksConfirm) +
+                         importContext(fromPinnedChannel, previous.configured != 0L) + "\n\n" + names)
+-                    .setNegativeButton(getString(R.string.Cancel), null)
++                    .setNegativeButton(safeString(R.string.SafeGramCenterDeclineImport), null)
+                     .setPositiveButton(safeString(R.string.SafeGramHooksImportOff)) { _, _ ->
+                         if (origin.isCurrent()) {
+                             if (!previous.replace(activity, review)) {
+--- a/TMessagesProj/src/main/res/values/safegram_center.xml
++++ b/TMessagesProj/src/main/res/values/safegram_center.xml
+@@ -4,11 +4,21 @@
+     <string name="SafeGramCenterEmpty">No screen hints, draft tools or appearance controls have been imported. Choose a pack using Import to see its permissions here.</string>
+     <string name="SafeGramCenterEmptyOlder">No screen hints, draft tools or appearance controls have been imported.</string>
+     <string name="SafeGramCenterOverview">Enabled: %1$d · Off: %2$d. Open a pack to view its permissions.</string>
+-    <string name="SafeGramCenterPackCount">%1$d of %2$d on</string>
++    <string name="SafeGramCenterPackCount">%1$d of %2$d allowed</string>
+     <string name="SafeGramCenterFilter">Show permissions</string>
+     <string name="SafeGramCenterFilterAll">All</string>
+     <string name="SafeGramCenterFilterEnabled">Enabled</string>
+     <string name="SafeGramCenterFilterDisabled">Off</string>
+     <string name="SafeGramCenterNoMatches">No permissions in this pack match the filter. Choose All to see them.</string>
+     <string name="SafeGramCenterAppearance">Appearance</string>
++    <string name="SafeGramCenterDisableDrafts">Turn off all draft actions</string>
++    <string name="SafeGramCenterDisableVisual">Revoke permission to change appearance</string>
++    <string name="SafeGramCenterRemoveDrafts">Remove the draft pack</string>
++    <string name="SafeGramCenterRemoveVisual">Remove the appearance pack</string>
++    <string name="SafeGramCenterRemoveRuntime">Remove the check input list</string>
++    <string name="SafeGramCenterSaveRuntime">Save the input list</string>
++    <string name="SafeGramCenterDeclineImport">Do not import</string>
++    <string name="SafeGramCenterExplainRuntime">Only this list is saved. You choose the inputs again each time you run a check. The list itself does not grant access to data.</string>
++    <string name="SafeGramCenterDisableScreens">Turn off all screen pack actions</string>
++    <string name="SafeGramCenterRemoveScreens">Remove the screen action pack</string>
+ </resources>
+--- a/TMessagesProj/src/main/res/values-ru/safegram_center.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_center.xml
+@@ -4,11 +4,21 @@
+     <string name="SafeGramCenterEmpty">Пока нет наборов подсказок, инструментов черновика или оформления. Выбери файл через импорт, и здесь появятся его разрешения.</string>
+     <string name="SafeGramCenterEmptyOlder">Нет импортированных наборов подсказок, инструментов черновика или оформления.</string>
+     <string name="SafeGramCenterOverview">Разрешено: %1$d · Выключено: %2$d. Чтобы посмотреть права, открой набор.</string>
+-    <string name="SafeGramCenterPackCount">Вкл. %1$d из %2$d</string>
++    <string name="SafeGramCenterPackCount">Разрешено %1$d из %2$d</string>
+     <string name="SafeGramCenterFilter">Показывать права</string>
+     <string name="SafeGramCenterFilterAll">Все</string>
+     <string name="SafeGramCenterFilterEnabled">Разрешённые</string>
+     <string name="SafeGramCenterFilterDisabled">Выключенные</string>
+     <string name="SafeGramCenterNoMatches">В этом наборе нет прав с таким статусом. Чтобы увидеть остальные, выбери «Все».</string>
+     <string name="SafeGramCenterAppearance">Оформление</string>
++    <string name="SafeGramCenterDisableDrafts">Отключить все действия черновика</string>
++    <string name="SafeGramCenterDisableVisual">Запретить набору менять оформление</string>
++    <string name="SafeGramCenterRemoveDrafts">Удалить набор для черновиков</string>
++    <string name="SafeGramCenterRemoveVisual">Удалить набор оформления</string>
++    <string name="SafeGramCenterRemoveRuntime">Удалить список полей проверки</string>
++    <string name="SafeGramCenterSaveRuntime">Сохранить список полей</string>
++    <string name="SafeGramCenterDeclineImport">Не импортировать</string>
++    <string name="SafeGramCenterExplainRuntime">Сохранится только этот список. При каждом запуске проверки ты выбираешь поля заново. Сам по себе список не даёт доступа к данным.</string>
++    <string name="SafeGramCenterDisableScreens">Отключить все действия набора экранов</string>
++    <string name="SafeGramCenterRemoveScreens">Удалить набор экранных действий</string>
+ </resources>
+diff --git a/Tools/safegram/plugin-choice-label-test/check.py b/Tools/safegram/plugin-choice-label-test/check.py
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/plugin-choice-label-test/check.py
+@@ -0,0 +1,28 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-3.0-or-later
++"""Verify the visible and spoken labels without reading any account or plugin data."""
++import re
++import xml.etree.ElementTree as ET
++from pathlib import Path
++
++root = Path(__file__).resolve().parents[3] / "TMessagesProj/src"
++host = (root / "lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt").read_text()
++texts = []
++for locale in ("values", "values-ru"):
++    xml = ET.parse(root / f"main/res/{locale}/safegram_center.xml")
++    items = {s.attrib["name"]: s.text for s in xml.findall("string")}
++    assert len(items) == len(xml.findall("string")), "each label has exactly one definition"
++    texts.append(items)
++    assert re.findall(r"%[12]\$d", items["SafeGramCenterPackCount"]) == ["%1$d", "%2$d"]
++    scopes = ("DisableDrafts", "DisableVisual", "DisableScreens", "RemoveDrafts", "RemoveVisual", "RemoveScreens", "RemoveRuntime")
++    labels = [items["SafeGramCenter" + key] for key in scopes]
++    assert len(set(labels)) == len(labels), "scope must be clear even outside its surrounding row group"
++    for suffix in scopes + ("DeclineImport", "SaveRuntime", "ExplainRuntime"):
++        assert "R.string.SafeGramCenter" + suffix in host, suffix
++        if locale == "values-ru":
++            assert re.search(r"[А-Яа-яЁё]", items["SafeGramCenter" + suffix]), suffix
++assert texts[0].keys() == texts[1].keys(), "RU and fallback label sets differ"
++assert host.count(".setNegativeButton(safeString(R.string.SafeGramCenterDeclineImport), null)") == 2
++assert "if (runtime != null) R.string.SafeGramCenterSaveRuntime" in host
++assert "runtime?.replace(activity, review) ?: previous?.replace(activity, review)" in host
++print("RU/EN plugin permission labels: scoped controls, placeholders, decline and request-only flow passed")

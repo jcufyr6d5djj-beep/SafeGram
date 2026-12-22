@@ -1,0 +1,124 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
+@@ -3782,8 +3782,11 @@
+ 
+             bottomButtonContainer = new FrameLayout[2];
+             bottomButton = new ButtonWithCounterView[2];
++            storyButtonTextReady = false;
++            lastStoriesSelectedCount = 0;
+             for (int a = 0; a < 2; ++a) {
+-                Button2 button2 = new Button2(context);
++                Button2 button2 = storyActionButtons[a] = new Button2(context);
++                button2.setFocusable(true);
+                 BlurredBackgroundDrawable drawable = getBaseSimpleGlass().factory.create(button2, new BlurredBackgroundColorProviderThemed(resourcesProvider, Theme.key_windowBackgroundWhite));
+                 drawable.setPadding(dp(8));
+                 drawable.setRadius(dp(22));
+@@ -3791,7 +3794,10 @@
+ 
+                 bottomButtonContainer[a] = new FrameLayout(context);
+ 
+-                    bottomButton[a] = new ButtonWithCounterView(context, resourcesProvider);
++                bottomButton[a] = new ButtonWithCounterView(context, resourcesProvider);
++                // The clickable outer button, not its decorative child, owns the spoken label.
++                bottomButton[a].setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
++                button2.setContentDescription(getString(a == 0 ? R.string.StoriesAddPost : R.string.StorySave));
+                 bottomButton[a].setRoundRadius(dp(19));
+                 bottomButton[a].setUseWrapContent(true);
+                 bottomButton[a].setPadding(dp(16), 0, dp(16), 0);
+@@ -4019,8 +4025,8 @@
+                 if (myProfile) {
+                     disableScroll(show);
+ 
+-                    int a = getSelectedTab() - SharedMediaLayout.TAB_STORIES;
+-                    if (a < 0 || a > 1) return;
++                    final int a = ownStoryActionSlot(getSelectedTab());
++                    if (a < 0) return;
+                     final FrameLayout container = bottomButtonContainer[a];
+                     final boolean hidden = !(show || a == 0 && MessagesController.getInstance(currentAccount).storiesEnabled());
+                     container.setVisibility(View.VISIBLE);
+@@ -4079,10 +4085,8 @@
+                 if (myProfile) {
+                     final int count = messageObjects.size();
+ 
+-                    int type = getSelectedTab();
+-                    int a = (SharedMediaLayout.isStoryAlbumPageType(type) || type == SharedMediaLayout.TAB_STORIES) ? 0 :
+-                        (type == SharedMediaLayout.TAB_ARCHIVED_STORIES ? 1 : -1);
+-                    if (a < 0 || a > 1) return;
++                    final int a = ownStoryActionSlot(getSelectedTab());
++                    if (a < 0) return;
+                     if (a == 0) {
+                         checkStoriesButtonText(count, true);
+                     }
+@@ -17845,6 +17849,14 @@
+ 
+     private int lastStoriesSelectedCount;
+     private boolean lastStoriesIsInAlbum;
++    private boolean storyButtonTextReady;
++    private boolean lastStoriesEnabled;
++    private final Button2[] storyActionButtons = new Button2[2];
++
++    private static int ownStoryActionSlot(int tab) {
++        if (tab == SharedMediaLayout.TAB_STORIES || SharedMediaLayout.isStoryAlbumPageType(tab)) return 0;
++        return tab == SharedMediaLayout.TAB_ARCHIVED_STORIES ? 1 : -1;
++    }
+ 
+     private boolean storiesPostingEnabled() {
+         switch (getMessagesController().storiesPosting) {
+@@ -17859,25 +17871,28 @@
+ 
+     private void checkStoriesButtonText(int count, boolean animated) {
+         final boolean inAlbum = SharedMediaLayout.isStoryAlbumPageType(sharedMediaLayout.getClosestTab());
+-        if (count == lastStoriesSelectedCount && inAlbum == lastStoriesIsInAlbum) {
+-            return;
+-        }
+-
++        final boolean storiesEnabled = MessagesController.getInstance(currentAccount).storiesEnabled();
++        if (storyButtonTextReady && count == lastStoriesSelectedCount
++                && inAlbum == lastStoriesIsInAlbum && storiesEnabled == lastStoriesEnabled) return;
++        storyButtonTextReady = true;
+         lastStoriesSelectedCount = count;
+         lastStoriesIsInAlbum = inAlbum;
+-        if (inAlbum) {
+-            if (count > 0) {
+-                bottomButton[0].setText(formatPluralString("HideStoriesFromAlbum", count), animated);
+-            } else {
+-                bottomButton[0].setText(bottomButtonPostTextAlbum, animated);
+-            }
++        lastStoriesEnabled = storiesEnabled;
++        final CharSequence visual;
++        final CharSequence spoken;
++        if (inAlbum && count > 0) {
++            spoken = visual = formatPluralString("HideStoriesFromAlbum", count);
++        } else if (inAlbum) {
++            visual = bottomButtonPostTextAlbum;
++            spoken = getString(R.string.StoriesAlbumBottomButtonAddStories);
++        } else if (count > 0 || !storiesEnabled) {
++            spoken = visual = formatPluralString("ArchiveStories", count);
+         } else {
+-            if (count > 0 || !MessagesController.getInstance(currentAccount).storiesEnabled()) {
+-                bottomButton[0].setText(formatPluralString("ArchiveStories", count), animated);
+-            } else {
+-                bottomButton[0].setText(bottomButtonPostText, animated);
+-            }
+-        }
++            visual = bottomButtonPostText;
++            spoken = getString(R.string.StoriesAddPost);
++        }
++        bottomButton[0].setText(visual, animated);
++        storyActionButtons[0].setContentDescription(spoken);
+     }
+ 
+     private void showStarRatingBottomSheet(View ignoreView) {
+@@ -18199,6 +18214,11 @@
+         public Button2(@NonNull Context context) {
+             super(context);
+             setPadding(dp(8 + 3), dp(8 + 3), dp(8 + 3), dp(8 + 3));
++        }
++
++        @Override
++        public CharSequence getAccessibilityClassName() {
++            return android.widget.Button.class.getName();
+         }
+     }
+ 
