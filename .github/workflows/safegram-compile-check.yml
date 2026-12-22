@@ -1,3 +1,4 @@
+# Attempt 2: verify Kotlin source compilation corrections.
 name: SafeGram ARM64 compile check (test only)
 
 on:

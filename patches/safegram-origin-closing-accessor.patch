@@ -1,0 +1,34 @@
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/BaseFragment.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/BaseFragment.java
+@@ -640,6 +640,11 @@
+         return finishing;
+     }
+ 
++    /** Read-only lifecycle query for an asynchronous file review; does not change fragment state. */
++    public final boolean isClosingForReview() {
++        return isFinishing();
++    }
++
+     public boolean onFragmentCreate() {
+         return true;
+     }
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReviewOrigin.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReviewOrigin.kt
+@@ -21,7 +21,7 @@
+ ) {
+     fun isCurrent(): Boolean =
+         fragment.parentActivity === activity && fragment.parentLayout === layout &&
+-            fragment.fragmentView === view && !fragment.isFinished && !fragment.isFinishing &&
++            fragment.fragmentView === view && !fragment.isFinished && !fragment.isClosingForReview() &&
+             !fragment.isPaused() && fragment.isLastFragment() && !activity.isFinishing &&
+             !activity.isDestroyed && fragment.currentAccount == account && UserConfig.selectedAccount == account &&
+             PluginReviewSurface.isUsable(activity, view)
+@@ -38,7 +38,7 @@
+             val activity = fragment.parentActivity ?: return null
+             val layout = fragment.parentLayout ?: return null
+             val account = fragment.currentAccount
+-            if (activity.isFinishing || activity.isDestroyed || fragment.isFinished || fragment.isFinishing ||
++            if (activity.isFinishing || activity.isDestroyed || fragment.isFinished || fragment.isClosingForReview() ||
+                 account < 0 || account != UserConfig.selectedAccount) return null
+             // The document picker may deliver its result before this fragment resumes.
+             // Visibility is required only when delivering the checked result or accepting an action.

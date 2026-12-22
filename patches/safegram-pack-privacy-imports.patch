@@ -1,0 +1,13 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/privacy/SafeGramPackPrivacyActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/privacy/SafeGramPackPrivacyActivity.kt
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/privacy/SafeGramPackPrivacyActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/privacy/SafeGramPackPrivacyActivity.kt
+@@ -9,7 +9,9 @@
+ import io.safegram.SafeGramStrings.isRussian
+ import io.safegram.SafeGramStrings.text
+ import io.safegram.plugins.SafeAbilityGrants
++import io.safegram.plugins.SafeAbilityPolicy.Group
+ import io.safegram.plugins.SafeHookPolicy
++import io.safegram.plugins.SafeHookUi
+ import io.safegram.plugins.SafeGrantReporting
+ import io.safegram.plugins.SafePackPrivacyReview.Boundary
+ import io.safegram.plugins.SafePackPrivacyReview.Effect
