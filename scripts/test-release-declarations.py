@@ -55,6 +55,18 @@ class ReleaseDeclarationsTest(unittest.TestCase):
         self.service(WORKER).set(ANDROID + "process", PACKAGE + ":safegram_plugin")
         self.assertEqual(CHECK["check_manifest"](self.tree), PACKAGE)
 
+    def test_vehicle_integration_must_stay_absent(self):
+        for tag, name in (
+            ("service", "org.telegram.messenger.car.TelegramCarAppService"),
+            ("meta-data", "androidx.car.app.minCarApiLevel"),
+            ("meta-data", "com.google.android.gms.car.application"),
+        ):
+            with self.subTest(tag=tag):
+                node = ET.SubElement(self.app, tag, {ANDROID + "name": name})
+                self.reject("check_manifest", self.tree)
+                self.app.remove(node)
+        self.assertEqual(CHECK["check_manifest"](self.tree), PACKAGE)
+
     def test_missing_worker(self):
         self.app.remove(self.service(WORKER))
         self.reject("check_manifest", self.tree)

@@ -75,6 +75,14 @@ def check_manifest(tree):
             "Merged manifest must retain SafeGram's Android 12+ extraction rules.")
     require(app.get(ANDROID + "debuggable", "false") == "false", "This variant must not be debuggable.")
 
+    # Until an independently reviewed vehicle integration exists, it must not be exported
+    # (or declared at all). Check the merged result, including transitive manifests.
+    for node in tree.iter():
+        name = node.get(ANDROID + "name", "").lower()
+        require(not (name.startswith(("androidx.car.", "com.google.android.gms.car."))
+                     or name.endswith(".telegramcarappservice")),
+                "Vehicle integration is disabled for this release.")
+
     processes = set(PRIVATE_WORKERS.values())
     processes |= {package + suffix for suffix in processes}
     components = {"service", "provider", "activity", "activity-alias", "receiver"}

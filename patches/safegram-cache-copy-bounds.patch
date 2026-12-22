@@ -1,0 +1,74 @@
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/MediaController.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/MediaController.java
+@@ -6816,8 +6816,12 @@
+     @SuppressLint("DiscouragedPrivateApi")
+     public static String copyFileToCache(Uri uri, String ext, long sizeLimit) {
+         InputStream inputStream = null;
+-        FileOutputStream output = null;
+-        int totalLen = 0;
++        long totalLen = 0L;
++        final long maxLength = sizeLimit > 0L
++                ? Math.min(sizeLimit, FileLoader.DEFAULT_MAX_FILE_SIZE_PREMIUM)
++                : FileLoader.DEFAULT_MAX_FILE_SIZE_PREMIUM;
++        boolean allocated = false;
++        boolean completed = false;
+         File f = null;
+         try {
+             String name = FileLoader.fixFileName(getFileName(uri));
+@@ -6859,16 +6863,23 @@
+                     FileLog.e(e);
+                 }
+             }
+-            output = new FileOutputStream(f);
+-            byte[] buffer = new byte[1024 * 20];
+-            int len;
+-            while ((len = inputStream.read(buffer)) != -1) {
+-                output.write(buffer, 0, len);
+-                totalLen += len;
+-                if (sizeLimit > 0 && totalLen > sizeLimit) {
+-                    return null;
+-                }
+-            }
++            if (inputStream == null || !f.createNewFile()) {
++                return null;
++            }
++            allocated = true;
++            try (FileOutputStream output = new FileOutputStream(f)) {
++                byte[] buffer = new byte[1024 * 20];
++                int len;
++                while ((len = inputStream.read(buffer)) != -1) {
++                    if (len <= 0 || len > maxLength - totalLen) {
++                        return null;
++                    }
++                    output.write(buffer, 0, len);
++                    totalLen += len;
++                }
++                output.flush();
++            }
++            completed = true;
+             return f.getAbsolutePath();
+         } catch (Exception e) {
+             FileLog.e(e);
+@@ -6880,15 +6891,13 @@
+             } catch (Exception e2) {
+                 FileLog.e(e2);
+             }
+-            try {
+-                if (output != null) {
+-                    output.close();
+-                }
+-            } catch (Exception e2) {
+-                FileLog.e(e2);
+-            }
+-            if (sizeLimit > 0 && totalLen > sizeLimit) {
+-                f.delete();
++            // Only delete an incomplete cache file allocated by this invocation.
++            if (allocated && !completed && f != null) {
++                try {
++                    f.delete();
++                } catch (SecurityException e2) {
++                    FileLog.e(e2);
++                }
+             }
+         }
+         return null;

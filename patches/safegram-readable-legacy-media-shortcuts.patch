@@ -1,0 +1,50 @@
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertDocumentLayout.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertDocumentLayout.java
+@@ -997,6 +997,26 @@
+         listAdapter.items.add(item);
+     }
+ 
++    // Read-only, explicit attachment picker access; never relocate or remove old media.
++    private void addReadableLegacyFolderShortcut(File root) {
++        if (root == null) return;
++        try {
++            File folder = new File(root.getCanonicalFile(), SafeGramStorage.LEGACY_FOLDER);
++            if (!folder.equals(folder.getCanonicalFile()) || !folder.isDirectory() || !folder.canRead()) return;
++            for (ListItem item : listAdapter.items) {
++                if (item.file != null && folder.equals(item.file.getCanonicalFile())) return;
++            }
++            ListItem item = new ListItem();
++            item.title = io.safegram.SafeGramStrings.text(R.string.safegram_older_files);
++            item.subtitle = folder.getAbsolutePath();
++            item.icon = R.drawable.files_folder;
++            item.file = folder;
++            listAdapter.items.add(item);
++        } catch (java.io.IOException | SecurityException ignored) {
++            // Unavailable/denied locations are left untouched.
++        }
++    }
++
+     private void checkDirectory(File rootDir, boolean includeAppFolders) {
+         File[] files = rootDir.listFiles();
+         File storiesDir = FileLoader.checkDirectory(FileLoader.MEDIA_DIR_STORIES);
+@@ -1384,6 +1404,20 @@
+             }
+         } catch (Exception e) {
+             FileLog.e(e);
++        }
++
++        try {
++            File[] mediaRoots = ApplicationLoader.applicationContext.getExternalMediaDirs();
++            if (mediaRoots != null) {
++                for (File mediaRoot : mediaRoots) addReadableLegacyFolderShortcut(mediaRoot);
++            }
++            String storageState = Environment.getExternalStorageState();
++            if (Environment.MEDIA_MOUNTED.equals(storageState) || Environment.MEDIA_MOUNTED_READ_ONLY.equals(storageState)) {
++                addReadableLegacyFolderShortcut(Environment.getExternalStorageDirectory());
++                addReadableLegacyFolderShortcut(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES));
++            }
++        } catch (SecurityException ignored) {
++            // No new permissions are requested.
+         }
+ 
+         if (!isSoundPicker && (parentAlert == null || !parentAlert.isPollAttach)) {
