@@ -1,0 +1,92 @@
+name: SafeGram ARM64 compile check (test only)
+
+on:
+  push:
+    branches: [safegram/audit-hardening-stage1]
+    paths: [.github/workflows/safegram-compile-check.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: safegram-compile-check-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  compile-arm64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      SAFEGRAM_SKIP_SUBMODULES: '0'
+    steps:
+      - name: Checkout exact repair snapshot
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Prepare verified Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$RUNNER_TEMP/android-sdk}}"
+          mkdir -p "$sdk_root"
+          sdk_manager=$(command -v sdkmanager || true)
+          if [[ -z "$sdk_manager" ]]; then
+            shopt -s nullglob
+            for candidate in "$sdk_root"/cmdline-tools/latest/bin/sdkmanager "$sdk_root"/cmdline-tools/*/bin/sdkmanager; do
+              if [[ -x "$candidate" ]]; then sdk_manager="$candidate"; break; fi
+            done
+          fi
+          if [[ -z "$sdk_manager" ]]; then
+            cli_zip="$RUNNER_TEMP/safegram-android-cli.zip"
+            curl --fail --silent --show-error --location --retry 3 \
+              https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip -o "$cli_zip"
+            printf '%s  %s\n' '4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583' "$cli_zip" | sha256sum -c -
+            unzip -q "$cli_zip" -d "$RUNNER_TEMP/safegram-android-cli"
+            sdk_manager="$RUNNER_TEMP/safegram-android-cli/cmdline-tools/bin/sdkmanager"
+          fi
+          JAVA_HOME="${JAVA_HOME_21_X64:-$JAVA_HOME}" "$sdk_manager" --sdk_root="$sdk_root" \
+            'platforms;android-36' 'platforms;android-37.0' 'build-tools;36.0.0' 'ndk;29.0.14206865' 'cmake;4.1.2'
+          python3 -B scripts/verify-android-toolchain.py --sdk-root "$sdk_root"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk_root" "$sdk_root" >> "$GITHUB_ENV"
+      - name: Reconstruct source and check plugin inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash bootstrap.sh SafeGram-src
+          python3 -B scripts/safegram_full_plugin_inputs.py SafeGram-src
+      - name: Compile ARM64 using dummy nonfunctional account metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          export GRADLE_USER_HOME="$RUNNER_TEMP/safegram-compile-gradle"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/safegram-compile-android"
+          cd SafeGram-src
+          test ! -e API_KEYS
+          test ! -e TMessagesProj/config/SafeGram-release.jks
+          umask 077
+          trap 'rm -f API_KEYS' EXIT
+          # Compile-only placeholders, never a real account. This is NOT a release or installable update.
+          printf 'APP_ID=1\nAPP_HASH=00000000000000000000000000000000\n' > API_KEYS
+          bash gradlew --no-daemon --max-workers=2 \
+            '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' \
+            -PsafegramUseCcache=false -PsafegramPreview=true -PsafegramPluginChannelId=0 \
+            :TMessagesProj:assembleFullArm64Debug
+          mapfile -t apks < <(find TMessagesProj/build/outputs/apk -name '*.apk' -type f)
+          [[ ${#apks[@]} == 1 ]]
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/apksigner" verify --verbose --print-certs "${apks[0]}"
+          "$tools/aapt" dump badging "${apks[0]}" | grep -m1 '^package:'
+          mkdir -p "$RUNNER_TEMP/safegram-compile-output"
+          cp -- "${apks[0]}" "$RUNNER_TEMP/safegram-compile-output/SafeGram-COMPILE-ONLY-ARM64.apk"
+          printf '%s\n' 'Compile-only output; dummy Telegram metadata; test signer. Not a functional application or signed update. Do not log in or install over SafeGram.' > "$RUNNER_TEMP/safegram-compile-output/README.txt"
+      - name: Save compile-only output
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: SafeGram-COMPILE-ONLY-ARM64
+          path: ${{ runner.temp }}/safegram-compile-output
+          retention-days: 1
+          if-no-files-found: error
