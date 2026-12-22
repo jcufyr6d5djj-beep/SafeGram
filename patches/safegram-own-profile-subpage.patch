@@ -1,0 +1,62 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/LinkManager.java b/TMessagesProj/src/main/java/org/telegram/ui/LinkManager.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/LinkManager.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/LinkManager.java
+@@ -603,40 +603,35 @@
+         }
+ 
+         if ("my-profile".equalsIgnoreCase(first)) {
++            final long selfId = getUserConfig().getClientUserId();
++            if (!getUserConfig().isClientActivated() || selfId <= 0) return true;
+             if ("edit".equalsIgnoreCase(second)) {
+-                presentFragment(new UserInfoActivity());
++                final UserInfoActivity editor = new UserInfoActivity();
++                editor.setCurrentAccount(currentAccount);
++                presentFragment(editor);
+                 return true;
+             }
+ 
+             final Bundle args = new Bundle();
+-            args.putLong("user_id", getUserConfig().getClientUserId());
++            args.putLong("user_id", selfId);
+             args.putBoolean("my_profile", true);
+             if ("gifts".equalsIgnoreCase(second)) {
++                // ProfileActivity handles both cached gifts and a tab arriving after profile data loads.
+                 args.putBoolean("open_gifts", true);
+             }
+-            final ProfileActivity f = new ProfileActivity(args);
+-            if ("gifts".equalsIgnoreCase(second)) {
+-                f.whenFullyVisible(() -> {
+-                    AndroidUtilities.runOnUIThread(() -> {
+-                        if (f.sharedMediaLayout != null) {
+-                            f.sharedMediaLayout.scrollToPage(SharedMediaLayout.TAB_GIFTS);
+-                            f.scrollToSharedMedia();
+-                        }
+-                    }, 200);
++            final ProfileActivity profile = new ProfileActivity(args);
++            profile.setCurrentAccount(currentAccount);
++            if ("posts".equalsIgnoreCase(second)) {
++                // BaseFragment consumes this listener on first appearance. No delayed work
++                // should choose a tab after the user leaves the screen or changes accounts.
++                profile.whenFullyVisible(() -> {
++                    if (profile.getParentActivity() == null || profile.isRemovingFromStack()
++                            || profile.sharedMediaLayout == null || getUserConfig().getClientUserId() != selfId) return;
++                    profile.sharedMediaLayout.scrollToPage(SharedMediaLayout.TAB_STORIES);
++                    profile.scrollToSharedMedia();
+                 });
+             }
+-            if ("posts".equalsIgnoreCase(second)) {
+-                f.whenFullyVisible(() -> {
+-                    AndroidUtilities.runOnUIThread(() -> {
+-                        if (f.sharedMediaLayout != null) {
+-                            f.sharedMediaLayout.scrollToPage(SharedMediaLayout.TAB_GIFTS);
+-                            f.scrollToSharedMedia();
+-                        }
+-                    }, 200);
+-                });
+-            }
+-            presentFragment(f);
+-
++            presentFragment(profile);
+             return true;
+         }
+ 

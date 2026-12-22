@@ -1,0 +1,503 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/AndroidUtilities.java b/TMessagesProj/src/main/java/org/telegram/messenger/AndroidUtilities.java
+index 42feb70..4c1d8b0 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/AndroidUtilities.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/AndroidUtilities.java
+@@ -2350,17 +2350,34 @@ public class AndroidUtilities {
+     }
+ 
+     public static ArrayList<TLRPC.User> loadVCardFromStream(Uri uri, int currentAccount, boolean asset, ArrayList<VcardItem> items, String name) {
+-        ArrayList<TLRPC.User> result = null;
+         try {
+-            InputStream stream;
++            ContentResolver resolver = ApplicationLoader.applicationContext.getContentResolver();
+             if (asset) {
+-                AssetFileDescriptor fd = ApplicationLoader.applicationContext.getContentResolver().openAssetFileDescriptor(uri, "r");
+-                stream = fd.createInputStream();
+-            } else {
+-                ContentResolver cr = ApplicationLoader.applicationContext.getContentResolver();
+-                stream = cr.openInputStream(uri);
++                try (AssetFileDescriptor fd = resolver.openAssetFileDescriptor(uri, "r")) {
++                    if (fd == null) return null;
++                    try (InputStream stream = fd.createInputStream()) {
++                        return parseVCard(stream, currentAccount, items, name);
++                    }
++                }
++            }
++            try (InputStream stream = resolver.openInputStream(uri)) {
++                return stream == null ? null : parseVCard(stream, currentAccount, items, name);
+             }
++        } catch (Exception e) {
++            FileLog.e(e);
++            return null;
++        }
++    }
++
++    /** Share workers never consult the UI-owned local address book. */
++    public static ArrayList<TLRPC.User> parseSharedVCard(byte[] bytes, ArrayList<VcardItem> items) {
++        if (bytes.length > 128 * 1024) return null;
++        return parseVCard(new ByteArrayInputStream(bytes), -1, items, null);
++    }
+ 
++    private static ArrayList<TLRPC.User> parseVCard(InputStream stream, int currentAccount, ArrayList<VcardItem> items, String name) {
++        ArrayList<TLRPC.User> result = null;
++        try {
+             ArrayList<VcardData> vcardDatas = new ArrayList<>();
+             VcardData currentData = null;
+ 
+@@ -2485,12 +2502,6 @@ public class AndroidUtilities {
+                     currentData.phones.add(args[1]);
+                 }
+             }
+-            try {
+-                bufferedReader.close();
+-                stream.close();
+-            } catch (Exception e) {
+-                FileLog.e(e);
+-            }
+             for (int a = 0; a < vcardDatas.size(); a++) {
+                 VcardData vcardData = vcardDatas.get(a);
+                 if (vcardData.name != null && !vcardData.phones.isEmpty()) {
+@@ -2499,7 +2510,7 @@ public class AndroidUtilities {
+                     }
+ 
+                     String phoneToUse = vcardData.phones.get(0);
+-                    for (int b = 0; b < vcardData.phones.size(); b++) {
++                    for (int b = 0; currentAccount >= 0 && b < vcardData.phones.size(); b++) {
+                         String phone = vcardData.phones.get(b);
+                         String sphone = phone.substring(Math.max(0, phone.length() - 7));
+                         if (ContactsController.getInstance(currentAccount).contactsByShortPhone.get(sphone) != null) {
+@@ -2521,6 +2532,7 @@ public class AndroidUtilities {
+                 }
+             }
+         } catch (Throwable e) {
++            if (currentAccount < 0) return null; // Do not send a partially parsed contact.
+             FileLog.e(e);
+         }
+         return result;
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/PhonebookShareAlert.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/PhonebookShareAlert.java
+index d57c58c..59a1148 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/PhonebookShareAlert.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/PhonebookShareAlert.java
+@@ -277,13 +277,34 @@ public class PhonebookShareAlert extends BottomSheet {
+     }
+ 
+     public PhonebookShareAlert(BaseFragment parent, ContactsController.Contact contact, TLRPC.User user, Uri uri, File file, String phone, String firstName, String lastName, Theme.ResourcesProvider resourcesProvider) {
++        this(parent, contact, user, uri, file, phone, firstName, lastName, resourcesProvider, null, null);
++    }
++
++    /** Preview the same data that the share worker already parsed. No second provider access. */
++    public PhonebookShareAlert(BaseFragment parent, ArrayList<TLRPC.User> prepared, ArrayList<AndroidUtilities.VcardItem> preparedItems) {
++        this(parent, null, null, null, null, null, null, null, null, prepared, preparedItems);
++    }
++
++    private PhonebookShareAlert(BaseFragment parent, ContactsController.Contact contact, TLRPC.User user,
++                                Uri uri, File file, String phone, String firstName, String lastName,
++                                Theme.ResourcesProvider resourcesProvider, ArrayList<TLRPC.User> prepared,
++                                ArrayList<AndroidUtilities.VcardItem> preparedItems) {
+         super(parent.getParentActivity(), false, resourcesProvider);
+ 
+         String name = ContactsController.formatName(firstName, lastName);
+         ArrayList<TLRPC.User> result = null;
+         ArrayList<AndroidUtilities.VcardItem> items = new ArrayList<>();
+         ArrayList<TLRPC.RestrictionReason> vcard = null;
+-        if (uri != null) {
++        if (prepared != null) {
++            result = prepared;
++            for (AndroidUtilities.VcardItem original : preparedItems) {
++                AndroidUtilities.VcardItem copy = new AndroidUtilities.VcardItem();
++                copy.type = original.type;
++                copy.fullData = original.fullData;
++                copy.vcardData = new ArrayList<>(original.vcardData);
++                items.add(copy);
++            }
++        } else if (uri != null) {
+             result = AndroidUtilities.loadVCardFromStream(uri, currentAccount, false, items, name);
+         } else if (file != null) {
+             result = AndroidUtilities.loadVCardFromStream(Uri.fromFile(file), currentAccount, false, items, name);
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
+index 0542ab2..648bab1 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
+@@ -350,7 +350,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
+     private String documentsMimeType;
+     private ArrayList<String> documentsOriginalPathsArray;
+     private ArrayList<TLRPC.User> contactsToSend;
+-    private Uri contactsToSendUri;
++    private SafePreparedContact contactsPreview;
+     private int currentConnectionState;
+     private final ArrayList<BaseFragment> mainFragmentsStack = new ArrayList<>();
+     private final ArrayList<BaseFragment> layerFragmentsStack = new ArrayList<>();
+@@ -1795,9 +1795,10 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
+             }
+         }
+         String mime = intent.getType();
+-        if (!BuildVars.NO_SCOPED_STORAGE && !restore && (flags & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
++        boolean vcard = ContactsContract.Contacts.CONTENT_VCARD_TYPE.equals(mime);
++        if (!restore && (flags & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
+                 && Intent.ACTION_SEND.equals(action) && mime != null
+-                && (mime.startsWith("video/") || mime.startsWith("audio/ogg") && mime.contains("codecs=opus"))) {
++                && (vcard || !BuildVars.NO_SCOPED_STORAGE && (mime.startsWith("video/") || mime.startsWith("audio/ogg") && mime.contains("codecs=opus")))) {
+             Object stream;
+             try {
+                 stream = intent.getExtras() == null ? null : intent.getExtras().get(Intent.EXTRA_STREAM);
+@@ -1817,8 +1818,9 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
+                 intent.setAction(null); // Configuration recreation must not restart a completed/cancelled share.
+                 final int account = intentAccount[0];
+                 AlertDialog dialog = new AlertDialog(this, AlertDialog.ALERT_TYPE_SPINNER);
++                final SafePreparedContact card = vcard ? new SafePreparedContact(!BuildVars.NO_SCOPED_STORAGE) : null;
+                 SafePendingMedia pending = new SafePendingMedia(getApplicationContext().getContentResolver(),
+-                        (Uri) stream, mime.startsWith("audio/ogg"), (media, ready) -> {
++                        (Uri) stream, mime.startsWith("audio/ogg"), card, (media, ready) -> {
+                     if (pendingExternalMedia != media) return;
+                     pendingExternalMedia = null;
+                     dismissExternalMediaDialog();
+@@ -1826,10 +1828,15 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
+                             || UserConfig.selectedAccount != account || !UserConfig.getInstance(account).isClientActivated()
+                             || SharedConfig.isWaitingForPasscodeEnter || AndroidUtilities.needShowPasscode(false)) return;
+                     if (!ready) {
+-                        Toast.makeText(this, LocaleController.getString(R.string.UnsupportedContent), Toast.LENGTH_SHORT).show();
++                        if (card != null) {
++                            Toast.makeText(this, card.legacyBulkRefused ? R.string.SafeGramVcardLegacyBulk
++                                    : R.string.SafeGramVcardImportFailed, Toast.LENGTH_LONG).show();
++                        } else {
++                            Toast.makeText(this, LocaleController.getString(R.string.UnsupportedContent), Toast.LENGTH_SHORT).show();
++                        }
+                         return;
+                     }
+-                    continueIntent(incoming, isNew, restore, progress, rebuildFragments, openedTelegram, intentAccount, media);
++                    continueIntent(incoming, isNew, restore, progress, rebuildFragments, openedTelegram, intentAccount, media, card);
+                 });
+                 pendingExternalMedia = pending;
+                 pendingExternalDialog = dialog;
+@@ -1839,13 +1846,13 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
+                 return true;
+             }
+         }
+-        return continueIntent(intent, isNew, restore, progress, rebuildFragments, openedTelegram, intentAccount, null);
++        return continueIntent(intent, isNew, restore, progress, rebuildFragments, openedTelegram, intentAccount, null, null);
+     }
+ 
+     @SuppressLint("Range")
+     private boolean continueIntent(Intent intent, boolean isNew, boolean restore, Browser.Progress progress,
+                                    boolean rebuildFragments, boolean openedTelegram, final int[] intentAccount,
+-                                   SafePendingMedia media) {
++                                   SafePendingMedia media, SafePreparedContact card) {
+         final int flags = intent.getFlags();
+         final String action = intent.getAction();
+         final boolean isVoipIntent = "voip".equals(action);
+@@ -1897,7 +1904,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
+         documentsUrisArray = null;
+         exportingChatUri = null;
+         contactsToSend = null;
+-        contactsToSendUri = null;
++        contactsPreview = null;
+         importingStickers = null;
+         importingStickersEmoji = null;
+         importingStickersSoftware = null;
+@@ -1937,24 +1944,18 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
+                     boolean error = false;
+                     String type = intent.getType();
+                     if (type != null && type.equals(ContactsContract.Contacts.CONTENT_VCARD_TYPE)) {
+-                        try {
+-                            Uri uri = (Uri) intent.getExtras().get(Intent.EXTRA_STREAM);
+-                            if (uri != null) {
+-                                contactsToSend = AndroidUtilities.loadVCardFromStream(uri, currentAccount, false, null, null);
+-                                if (contactsToSend.size() > 5) {
+-                                    contactsToSend = null;
+-                                    documentsUrisArray = new ArrayList<>();
+-                                    documentsUrisArray.add(uri);
+-                                    documentsMimeType = type;
+-                                } else {
+-                                    contactsToSendUri = uri;
+-                                }
+-                            } else {
+-                                error = true;
+-                            }
+-                        } catch (Exception e) {
+-                            FileLog.e(e);
++                        if (card == null || media == null) {
+                             error = true;
++                        } else if (card.bulk) {
++                            String local = media.acceptPath();
++                            documentsPathsArray = new ArrayList<>();
++                            documentsOriginalPathsArray = new ArrayList<>();
++                            documentsPathsArray.add(local);
++                            documentsOriginalPathsArray.add(local);
++                            documentsMimeType = type;
++                        } else {
++                            contactsToSend = card.users;
++                            contactsPreview = card;
+                         }
+                     } else {
+                         String text = intent.getStringExtra(Intent.EXTRA_TEXT);
+@@ -6685,7 +6686,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
+         documentsPathsArray = null;
+         documentsOriginalPathsArray = null;
+         contactsToSend = null;
+-        contactsToSendUri = null;
++        contactsPreview = null;
+         exportingChatUri = null;
+         return true;
+     }
+@@ -6798,7 +6799,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
+             if (contactsToSend != null && contactsToSend.size() == 1 && !mainFragmentsStack.isEmpty()) {
+                 final CharSequence finalMessage = message;
+                 presentedFragmentWithRemoveLast = true;
+-                PhonebookShareAlert alert = new PhonebookShareAlert(mainFragmentsStack.get(mainFragmentsStack.size() - 1), null, null, contactsToSendUri, null, null, null);
++                PhonebookShareAlert alert = new PhonebookShareAlert(mainFragmentsStack.get(mainFragmentsStack.size() - 1), contactsPreview.single, contactsPreview.items);
+                 alert.setDelegate((user, notify2, scheduleDate2, effectId, invertMedia, payStars) -> {
+                     if (fragment != null) {
+                         getActionBarLayout().presentFragment(fragment, true, false, true, false);
+@@ -6983,7 +6984,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
+         documentsPathsArray = null;
+         documentsOriginalPathsArray = null;
+         contactsToSend = null;
+-        contactsToSendUri = null;
++        contactsPreview = null;
+         exportingChatUri = null;
+         return true;
+     }
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/SafePendingMedia.java b/TMessagesProj/src/main/java/org/telegram/ui/SafePendingMedia.java
+index 5da522f..aeb0a17 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/SafePendingMedia.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/SafePendingMedia.java
+@@ -15,6 +15,8 @@ import org.telegram.messenger.AndroidUtilities;
+ import org.telegram.messenger.MediaController;
+ import org.telegram.messenger.FileLoader;
+ 
++import java.io.ByteArrayInputStream;
++import java.io.ByteArrayOutputStream;
+ import java.io.File;
+ import java.io.FileOutputStream;
+ import java.io.IOException;
+@@ -44,6 +46,8 @@ final class SafePendingMedia {
+ 
+     interface Listener { void done(SafePendingMedia media, boolean success); }
+ 
++    interface CardReader { boolean prepare(byte[] data) throws IOException; }
++    static final int MAX_CARD_BYTES = 128 * 1024;
+     private final SafeShareCopy.Lease lease = new SafeShareCopy.Lease();
+     private final CancellationSignal signal = new CancellationSignal();
+     private final long deadline = SystemClock.elapsedRealtime() + TIMEOUT_MS;
+@@ -56,6 +60,10 @@ final class SafePendingMedia {
+     boolean opus;
+ 
+     SafePendingMedia(ContentResolver resolver, Uri uri, boolean probeOpus, Listener callback) {
++        this(resolver, uri, probeOpus, null, callback);
++    }
++
++    SafePendingMedia(ContentResolver resolver, Uri uri, boolean probeOpus, CardReader cards, Listener callback) {
+         listener = callback;
+         task = new FutureTask<>(() -> {
+             boolean ready = false;
+@@ -63,50 +71,43 @@ final class SafePendingMedia {
+                 check();
+                 if (!ContentResolver.SCHEME_CONTENT.equals(uri.getScheme()) || AndroidUtilities.isInternalUri(uri))
+                     throw new IOException("Unsupported URI");
+-                displayName = uri.getLastPathSegment();
+-                try (Cursor c = resolver.query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null, signal)) {
+-                    if (c != null && c.moveToFirst()) displayName = c.getString(0);
+-                } catch (RuntimeException ignored) {
+-                    // A provider can omit metadata. Returning late does not override cancellation.
++                String ext;
++                if (cards == null) {
++                    displayName = uri.getLastPathSegment();
++                    try (Cursor c = resolver.query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null, signal)) {
++                        if (c != null && c.moveToFirst()) displayName = c.getString(0);
++                    } catch (RuntimeException ignored) {
++                        // A provider can omit metadata. Returning late does not override cancellation.
++                    }
++                    check();
++                    displayName = displayName == null ? "" : FileLoader.fixFileName(displayName);
++                    if (displayName == null || displayName.length() > 255) displayName = "";
++                    ext = ".file";
++                    int dot = displayName.lastIndexOf('.');
++                    if (dot >= 0 && displayName.substring(dot).matches("\\.[A-Za-z0-9]{1,10}"))
++                        ext = displayName.substring(dot).toLowerCase(Locale.ROOT);
++                } else {
++                    displayName = "contacts.vcf";
++                    ext = ".vcf";
+                 }
+-                check();
+-                displayName = displayName == null ? "" : FileLoader.fixFileName(displayName);
+-                if (displayName == null || displayName.length() > 255) displayName = "";
+-                String ext = ".file";
+-                int dot = displayName.lastIndexOf('.');
+-                if (dot >= 0 && displayName.substring(dot).matches("\\.[A-Za-z0-9]{1,10}"))
+-                    ext = displayName.substring(dot).toLowerCase(Locale.ROOT);
+-                File dir = AndroidUtilities.getSharingDirectory();
+-                if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) throw new IOException("Cache unavailable");
+-                if (AndroidUtilities.isInternalUri(Uri.fromFile(dir))) throw new IOException("Unavailable share directory");
++                long limit = cards == null ? MAX_BYTES : MAX_CARD_BYTES;
+                 try (AssetFileDescriptor afd = resolver.openAssetFileDescriptor(uri, "r", signal)) {
+                     if (afd == null) throw new IOException("No file");
+                     opened = afd;
+                     check();
+-                    if (AndroidUtilities.isInternalUri(afd.getParcelFileDescriptor().getFd()) || afd.getLength() > MAX_BYTES)
++                    if (AndroidUtilities.isInternalUri(afd.getParcelFileDescriptor().getFd()) || afd.getLength() > limit)
+                         throw new IOException("Share rejected");
+-                    try (SafeShareCopy.Staging staging = new SafeShareCopy.Staging(dir)) {
+-                        boolean published = false;
+-                        try {
+-                            File temp = staging.partial;
+-                            // Open before registering. A concurrent cancel unlinks the name; no
+-                            // subsequent open can recreate it. The staging lock spans the whole copy.
+-                            try (FileOutputStream out = new FileOutputStream(temp)) {
+-                                lease.register(temp);
+-                                check();
+-                                try (InputStream in = afd.createInputStream()) {
+-                                    if (SafeShareCopy.copy(in, out, MAX_BYTES, this::check) == 0)
+-                                        throw new IOException("Empty share");
+-                                }
+-                            }
++                    try (InputStream input = afd.createInputStream()) {
++                        if (cards == null) {
++                            stage(input, ext, probeOpus, limit);
++                        } else {
++                            ByteArrayOutputStream buffer = new ByteArrayOutputStream(4096);
++                            if (SafeShareCopy.copy(input, buffer, limit, this::check) == 0) throw new IOException("Empty contact");
+                             check();
+-                            opus = probeOpus && MediaController.isOpusFile(temp.getAbsolutePath()) == 1;
++                            byte[] snapshot = buffer.toByteArray();
++                            boolean bulk = cards.prepare(snapshot);
+                             check();
+-                            lease.publish(dir, ext);
+-                            published = true;
+-                        } finally {
+-                            // Do not keep a delete-by-name claim after releasing the staging lock.
+-                            if (!published) lease.discard();
++                            if (bulk) stage(new ByteArrayInputStream(snapshot), ext, false, limit);
+                         }
+                     }
+                 } finally {
+@@ -124,6 +125,34 @@ final class SafePendingMedia {
+         });
+     }
+ 
++    private void stage(InputStream input, String ext, boolean probeOpus, long limit) throws IOException {
++        File dir = AndroidUtilities.getSharingDirectory();
++        if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) throw new IOException("Cache unavailable");
++        if (AndroidUtilities.isInternalUri(Uri.fromFile(dir))) throw new IOException("Unavailable share directory");
++        try (SafeShareCopy.Staging staging = new SafeShareCopy.Staging(dir)) {
++            boolean published = false;
++            try {
++                File temp = staging.partial;
++                // Open before registering. A concurrent cancel unlinks the name; no
++                // subsequent open can recreate it. The staging lock spans the whole copy.
++                try (FileOutputStream out = new FileOutputStream(temp)) {
++                    lease.register(temp);
++                    check();
++                    if (SafeShareCopy.copy(input, out, limit, this::check) == 0)
++                        throw new IOException("Empty share");
++                }
++                check();
++                opus = probeOpus && MediaController.isOpusFile(temp.getAbsolutePath()) == 1;
++                check();
++                lease.publish(dir, ext);
++                published = true;
++            } finally {
++                // Do not keep a delete-by-name claim after releasing the staging lock.
++                if (!published) lease.discard();
++            }
++        }
++    }
++
+     // The methods below (except check) are called on the main looper.
+     void start() {
+         try {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/SafePreparedContact.java b/TMessagesProj/src/main/java/org/telegram/ui/SafePreparedContact.java
+new file mode 100644
+index 0000000..8b37ff8
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/SafePreparedContact.java
+@@ -0,0 +1,41 @@
++package org.telegram.ui;
++
++import org.telegram.messenger.AndroidUtilities;
++import org.telegram.tgnet.TLRPC;
++
++import java.io.IOException;
++import java.util.ArrayList;
++
++/** Single-use, main-looper published data. Contains no Activity, account or external URI. */
++final class SafePreparedContact implements SafePendingMedia.CardReader {
++    private final boolean allowAppScopedBulk;
++    ArrayList<TLRPC.User> users;
++    ArrayList<TLRPC.User> single;
++    ArrayList<AndroidUtilities.VcardItem> items;
++    boolean bulk;
++    volatile boolean legacyBulkRefused;
++
++    SafePreparedContact(boolean allowAppScopedBulk) {
++        this.allowAppScopedBulk = allowAppScopedBulk;
++    }
++
++    @Override public boolean prepare(byte[] snapshot) throws IOException {
++        SafeVcardBounds.check(snapshot);
++        users = AndroidUtilities.parseSharedVCard(snapshot, null);
++        if (users == null || users.isEmpty()) throw new IOException("No shareable contact");
++        bulk = users.size() > 5;
++        if (bulk) {
++            // Never stage plaintext contact bundles in a legacy shared external cache.
++            if (!allowAppScopedBulk) {
++                legacyBulkRefused = true;
++                throw new IOException("Bulk contact share needs scoped storage");
++            }
++            users = null;
++        } else if (users.size() == 1) {
++            items = new ArrayList<>();
++            single = AndroidUtilities.parseSharedVCard(snapshot, items);
++            if (single == null || single.size() != 1) throw new IOException("No shareable contact details");
++        }
++        return bulk;
++    }
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/SafeVcardBounds.java b/TMessagesProj/src/main/java/org/telegram/ui/SafeVcardBounds.java
+new file mode 100644
+index 0000000..cc9c109
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/SafeVcardBounds.java
+@@ -0,0 +1,23 @@
++package org.telegram.ui;
++
++import java.io.IOException;
++
++/** Bound the amount of work in the existing UTF-8 vCard field/preview parser. */
++final class SafeVcardBounds {
++    static void check(byte[] src) throws IOException {
++        if (src.length == 0 || src.length > SafePendingMedia.MAX_CARD_BYTES) throw new IOException("Invalid contact size");
++        int lines = 0, logical = 0, start = 0;
++        boolean continued = false;
++        for (int i = 0; i <= src.length; i++) {
++            if (i < src.length && src[i] != '\r' && src[i] != '\n') continue;
++            if (++lines > 512) throw new IOException("Too many contact fields");
++            int count = i - start;
++            boolean folded = count > 0 && (src[start] == ' ' || src[start] == '\t');
++            logical = continued || folded ? logical + count : count;
++            if (logical > 8192) throw new IOException("Contact field too long");
++            continued = count > 0 && src[i - 1] == '=';
++            if (i + 1 < src.length && src[i] == '\r' && src[i + 1] == '\n') i++;
++            start = i + 1;
++        }
++    }
++}
+diff --git a/TMessagesProj/src/main/res/values/safegram_shared_vcard.xml b/TMessagesProj/src/main/res/values/safegram_shared_vcard.xml
+new file mode 100644
+index 0000000..77bb5ab
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values/safegram_shared_vcard.xml
+@@ -0,0 +1,4 @@
++<resources>
++    <string name="SafeGramVcardLegacyBulk">On this Android version, share up to five contacts at a time. No contacts were sent.</string>
++    <string name="SafeGramVcardImportFailed">Could not read this contact card. Choose a vCard with a name and phone number, up to 128 KiB, and try again.</string>
++</resources>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_shared_vcard.xml b/TMessagesProj/src/main/res/values-ru/safegram_shared_vcard.xml
+new file mode 100644
+index 0000000..d3ccf6d
+--- /dev/null
++++ b/TMessagesProj/src/main/res/values-ru/safegram_shared_vcard.xml
+@@ -0,0 +1,4 @@
++<resources>
++    <string name="SafeGramVcardLegacyBulk">На этой версии Android можно отправить до пяти контактов за раз. Ничего не отправлено.</string>
++    <string name="SafeGramVcardImportFailed">Не удалось прочитать карточку. Выберите vCard с именем и номером телефона размером до 128 КиБ и повторите.</string>
++</resources>

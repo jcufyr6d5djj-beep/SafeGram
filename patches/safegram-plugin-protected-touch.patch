@@ -1,0 +1,237 @@
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -43,7 +43,6 @@
+ import io.safegram.plugins.SafePluginReviewOrigin
+ import io.safegram.plugins.SafePluginReview
+ import io.safegram.plugins.review.SafeGramImportReviewDialog
+-import io.safegram.plugins.review.PluginReviewSurface
+ import io.safegram.plugins.PluginLauncher
+ import io.safegram.plugins.SafeAbilityPolicy
+ import io.safegram.plugins.SafeAbilityPolicy.Group
+@@ -65,7 +64,7 @@
+ import org.telegram.messenger.LocaleController.getString
+ import org.telegram.messenger.Utilities
+ import org.telegram.messenger.R
+-import org.telegram.ui.ActionBar.AlertDialog
++import io.safegram.plugins.review.ProtectedReviewBuilder
+ import org.telegram.ui.ActionBar.BaseFragment
+ import org.telegram.ui.Components.BulletinFactory
+ import org.telegram.ui.Components.UItem
+@@ -144,6 +143,11 @@
+         PluginLauncher.cancel(this)
+         runtimeCheck.cancel()
+         super.onFragmentDestroy()
++    }
++
++    // Direct grant toggles are also reachable outside a confirmation dialog.
++    override fun createView(context: android.content.Context): View = super.createView(context).apply {
++        filterTouchesWhenObscured = true
+     }
+ 
+     override fun getTitle(): String = safeString(R.string.SafeGramPluginProtection)
+@@ -298,6 +302,8 @@
+ 
+     override fun onClick(item: UItem, view: View, position: Int, x: Float, y: Float) {
+         val activity = parentActivity ?: return
++        val owner = SafePluginReviewOrigin.capture(this) ?: return
++        if (!owner.isCurrent()) return
+         when (item.id) {
+             CENTER_FILTER_ITEM -> {
+                 val filters = CenterFilter.values()
+@@ -450,11 +456,11 @@
+         val visualPack = packRows[item]?.takeIf { it.group == Group.VISUAL }
+         if (entry != null && visualPack != null && visualPack.enabled and (1L shl visualIndex) != 0L) {
+             val values = entry.choices()
+-            showDialog(AlertDialog.Builder(activity, resourceProvider)
++            showDialog(ProtectedReviewBuilder(activity, resourceProvider)
+                 .setTitle(entry.label(SafeGramStrings.isRussian()))
+                 .setItems(values.map { choiceLabel(it) }.toTypedArray()) { _, choice ->
+                     val value = values.getOrNull(choice)
+-                    if (value != null && parentActivity === activity && !activity.isFinishing &&
++                    if (value != null && owner.isCurrent() &&
+                         visualPack.applyIfGranted(activity, visualIndex) {
+                             SafeVisualCapabilityHost.apply(entry, value, setOf(entry))
+                         }) {
+@@ -498,12 +504,12 @@
+                     append("\n\n").append(safeString(R.string.SafeGramHooksGrantTrimNote))
+                 }
+             }
+-            showDialog(AlertDialog.Builder(activity, resourceProvider)
++            showDialog(ProtectedReviewBuilder(activity, resourceProvider)
+                 .setTitle(safeString(R.string.SafeGramHooksGrantReviewTitle))
+                 .setMessage(disclosure)
+                 .setNegativeButton(getString(R.string.Cancel), null)
+                 .setPositiveButton(safeString(R.string.SafeGramHooksGrantReviewConfirm)) { _, _ ->
+-                    if (canConfirmLocalImport(this, activity)) {
++                    if (owner.isCurrent()) {
+                         if (snapshot.grantReviewed(activity, reviewed)) listView.adapter?.update(false)
+                         else hooksChanged(this)
+                     }
+@@ -551,11 +557,12 @@
+             return
+         }
+         if (item.id != PreferenceItem.STYLE.id) return
+-        showDialog(AlertDialog.Builder(parentActivity)
++        showDialog(ProtectedReviewBuilder(activity)
+             .setTitle(safeString(R.string.SafeGramStylePreset))
+             .setMessage(safeString(R.string.SafeGramStyleSummary))
+             .setNegativeButton(getString(R.string.Cancel), null)
+             .setPositiveButton(safeString(R.string.SafeGramApply)) { _, _ ->
++                if (!owner.isCurrent()) return@setPositiveButton
+                 centerTitle = true
+                 sectionRadius = 20f
+                 newChatHeaderStyle = false
+@@ -572,7 +579,7 @@
+             val uri = data?.data ?: return
+             io.safegram.SafeGramTabletWallpaper.choose(activity, uri) { success ->
+                 if (parentActivity === activity && !activity.isFinishing) {
+-                    showDialog(AlertDialog.Builder(activity)
++                    showDialog(ProtectedReviewBuilder(activity)
+                         .setMessage(safeString(if (success) R.string.SafeGramAbilityReopen else R.string.SafeGramTabletWallpaperFailed))
+                         .setPositiveButton(getString(R.string.OK), null).create())
+                 }
+@@ -609,7 +616,7 @@
+             ).joinToString("\n\n")
+             AndroidUtilities.runOnUIThread {
+                 if (parentActivity === activity && !activity.isFinishing) {
+-                    showDialog(AlertDialog.Builder(activity)
++                    showDialog(ProtectedReviewBuilder(activity)
+                         .setTitle(safeString(R.string.SafeGramCheckPlugins)).setMessage(report)
+                         .setPositiveButton(getString(R.string.OK), null).create())
+                 }
+@@ -771,10 +778,6 @@
+             dialog.show(save, null, null)
+         }
+ 
+-        private fun canConfirmLocalImport(fragment: BaseFragment, activity: Activity): Boolean =
+-            fragment.parentActivity === activity && !fragment.isPaused() && !fragment.isFinished &&
+-                fragment.isLastFragment() && PluginReviewSurface.isUsable(activity, fragment.fragmentView)
+-
+         private fun hooksChanged(fragment: BaseFragment) {
+             if (fragment is PluginsActivity) fragment.listView.adapter?.update(false)
+             if (BulletinFactory.canShowBulletin(fragment)) {
+@@ -811,7 +814,7 @@
+                 val runtime = if (group == Group.RUNTIME) SafeAbilityGrants.runtimeRequests(activity) else null
+                 val previous = if (runtime == null) SafeAbilityGrants.snapshot(activity, group) else null
+                 val hasOld = (runtime?.requested ?: previous?.requested ?: 0L) != 0L
+-                fragment.showDialog(AlertDialog.Builder(activity, fragment.resourceProvider)
++                fragment.showDialog(ProtectedReviewBuilder(activity, fragment.resourceProvider)
+                     .setTitle(abilityTitle(group))
+                     .setMessage(safeString(when {
+                         group == Group.RUNTIME -> R.string.SafeGramRuntimeInfo
+@@ -843,7 +846,7 @@
+                 val chosen = SafeHookPolicy.fromReview(review)
+                 val names = SafeHookPolicy.Event.values().filter { (it.bit and chosen) != 0L }
+                     .joinToString("\n") { "• " + safeString(SafeHookUi.label(it)) }
+-                fragment.showDialog(AlertDialog.Builder(activity)
++                fragment.showDialog(ProtectedReviewBuilder(activity)
+                     .setTitle(safeString(R.string.SafeGramHooksTitle))
+                     .setMessage(safeString(R.string.SafeGramHooksConfirm) +
+                         importContext(fromPinnedChannel, previous.configured != 0L) + "\n\n" + names)
+@@ -898,7 +901,7 @@
+                 lines.add(safeString(if ((style and SafeVisualPolicy.REPLY_BACKGROUND) != 0) R.string.SafeGramV3ReplyBackgroundOn
+                     else R.string.SafeGramV3ReplyBackgroundOff))
+             }
+-            fragment.showDialog(AlertDialog.Builder(activity)
++            fragment.showDialog(ProtectedReviewBuilder(activity)
+                 .setTitle(safeString(R.string.SafeGramReview))
+                 .setMessage(lines.joinToString("\n"))
+                 .setNegativeButton(getString(R.string.Cancel), null)
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/review/ProtectedReviewBuilder.java b/TMessagesProj/src/main/java/io/safegram/plugins/review/ProtectedReviewBuilder.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/review/ProtectedReviewBuilder.java
+@@ -0,0 +1,51 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.review;
++
++import android.content.Context;
++import android.os.Build;
++import android.view.MotionEvent;
++import org.telegram.ui.ActionBar.AlertDialog;
++import org.telegram.ui.ActionBar.Theme;
++
++/** Limited to the plugin manager and file review. Does not intercept key or accessibility actions. */
++public final class ProtectedReviewBuilder extends AlertDialog.Builder {
++    public ProtectedReviewBuilder(Context context) { super(context); }
++    public ProtectedReviewBuilder(Context context, Theme.ResourcesProvider colors) { super(context, colors); }
++
++    @Override protected AlertDialog createAlertDialog(Context context, int style, Theme.ResourcesProvider colors) {
++        return new AlertDialog(context, style, colors) {
++            private boolean blocked;
++            private boolean deliveredDown;
++
++            @Override public boolean dispatchTouchEvent(MotionEvent event) {
++                final int action = event.getActionMasked();
++                if (action == MotionEvent.ACTION_DOWN) {
++                    blocked = false;
++                    deliveredDown = false;
++                }
++                int mask = MotionEvent.FLAG_WINDOW_IS_OBSCURED;
++                if (Build.VERSION.SDK_INT >= 29) mask |= MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED;
++                if (!blocked && (event.getFlags() & mask) != 0) {
++                    blocked = true;
++                    if (deliveredDown) {
++                        // Cancel an in-progress press instead of leaving the original button armed.
++                        // A new CANCEL (rather than copying the flagged event) can also
++                        // reach a child using Android's filterTouchesWhenObscured.
++                        MotionEvent cancel = MotionEvent.obtain(event.getDownTime(), event.getEventTime(),
++                                MotionEvent.ACTION_CANCEL, 0f, 0f, 0);
++                        try {
++                            super.dispatchTouchEvent(cancel);
++                        } finally {
++                            cancel.recycle();
++                        }
++                    }
++                    deliveredDown = false;
++                }
++                if (blocked) return true; // Resume only on a fresh unobscured DOWN, never on UP.
++                if (action == MotionEvent.ACTION_DOWN) deliveredDown = true;
++                else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) deliveredDown = false;
++                return super.dispatchTouchEvent(event);
++            }
++        };
++    }
++}
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/review/SafeGramImportReviewDialog.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/review/SafeGramImportReviewDialog.java
+@@ -78,7 +78,7 @@
+             addAction(runLabel, runOnce, false);
+         }
+         addAction(SafeGramStrings.text(R.string.SafeGramPluginClose), null, true);
+-        dialog = new AlertDialog.Builder(activity, fragment.getResourceProvider()).setView(body).create();
++        dialog = new ProtectedReviewBuilder(activity, fragment.getResourceProvider()).setView(body).create();
+         fragment.showDialog(dialog);
+     }
+ 
+diff --git a/Tools/safegram/plugin-review-touch-test/check.py b/Tools/safegram/plugin-review-touch-test/check.py
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/plugin-review-touch-test/check.py
+@@ -0,0 +1,26 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-3.0-or-later
++"""Source-only integration check. Never installs an app or creates a device overlay."""
++from pathlib import Path
++
++root = Path(__file__).resolve().parents[3]
++host = (root / 'TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt').read_text()
++review = root / 'TMessagesProj/src/main/java/io/safegram/plugins/review'
++builder = (review / 'ProtectedReviewBuilder.java').read_text()
++panel = (review / 'SafeGramImportReviewDialog.java').read_text()
++checks = {
++    'plugin manager dialogs use dedicated builder': host.count('ProtectedReviewBuilder(') == 8 and 'AlertDialog.Builder(' not in host,
++    'report uses dedicated builder': 'new ProtectedReviewBuilder(' in panel and 'new AlertDialog.Builder(' not in panel,
++    'report keeps explicit native action-button filter': 'button.setFilterTouchesWhenObscured(true)' in panel,
++    'direct settings controls opt into system filter': 'super.createView(context).apply {' in host and 'filterTouchesWhenObscured = true' in host,
++    'Android full obscuration filtered': 'int mask = MotionEvent.FLAG_WINDOW_IS_OBSCURED;' in builder,
++    'partial flag only on supported versions': 'Build.VERSION.SDK_INT >= 29) mask |= MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED' in builder,
++    'blocked gesture reset only on new down': builder.count('blocked = false;') == 1 and 'if (action == MotionEvent.ACTION_DOWN) {\n                    blocked = false;' in builder,
++    'blocked events consumed before normal dispatch': builder.index('if (blocked) return true;') < builder.index('return super.dispatchTouchEvent(event);'),
++    'in-progress press cancelled via fresh CANCEL': 'MotionEvent.ACTION_CANCEL, 0f, 0f, 0' in builder and 'super.dispatchTouchEvent(cancel);' in builder and 'cancel.recycle();' in builder,
++    'visual option, grant review, preset require current owner': host.count('owner.isCurrent()') >= 4 and 'if (owner.isCurrent()) {\n                        if (snapshot.grantReviewed' in host,
++}
++for name, ok in checks.items():
++    if not ok:
++        raise SystemExit('FAILED: ' + name)
++print(f'Plugin touch protection: {len(checks)} source checks passed (no device input)')

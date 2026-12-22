@@ -1,0 +1,300 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
+index 648bab1..845e3c6 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
+@@ -325,8 +325,12 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
+     private String voicePath;
+     private SafePendingMedia pendingExternalMedia;
+     private AlertDialog pendingExternalDialog;
++    private SafeShareName pendingExternalName;
+ 
+     private void cancelExternalMedia() {
++        SafeShareName name = pendingExternalName;
++        pendingExternalName = null;
++        if (name != null) name.cancel();
+         SafePendingMedia pending = pendingExternalMedia;
+         pendingExternalMedia = null;
+         if (pending != null) pending.cancel();
+@@ -1853,6 +1857,47 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
+     private boolean continueIntent(Intent intent, boolean isNew, boolean restore, Browser.Progress progress,
+                                    boolean rebuildFragments, boolean openedTelegram, final int[] intentAccount,
+                                    SafePendingMedia media, SafePreparedContact card) {
++        if (media == null && !restore && Intent.ACTION_SEND.equals(intent.getAction())
++                && (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
++                && currentAccount == intentAccount[0] && UserConfig.isValidAccount(currentAccount)) {
++            String type = intent.getType();
++            Set<String> patterns = MessagesController.getInstance(currentAccount).exportUri;
++            if (patterns != null && !patterns.isEmpty() && (type == null || !type.startsWith("image/"))
++                    && !ContactsContract.Contacts.CONTENT_VCARD_TYPE.equals(type)) {
++                Object extra = null;
++                try {
++                    if (intent.getExtras() != null) extra = intent.getExtras().get(Intent.EXTRA_STREAM);
++                } catch (RuntimeException malformed) {
++                    // Do not ask a provider for metadata from unreadable extras.
++                }
++                if (extra instanceof Uri) {
++                    Uri uri = (Uri) extra;
++                    if ("content".equals(uri.getScheme()) && !uri.toString().toLowerCase(java.util.Locale.ROOT).endsWith(".jpg")) {
++                        final int account = currentAccount;
++                        final Intent incoming = new Intent(intent);
++                        intent.setAction(null);
++                        SafeShareName job = new SafeShareName(getApplicationContext().getContentResolver(), uri, (source, name) -> {
++                            if (source != pendingExternalName) return;
++                            pendingExternalName = null;
++                            if (isFinishing() || isDestroyed() || SharedConfig.appLocked || currentAccount != account
++                                    || UserConfig.selectedAccount != account || !UserConfig.isValidAccount(account)
++                                    || SharedConfig.isWaitingForPasscodeEnter || AndroidUtilities.needShowPasscode(false)) return;
++                            continueNamedIntent(incoming, isNew, restore, progress, rebuildFragments, openedTelegram, intentAccount, null, null, name);
++                        });
++                        pendingExternalName = job;
++                        job.start();
++                        return true;
++                    }
++                }
++            }
++        }
++        return continueNamedIntent(intent, isNew, restore, progress, rebuildFragments, openedTelegram, intentAccount, media, card, null);
++    }
++
++    @SuppressLint("Range")
++    private boolean continueNamedIntent(Intent intent, boolean isNew, boolean restore, Browser.Progress progress,
++                                        boolean rebuildFragments, boolean openedTelegram, final int[] intentAccount,
++                                        SafePendingMedia media, SafePreparedContact card, String preparedName) {
+         final int flags = intent.getFlags();
+         final String action = intent.getAction();
+         final boolean isVoipIntent = "voip".equals(action);
+@@ -1998,8 +2043,9 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
+                                             FileLog.d("export path = " + originalPath);
+                                         }
+                                         Set<String> exportUris = MessagesController.getInstance(intentAccount[0]).exportUri;
+-                                        String fileName = media != null ? media.displayName : FileLoader.fixFileName(MediaController.getFileName(uri));
+-                                        for (String u : exportUris) {
++                                        String fileName = media != null ? media.displayName : preparedName != null
++                                                ? preparedName : SafeShareName.safeName(uri.getLastPathSegment());
++                                        for (String u : exportUris == null ? java.util.Collections.<String>emptySet() : exportUris) {
+                                             try {
+                                                 Pattern pattern = Pattern.compile(u);
+                                                 if (pattern.matcher(originalPath).find() || pattern.matcher(fileName).find()) {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/SafeShareName.java b/TMessagesProj/src/main/java/org/telegram/ui/SafeShareName.java
+new file mode 100644
+index 0000000..e72ac32
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/SafeShareName.java
+@@ -0,0 +1,109 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package org.telegram.ui;
++
++import android.content.ContentResolver;
++import android.database.Cursor;
++import android.net.Uri;
++import android.os.CancellationSignal;
++import android.os.Handler;
++import android.os.Looper;
++import android.provider.OpenableColumns;
++import org.telegram.messenger.AndroidUtilities;
++import org.telegram.messenger.FileLoader;
++
++import java.util.concurrent.ArrayBlockingQueue;
++import java.util.concurrent.FutureTask;
++import java.util.concurrent.RejectedExecutionException;
++import java.util.concurrent.ThreadPoolExecutor;
++import java.util.concurrent.TimeUnit;
++
++/** Optional name for chat-export recognition. Never opens attachment bytes. Main-looper lifecycle. */
++final class SafeShareName {
++    interface Listener { void result(SafeShareName job, String name); }
++    static final long BUDGET_MS = 750;
++    private static final Handler UI = new Handler(Looper.getMainLooper());
++    private static final ThreadPoolExecutor LOOKUP = one("SafeGram share metadata");
++    private static final ThreadPoolExecutor STOP = one("SafeGram metadata stop");
++    private final CancellationSignal signal = new CancellationSignal();
++    private final FutureTask<Void> task;
++    private final String fallback;
++    private final Runnable deadline;
++    private Listener listener;
++
++    private static ThreadPoolExecutor one(String name) {
++        return new ThreadPoolExecutor(0, 1, 15, TimeUnit.SECONDS, new ArrayBlockingQueue<>(1), work -> {
++            Thread thread = new Thread(work, name);
++            thread.setDaemon(true);
++            return thread;
++        });
++    }
++
++    static String safeName(String input) {
++        if (input == null || input.length() > 255) return "";
++        String cleaned = FileLoader.fixFileName(input);
++        return cleaned == null ? "" : cleaned;
++    }
++
++    SafeShareName(ContentResolver resolver, Uri uri, Listener done) {
++        fallback = safeName(uri.getLastPathSegment());
++        listener = done;
++        deadline = () -> complete(fallback, true);
++        task = new FutureTask<>(() -> {
++            String name = fallback;
++            if (!signal.isCanceled()) {
++                try {
++                    if (ContentResolver.SCHEME_CONTENT.equals(uri.getScheme()) && !AndroidUtilities.isInternalUri(uri)) {
++                        try (Cursor c = resolver.query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null, signal)) {
++                            if (c != null && c.moveToFirst()) {
++                                String candidate = safeName(c.getString(0));
++                                if (!candidate.isEmpty()) name = candidate;
++                            }
++                        }
++                    }
++                } catch (RuntimeException ignored) {
++                    // The optional display name may be absent. Don't log sender-provided names or URIs.
++                }
++            }
++            final String found = name;
++            UI.post(() -> complete(found, false));
++            return null;
++        });
++    }
++
++    void start() {
++        try {
++            LOOKUP.execute(task);
++            UI.postDelayed(deadline, BUDGET_MS);
++        } catch (RejectedExecutionException busy) {
++            // The bounded worker is full: use the URI-derived name now.
++            complete(fallback, false);
++        }
++    }
++
++    void cancel() {
++        listener = null;
++        UI.removeCallbacks(deadline);
++        stopWork();
++    }
++
++    private void complete(String name, boolean timedOut) {
++        Listener target = listener;
++        if (target == null) return;
++        listener = null;
++        UI.removeCallbacks(deadline);
++        if (timedOut) stopWork();
++        target.result(this, name);
++    }
++
++    private void stopWork() {
++        task.cancel(true);
++        LOOKUP.remove(task);
++        try {
++            STOP.execute(() -> {
++                try { signal.cancel(); } catch (RuntimeException ignored) {}
++            });
++        } catch (RejectedExecutionException busy) {
++            // The caller is already detached; never block the UI on cancellation.
++        }
++    }
++}
+diff --git a/Tools/safegram/share-name-test/ShareNameTest.java b/Tools/safegram/share-name-test/ShareNameTest.java
+new file mode 100644
+index 0000000..583334b
+--- /dev/null
++++ b/Tools/safegram/share-name-test/ShareNameTest.java
+@@ -0,0 +1,54 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package org.telegram.ui;
++import android.os.*;
++import android.net.Uri;
++import android.database.Cursor;
++import android.content.ContentResolver;
++import java.util.concurrent.*;
++import java.util.concurrent.atomic.AtomicInteger;
++
++public class ShareNameTest {
++    static int checks;
++    static void yes(boolean value){if(!value) throw new AssertionError("check #"+(checks+1));checks++;}
++    static void pump() throws Exception {
++        Runnable r=Handler.immediate.poll(3,TimeUnit.SECONDS);
++        if(r==null) throw new AssertionError("missing completion");
++        r.run();
++    }
++    static class Provider extends ContentResolver {
++        final CountDownLatch entered=new CountDownLatch(1), release=new CountDownLatch(1);
++        final String value;
++        final boolean hold;
++        final Thread owner=Thread.currentThread();
++        volatile boolean offUI,closed;
++        Provider(String value,boolean hold){this.value=value;this.hold=hold;}
++        public Cursor query(Uri u,String[] p,String s,String[] a,String o,CancellationSignal c){
++            offUI=Thread.currentThread()!=owner;
++            entered.countDown();
++            if(hold) try { release.await(2,TimeUnit.SECONDS); } catch(InterruptedException e){Thread.currentThread().interrupt();}
++            return new Cursor(){public boolean moveToFirst(){return true;}public String getString(int i){return value;}public void close(){closed=true;}};
++        }
++    }
++    static void ordinary(String supplied,String expected) throws Exception {
++        Provider p=new Provider(supplied,false);
++        String[] result={null};
++        new SafeShareName(p,new Uri(),(j,n)->result[0]=n).start();
++        pump();
++        yes(expected.equals(result[0]));yes(p.offUI && p.closed);yes(Handler.delayed==null);
++    }
++    public static void main(String[] a)throws Exception{
++        ordinary("Chat export.txt","Chat export.txt");
++        ordinary(null,"fallback.txt");
++        ordinary("x".repeat(256),"fallback.txt");
++        for(boolean cancel:new boolean[]{false,true}){
++            Provider p=new Provider("late.txt",true);
++            AtomicInteger count=new AtomicInteger();
++            SafeShareName first=new SafeShareName(p,new Uri(),(j,n)->{yes("fallback.txt".equals(n));count.incrementAndGet();});
++            first.start();yes(p.entered.await(2,TimeUnit.SECONDS));
++            if(cancel) first.cancel(); else Handler.delayed.run();
++            yes(count.get()==(cancel?0:1));
++            p.release.countDown();pump();yes(count.get()==(cancel?0:1));yes(Handler.delayed==null);
++        }
++        System.out.println(checks+" finite JVM checks passed (synthetic resolver; no Android runtime)");
++    }
++}
+diff --git a/Tools/safegram/share-name-test/check.py b/Tools/safegram/share-name-test/check.py
+new file mode 100644
+index 0000000..7d13c73
+--- /dev/null
++++ b/Tools/safegram/share-name-test/check.py
+@@ -0,0 +1,42 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-3.0-or-later
++"""Finite JVM fixtures for the ordinary-document name resolver. No network or device."""
++from pathlib import Path
++import subprocess, sys, tempfile
++
++root = Path(sys.argv[1]).resolve() if sys.argv[1:] else Path(__file__).resolve().parents[3]
++dir_ = Path(__file__).resolve().parent
++stubs = {
++    'android.net.Uri': 'public class Uri {public String getScheme(){return "content";} public String getLastPathSegment(){return "fallback.txt";}}',
++    'android.provider.OpenableColumns': 'public class OpenableColumns {public static final String DISPLAY_NAME="_display_name";}',
++    'android.database.Cursor': 'public interface Cursor extends AutoCloseable {boolean moveToFirst(); String getString(int i); void close();}',
++    'android.os.CancellationSignal': 'public class CancellationSignal {volatile boolean c; public void cancel(){c=true;} public boolean isCanceled(){return c;}}',
++    'android.os.Looper': 'public class Looper {public static Looper getMainLooper(){return new Looper();}}',
++    'android.os.Handler': '''public class Handler {
++        public static final java.util.concurrent.LinkedBlockingQueue<Runnable> immediate=new java.util.concurrent.LinkedBlockingQueue<>();
++        public static Runnable delayed;
++        public Handler(Looper l){} public boolean post(Runnable r){immediate.add(r);return true;}
++        public boolean postDelayed(Runnable r,long ms){delayed=r;return true;}public void removeCallbacks(Runnable r){if(r==delayed)delayed=null;}
++    }''',
++    'android.content.ContentResolver': '''public abstract class ContentResolver {
++        public static final String SCHEME_CONTENT="content";
++        public abstract android.database.Cursor query(android.net.Uri uri,String[] cols,String s,String[] args,String o,android.os.CancellationSignal signal);
++    }''',
++    'org.telegram.messenger.AndroidUtilities': 'public class AndroidUtilities {public static boolean isInternalUri(android.net.Uri u){return false;}}',
++    'org.telegram.messenger.FileLoader': 'public class FileLoader {public static String fixFileName(String s){return s;}}',
++}
++ui = root/'TMessagesProj/src/main/java/org/telegram/ui'
++activity = (ui/'LaunchActivity.java').read_text()
++single = activity.split('private boolean continueNamedIntent(',1)[1].split('} else if (Intent.ACTION_SEND_MULTIPLE',1)[0]
++assert 'FileLoader.fixFileName(MediaController.getFileName(uri))' not in single
++assert 'SafeShareName job = new SafeShareName' in activity
++with tempfile.TemporaryDirectory() as wd:
++    tmp=Path(wd)
++    for q,code in stubs.items():
++        path=tmp/(q.replace('.','/')+'.java')
++        path.parent.mkdir(parents=True,exist_ok=True)
++        path.write_text('package '+q.rsplit('.',1)[0]+';\n'+code)
++    classes=tmp/'classes'; classes.mkdir()
++    subprocess.run(['java','-m','jdk.compiler/com.sun.tools.javac.Main','-d',str(classes),*map(str,tmp.rglob('*.java')),
++                    str(ui/'SafeShareName.java'),str(dir_/'ShareNameTest.java')],check=True)
++    subprocess.run(['java','-cp',str(classes),'org.telegram.ui.ShareNameTest'],check=True)

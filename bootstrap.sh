@@ -466,6 +466,14 @@ git -C "$dest" apply --check "$kit/patches/safegram-project-seal.patch"
 git -C "$dest" apply "$kit/patches/safegram-project-seal.patch"
 git -C "$dest" apply --check "$kit/patches/safegram-settings-route-lifecycle.patch"
 git -C "$dest" apply "$kit/patches/safegram-settings-route-lifecycle.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-bounded-vcard.patch"
+git -C "$dest" apply "$kit/patches/safegram-bounded-vcard.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-off-ui-share-name-after-vcard.patch"
+git -C "$dest" apply "$kit/patches/safegram-off-ui-share-name-after-vcard.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-plugin-protected-touch.patch"
+git -C "$dest" apply "$kit/patches/safegram-plugin-protected-touch.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-own-profile-subpage.patch"
+git -C "$dest" apply "$kit/patches/safegram-own-profile-subpage.patch"
 # Built-in Kotlin can discover the existing full Java tree even after AGP is
 # pointed elsewhere. Remove the old plugin implementation from the reconstructed
 # checkout before installing only the shim plus SafeGram's guarded UI there.
