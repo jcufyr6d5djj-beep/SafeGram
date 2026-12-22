@@ -513,6 +513,7 @@ git -C "$dest" apply "$kit/patches/safegram-origin-closing-accessor.patch"
 # Built-in Kotlin can discover the existing full Java tree even after AGP is
 # pointed elsewhere. Remove the old plugin implementation from the reconstructed
 # checkout before installing only the shim plus SafeGram's guarded UI there.
+python3 -B "$kit/scripts/install_chat_profiles.py" "$dest"
 legacy_plugins="$dest/TMessagesProj/src/full/java/com/exteragram/messenger/plugins"
 safe_plugins="$dest/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins"
 [[ -d "$legacy_plugins" && ! -L "$legacy_plugins" && -d "$safe_plugins" && ! -L "$safe_plugins" ]]
