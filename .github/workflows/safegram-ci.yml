@@ -27,6 +27,7 @@ jobs:
   apk:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Build sealed SafeGram ARM64 test APK'))
     needs: check
+    environment: safegram_preview
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
