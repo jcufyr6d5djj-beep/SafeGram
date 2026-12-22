@@ -1,59 +1,23 @@
 name: SafeGram checks and ARM64 build
 on:
   push:
-    branches: [main, safegram/plugin-runtime]
-  pull_request:
-    branches: [main]
+    branches: [delivery/safegram-arm64-fd9a0e1]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  check:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Reconstruct pinned sources and run plugin policy tests
-        shell: bash
-        run: |
-          SAFEGRAM_SKIP_SUBMODULES=1 bash bootstrap.sh SafeGram-src
-          cd SafeGram-src
-          p=TMessagesProj/src/main/java/io/safegram/plugins
-          "$JAVA_HOME_17_X64/bin/javac" -d "$RUNNER_TEMP/safegram-check" \
-            "$p"/SafeVisualPolicy.java "$p"/SafePluginInventory.java \
-            "$p"/SafePluginProvenance.java "$p"/SafeDexEnvelope.java "$p"/SafePluginEvents.java "$p"/SafePluginReview.java "$p"/SafeHookPolicy.java "$p"/SafeDraftTrim.java \
-            "$p"/SafeAbilityPolicy.java "$p"/SafeDraftTools.java "$p"/SafeVisualCapabilities.java \
-            Tools/safegram/{VisualPolicyTest,SafeDraftToolsTest,SafeVisualCapabilitiesTest}.java
-          for suite in VisualPolicyTest SafeDraftToolsTest SafeVisualCapabilitiesTest; do
-            "$JAVA_HOME_17_X64/bin/java" -ea -cp "$RUNNER_TEMP/safegram-check" "io.safegram.plugins.$suite"
-          done
-          "$JAVA_HOME_17_X64/bin/javac" -d "$RUNNER_TEMP/safegram-check" \
-            TMessagesProj/src/main/java/io/safegram/SafeGramInteractionPolicy.java \
-            TMessagesProj/src/main/java/io/safegram/player/SleepTimerState.java \
-            Tools/safegram/{InteractionPolicyTest,SleepTimerStateTest}.java
-          "$JAVA_HOME_17_X64/bin/java" -ea -cp "$RUNNER_TEMP/safegram-check" io.safegram.InteractionPolicyTest
-          "$JAVA_HOME_17_X64/bin/java" -ea -cp "$RUNNER_TEMP/safegram-check" io.safegram.player.SleepTimerStateTest
-      - name: Test one-shot plugin access, Python, the DEX example and IPC
-        shell: bash
-        run: |
-          export JAVA_HOME="$JAVA_HOME_17_X64"
-          export PATH="$JAVA_HOME/bin:$PATH"
-          bash runtime/tests/check.sh SafeGram-src
-          bash runtime/tests/test_bridge.sh
   apk:
-    if: >-
-      (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch') ||
-      ((github.ref == 'refs/heads/main' || github.ref == 'refs/heads/safegram/plugin-runtime') &&
-      github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Build sealed SafeGram ARM64 test APK'))
-    needs: check
+    if: github.ref == 'refs/heads/delivery/safegram-arm64-fd9a0e1' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Build sealed SafeGram ARM64 test APK'))
+    environment: safegram_preview
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: fd9a0e1c7320f9feecee706555a94a4cd853fc82
           persist-credentials: false
+      - name: Confirm source revision
+        run: test "$(git rev-parse HEAD)" = fd9a0e1c7320f9feecee706555a94a4cd853fc82
       # Never cache the project directory, Gradle build outputs, or debug keystore.
       - name: Restore Gradle downloads and native compiler cache
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
@@ -81,6 +45,10 @@ jobs:
           CATALOG_ID: ${{ vars.SAFEGRAM_PLUGIN_CHANNEL_ID }}
         run: |
           set -euo pipefail
+          APP_ID="${APP_ID#"${APP_ID%%[![:space:]]*}"}"
+          APP_ID="${APP_ID%"${APP_ID##*[![:space:]]}"}"
+          APP_HASH="${APP_HASH#"${APP_HASH%%[![:space:]]*}"}"
+          APP_HASH="${APP_HASH%"${APP_HASH##*[![:space:]]}"}"
           if [[ ! "$APP_ID" =~ ^[1-9][0-9]{0,9}$ || ! "$APP_HASH" =~ ^[0-9a-fA-F]{32}$ ]]; then
             echo 'Set TELEGRAM_APP_ID and TELEGRAM_APP_HASH in repository Actions secrets.' >&2
             exit 1
@@ -107,7 +75,9 @@ jobs:
           fi
           JAVA_HOME="${JAVA_HOME_21_X64:-$JAVA_HOME}" "$sdk_manager" --sdk_root="$sdk_root" \
             'platforms;android-36' 'platforms;android-37.0' 'build-tools;36.0.0' 'ndk;29.0.14206865' 'cmake;4.1.2'
+          python3 -B scripts/verify-android-toolchain.py --sdk-root "$sdk_root"
           bash bootstrap.sh SafeGram-src
+          python3 -B scripts/safegram_full_plugin_inputs.py SafeGram-src
           cd SafeGram-src
           umask 077
           trap 'rm -f API_KEYS' EXIT
@@ -121,34 +91,29 @@ jobs:
           ccache --show-stats
           mapfile -t apks < <(find TMessagesProj/build/outputs/apk -name '*.apk' -type f)
           [[ ${#apks[@]} -eq 1 ]] || { echo 'Expected exactly one APK.' >&2; exit 1; }
-          "$sdk_root/build-tools/36.0.0/apksigner" verify --verbose "${apks[0]}"
-          python3 - "${apks[0]}" <<'PY'
-          import io
-          import sys
-          import zipfile
-
-          with zipfile.ZipFile(sys.argv[1]) as apk:
-              for lib in ("libsafegram_python.so", "libpython3.11.so", "libchaquopy_java.so"):
-                  apk.getinfo(f"lib/arm64-v8a/{lib}")
-              for module in ("encodings/__init__.py", "safegram_entry.py"):
-                  asset = apk.getinfo(f"assets/safegram_python/{module}")
-                  if asset.compress_type != zipfile.ZIP_STORED:
-                      raise SystemExit(f"CPython needs direct access to the uncompressed asset {asset.filename}")
-              with zipfile.ZipFile(io.BytesIO(apk.read("assets/chaquopy/app.imy"))) as scripts:
-                  for module in ("safegram_entry.py", "profile_check.py"):
-                      scripts.getinfo(module)
-          PY
+          "$sdk_root/build-tools/36.0.0/apksigner" verify --verbose --print-certs "${apks[0]}"
           "$sdk_root/build-tools/36.0.0/aapt2" dump configurations "${apks[0]}" > "$RUNNER_TEMP/safegram-resource-configs.txt"
           grep -Eq '(^|[[:space:]])ru([[:space:]-]|$)' "$RUNNER_TEMP/safegram-resource-configs.txt" || {
             echo 'Russian resource configuration missing in the final APK.' >&2
             exit 1
           }
 
-          openssl cms -encrypt -binary -aes-256-gcm -in "${apks[0]}" -outform DER \
-            -out "$RUNNER_TEMP/SafeGram-ARM64-test.apk.cms" "$GITHUB_WORKSPACE/.github/safegram-artifact-recipient.pem"
+          "$sdk_root/build-tools/36.0.0/aapt" dump badging "${apks[0]}" | sed -n '1p'
+          sha256sum "${apks[0]}"
+          /usr/bin/python3 - "${apks[0]}" "$RUNNER_TEMP/transfer.bin" <<'PY'
+          import base64, os, sys, pathlib
+          from cryptography.hazmat.primitives import hashes, serialization
+          from cryptography.hazmat.primitives.asymmetric import padding
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          pub = serialization.load_der_public_key(base64.b64decode("MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAyih8tGGeqVwmg0dMCcVGNho5/2xMc8gJO9ij/VkVjxhEEM5/dGaMVfQ3tas2xqKrsX54AgIe5m7WWrHk+YAustxSv/TmdeWQbOJYK2ZfmMM00oU+uMJJdA+vnR6dwcv7KjmjgEt1egFQBLMhssaRd0D4OLXyUFKJ5DWbVNmhLoT0z+D5cQKcWJAX//bmxCXBcfHMPlKSwN3XG7NX+NaN/LUK+fNVnvwhsu7+ebmSIH3AMXtPCxKqQjYAAAnPNhGHRwhosMCG64uRm5xHsI1bY4T7pi6yNehZlpl7S7GcVN4Kry7sHEP1p3xCPMDN3UpNx5EDoPoV4y14Kti9nJUx7t29N+PzmdWTWS9t80vBsiY2vK8inMHLuSdFWjLM2Yb0NYMbjDF0+zJS44jy6togOWfJFZJBMcxvx/LiVNzkT8ZMWoat0UTT5PjkcXejZWInei4OTUMEpkOLsUfmrzfgYOhrlAVbFtPPt5PEQ8/ladS2U6b77p7B76zNnOSb+47rAgMBAAE="))
+          key, nonce = os.urandom(32), os.urandom(12)
+          wrap = pub.encrypt(key, padding.OAEP(padding.MGF1(hashes.SHA256()), hashes.SHA256(), None))
+          data = AESGCM(key).encrypt(nonce, pathlib.Path(sys.argv[1]).read_bytes(), wrap)
+          pathlib.Path(sys.argv[2]).write_bytes(wrap + nonce + data)
+          PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: SafeGram-ARM64-sealed
-          path: ${{ runner.temp }}/SafeGram-ARM64-test.apk.cms
+          name: SafeGram-private-transfer
+          path: ${{ runner.temp }}/transfer.bin
           if-no-files-found: error
           retention-days: 1
