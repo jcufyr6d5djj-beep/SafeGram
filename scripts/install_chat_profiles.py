@@ -114,7 +114,7 @@ anchor='        items.add(UItem.asShadow(getString(R.string.SpeedBoostInfo)))'
 case='            GeneralItem.UPLOAD_SPEED_BOOST ->'
 edit(ex/'preferences/GeneralPreferencesActivity.kt',('        DISABLE_NOTIFICATION_DELAY;', '        DISABLE_NOTIFICATION_DELAY,\n'+',\n'.join('        '+k[0] for k in options)+';'),(anchor,anchor+'\n'+rows),(case,handlers+case))
 conf='com.exteragram.messenger.ExteraConfig.'
-edit(tg/'ui/ChatActivity.java',('inputIsland.setIntensity(0.65f);','inputIsland.setIntensity(new float[]{0.35f, 0.65f, 0.9f}[Math.max(0, Math.min(2, '+conf+'getSgGlassStyle()))]);'),
+edit(tg/'ui/ChatActivity.java',('inputIsland.setIntensity(0.65f);','inputIsland.setIntensity(('+conf+'getSgGlassStyle() <= 0 ? 0.35f : '+conf+'getSgGlassStyle() >= 2 ? 0.9f : 0.65f));'),
 ('inputIsland.setStrokeWidth(AndroidUtilities.dpf2(1.25f), AndroidUtilities.dpf2(0.65f));','''final int sgEdge = '''+conf+'''getSgGlassEdge();
         inputIsland.setStrokeWidth(AndroidUtilities.dpf2(sgEdge == 0 ? 0f : sgEdge == 2 ? 2f : 1.25f),
                 AndroidUtilities.dpf2(sgEdge == 0 ? 0f : sgEdge == 2 ? 1.2f : 0.65f));'''))
