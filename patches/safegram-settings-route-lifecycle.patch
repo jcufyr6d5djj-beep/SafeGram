@@ -1,0 +1,107 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/LinkManager.java b/TMessagesProj/src/main/java/org/telegram/ui/LinkManager.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/LinkManager.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/LinkManager.java
+@@ -320,7 +320,8 @@
+ 
+     // tg://settings/*
+     private boolean handleSettings(final List<String> segments) {
+-        if (segments == null) return false;
++        // Handled but ignored: do not let the legacy fallback reinterpret a rejected path.
++        if (!SafeGramSettingsPath.accepts(segments)) return true;
+         if (segments.isEmpty()) {
+             presentFragment(new SettingsActivity());
+             return true;
+@@ -409,24 +410,37 @@
+         }
+ 
+         if ("chats".equalsIgnoreCase(first)) {
++            if (!getUserConfig().isClientActivated()) return true;
++            final boolean search = "search".equalsIgnoreCase(second);
+             final INavigationLayout layout = getParentLayout();
+-            MainTabsActivity mainFragment = null;
+-            for (int i = layout.getFragmentStack().size() - 1; i >= 0; ++i) {
+-                if (layout.getFragmentStack().get(i) instanceof MainTabsActivity) {
+-                    mainFragment = (MainTabsActivity) layout.getFragmentStack().get(i);
+-                    break;
+-                }
+-                if (i > 0) {
+-                    layout.removeFragmentFromStack(i);
+-                }
+-            }
+-
+-            if (mainFragment != null) {
+-                if ("search".equalsIgnoreCase(second)) {
+-                    mainFragment.viewPager.scrollToPosition(2);
+-                    return true;
+-                }
+-            }
++            if (layout == null) return true;
++            BaseFragment current = layout.getLastFragment();
++            if (current == null) {
++                final MainTabsActivity tabs = new MainTabsActivity();
++                tabs.setCurrentAccount(currentAccount);
++                final DialogsActivity dialogs = tabs.prepareDialogsActivity(null);
++                if (search) dialogs.setInitialSearchString("");
++                presentFragment(tabs);
++                return true;
++            }
++            if (current instanceof MainTabsActivity) {
++                current = ((MainTabsActivity) current).getCurrentVisibleFragment();
++            }
++            if (current instanceof DialogsActivity && current.getCurrentAccount() == currentAccount
++                    && ((DialogsActivity) current).isMainDialogList()) {
++                if (search) {
++                    final DialogsActivity dialogs = (DialogsActivity) current;
++                    if (dialogs.getFragmentView() == null) dialogs.setInitialSearchString("");
++                    else dialogs.search("", true);
++                }
++            } else {
++                // Present on the existing stack. A link must never prune unrelated screens.
++                final DialogsActivity dialogs = new DialogsActivity(null);
++                dialogs.setCurrentAccount(currentAccount);
++                if (search) dialogs.setInitialSearchString("");
++                presentFragment(dialogs);
++            }
++            return true;
+         }
+ 
+         if ("saved-messages".equalsIgnoreCase(first)) {
+@@ -1263,7 +1277,7 @@
+             return true;
+         }
+ 
+-        presentFragment(new SettingsActivity());
++        // Unrecognized category: consume the link without navigating.
+         return true;
+     }
+ 
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/SafeGramSettingsPath.java b/TMessagesProj/src/main/java/org/telegram/ui/SafeGramSettingsPath.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/SafeGramSettingsPath.java
+@@ -0,0 +1,25 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package org.telegram.ui;
++
++import java.util.List;
++
++/** Reject structurally invalid settings paths before any UI or account operation. */
++final class SafeGramSettingsPath {
++    private SafeGramSettingsPath() {}
++
++    static boolean accepts(List<String> segments) {
++        // The router consumes at most five selectors. The empty path is the settings home.
++        if (segments == null || segments.size() > 5) return false;
++        for (String part : segments) {
++            if (part == null || part.isEmpty() || part.length() > 64) return false;
++            for (int i = 0; i < part.length(); i++) {
++                char c = part.charAt(i);
++                if (!(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
++                        || c == '-' || c == '_')) return false;
++            }
++        }
++        if (segments.isEmpty() || !"chats".equalsIgnoreCase(segments.get(0))) return true;
++        return segments.size() == 1
++                || (segments.size() == 2 && "search".equalsIgnoreCase(segments.get(1)));
++    }
++}

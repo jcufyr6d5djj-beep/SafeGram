@@ -1,0 +1,228 @@
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -43,6 +43,7 @@
+ import io.safegram.plugins.SafePluginReviewOrigin
+ import io.safegram.plugins.SafePluginReview
+ import io.safegram.plugins.review.SafeGramImportReviewDialog
++import io.safegram.plugins.review.PluginReviewSurface
+ import io.safegram.plugins.PluginLauncher
+ import io.safegram.plugins.SafeAbilityPolicy
+ import io.safegram.plugins.SafeAbilityPolicy.Group
+@@ -676,7 +677,7 @@
+             val origin = SafePluginReviewOrigin.capture(fragment) ?: return
+             val copy = origin.guardCopy(save)
+             SafeVisualPluginClient.inspectVisualOrExteraWithReceipt(origin.activity, file, name, fromPinnedChannel) { review, program, receipt ->
+-                if (origin.isCurrent()) {
++                if (origin.mayPresent()) {
+                     if (program != null && PluginLauncher.canLaunch(program, review))
+                         PluginLauncher.confirm(origin, program, review, copy, fromPinnedChannel)
+                     else showVisualReview(origin, review, fromPinnedChannel, inChat, copy, receipt)
+@@ -688,7 +689,7 @@
+             val origin = SafePluginReviewOrigin.capture(fragment) ?: return
+             val copy = origin.guardCopy(save)
+             SafeVisualPluginClient.inspectLegacy(origin.activity, file, name) { review, program ->
+-                if (origin.isCurrent()) {
++                if (origin.mayPresent()) {
+                     if (program != null && PluginLauncher.canLaunch(program, review)) PluginLauncher.confirm(origin, program, review, copy, false)
+                     else showRejectedReview(fragment, origin.activity, review.toInt(), inChat, copy)
+                 }
+@@ -698,7 +699,7 @@
+         private fun reviewDocument(fragment: BaseFragment, uri: Uri) {
+             val origin = SafePluginReviewOrigin.capture(fragment) ?: return
+             SafeVisualPluginClient.reviewDocumentWithReceipt(origin.activity, uri) { review, program, receipt, documentName ->
+-                if (origin.isCurrent()) {
++                if (origin.mayPresent()) {
+                     if (documentName == SafeVisualPluginClient.DocumentNameStatus.AVAILABLE &&
+                         program != null && PluginLauncher.canLaunch(program, review)) {
+                         PluginLauncher.confirm(origin, program, review, null, false)
+@@ -772,7 +773,7 @@
+ 
+         private fun canConfirmLocalImport(fragment: BaseFragment, activity: Activity): Boolean =
+             fragment.parentActivity === activity && !fragment.isPaused() && !fragment.isFinished &&
+-                fragment.isLastFragment() && !activity.isFinishing && !activity.isDestroyed
++                fragment.isLastFragment() && PluginReviewSurface.isUsable(activity, fragment.fragmentView)
+ 
+         private fun hooksChanged(fragment: BaseFragment) {
+             if (fragment is PluginsActivity) fragment.listView.adapter?.update(false)
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReviewOrigin.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafePluginReviewOrigin.kt
+@@ -3,6 +3,7 @@
+ 
+ import android.app.Activity
+ import android.view.View
++import io.safegram.plugins.review.PluginReviewSurface
+ import org.telegram.messenger.UserConfig
+ import org.telegram.ui.ActionBar.BaseFragment
+ import org.telegram.ui.ActionBar.INavigationLayout
+@@ -22,7 +23,11 @@
+         fragment.parentActivity === activity && fragment.parentLayout === layout &&
+             fragment.fragmentView === view && !fragment.isFinished && !fragment.isFinishing &&
+             !fragment.isPaused() && fragment.isLastFragment() && !activity.isFinishing &&
+-            !activity.isDestroyed && fragment.currentAccount == account && UserConfig.selectedAccount == account
++            !activity.isDestroyed && fragment.currentAccount == account && UserConfig.selectedAccount == account &&
++            PluginReviewSurface.isUsable(activity, view)
++
++    fun mayPresent(): Boolean = isCurrent() &&
++        PluginReviewSurface.mayTakeFocus(activity, fragment.visibleDialog?.isShowing == true)
+ 
+     fun guardCopy(copy: Runnable?): Runnable? = copy?.let { action ->
+         Runnable { if (isCurrent()) action.run() }
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/review/PluginReviewSurface.java b/TMessagesProj/src/main/java/io/safegram/plugins/review/PluginReviewSurface.java
+new file mode 100644
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/review/PluginReviewSurface.java
+@@ -0,0 +1,36 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.plugins.review;
++
++import android.app.Activity;
++import android.app.KeyguardManager;
++import android.os.PowerManager;
++import android.view.View;
++import org.telegram.messenger.AndroidUtilities;
++import org.telegram.messenger.ApplicationLoader;
++import org.telegram.messenger.SharedConfig;
++
++/** UI-thread guard. No polling, global listeners, unlock requests or launch permissions. */
++public final class PluginReviewSurface {
++    private PluginReviewSurface() {}
++
++    /** For existing dialogs as well as receipt delivery: the dialog may own window focus. */
++    public static boolean isUsable(Activity activity, View owner) {
++        if (activity == null || owner == null || activity.isFinishing() || activity.isDestroyed()
++                || ApplicationLoader.mainInterfacePaused || !owner.isAttachedToWindow()
++                || !owner.isShown() || owner.getWindowVisibility() != View.VISIBLE
++                || SharedConfig.appLocked || SharedConfig.isWaitingForPasscodeEnter) return false;
++        try {
++            KeyguardManager keyguard = activity.getSystemService(KeyguardManager.class);
++            PowerManager power = activity.getSystemService(PowerManager.class);
++            return keyguard != null && power != null && !keyguard.isKeyguardLocked()
++                    && power.isInteractive() && !AndroidUtilities.needShowPasscode(false);
++        } catch (RuntimeException unavailable) {
++            return false;
++        }
++    }
++
++    /** A late review must not open on top of another app, picker or a newer modal. */
++    public static boolean mayTakeFocus(Activity activity, boolean anotherDialogShowing) {
++        return activity != null && !anotherDialogShowing && activity.hasWindowFocus();
++    }
++}
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/review/SafeGramImportReviewDialog.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/review/SafeGramImportReviewDialog.java
+@@ -69,7 +69,8 @@
+     }
+ 
+     public void show(@Nullable Runnable saveCopy, @Nullable String runLabel, @Nullable Runnable runOnce) {
+-        if (!current() || dialog != null) return;
++        if (!current() || dialog != null || !PluginReviewSurface.mayTakeFocus(activity,
++                fragment.getVisibleDialog() != null && fragment.getVisibleDialog().isShowing())) return;
+         if (saveCopy != null) {
+             addAction(SafeGramStrings.text(R.string.SafeGramImportOnlySave), saveCopy, false);
+         }
+@@ -103,7 +104,9 @@
+     }
+ 
+     private boolean current() {
+-        return fragment.getParentActivity() == activity && !fragment.isPaused() && !fragment.isFinished
++        return fragment.getParentActivity() == activity && fragment.isLastFragment()
++            && PluginReviewSurface.isUsable(activity, fragment.getFragmentView())
++            && !fragment.isPaused() && !fragment.isFinished
+             && !activity.isFinishing() && !activity.isDestroyed();
+     }
+ 
+diff --git a/Tools/safegram/plugin-review-surface-test/check.py b/Tools/safegram/plugin-review-surface-test/check.py
+new file mode 100644
+--- /dev/null
++++ b/Tools/safegram/plugin-review-surface-test/check.py
+@@ -0,0 +1,90 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-3.0-or-later
++"""Exercise the production guard using benign, synthetic foreground/lock transitions."""
++from pathlib import Path
++from tempfile import TemporaryDirectory
++import shutil
++import subprocess
++
++root = Path(__file__).resolve().parents[3]
++prod = root / "TMessagesProj/src/main/java/io/safegram/plugins"
++src = prod / "review/PluginReviewSurface.java"
++mock = {
++    "android/app/KeyguardManager.java": """package android.app;
++public class KeyguardManager { public boolean locked;
++    public boolean isKeyguardLocked() { return locked; } }""",
++    "android/os/PowerManager.java": """package android.os;
++public class PowerManager { public boolean interactive = true;
++    public boolean isInteractive() { return interactive; } }""",
++    "android/app/Activity.java": """package android.app;
++import android.os.PowerManager;
++public class Activity {
++    public KeyguardManager lock = new KeyguardManager(); public PowerManager power = new PowerManager();
++    public boolean focus = true, finishing, destroyed, throwsOnQuery;
++    public boolean hasWindowFocus() { return focus; }
++    public boolean isFinishing() { return finishing; } public boolean isDestroyed() { return destroyed; }
++    public <T> T getSystemService(Class<T> type) {
++        if (throwsOnQuery) throw new SecurityException();
++        return type.cast(type == KeyguardManager.class ? lock : power);
++    }
++}""",
++    "android/view/View.java": """package android.view;
++public class View {
++    public static final int VISIBLE = 0; public int visibility = VISIBLE;
++    public boolean shown = true, attached = true;
++    public int getWindowVisibility() { return visibility; }
++    public boolean isShown() { return shown; } public boolean isAttachedToWindow() { return attached; }
++}""",
++    "org/telegram/messenger/ApplicationLoader.java": """package org.telegram.messenger;
++public class ApplicationLoader { public static boolean mainInterfacePaused; }""",
++    "org/telegram/messenger/SharedConfig.java": """package org.telegram.messenger;
++public class SharedConfig { public static boolean appLocked, isWaitingForPasscodeEnter; }""",
++    "org/telegram/messenger/AndroidUtilities.java": """package org.telegram.messenger;
++public class AndroidUtilities {
++    public static boolean pending;
++    public static boolean needShowPasscode(boolean reset) {
++        if (reset) throw new AssertionError("guard must not consume passcode state"); return pending;
++    }
++}""",
++    "SurfaceTest.java": """import io.safegram.plugins.review.PluginReviewSurface;
++import android.app.*; import android.view.View; import org.telegram.messenger.*;
++class SurfaceTest {
++    static int checks; static void check(boolean x) { if (!x) throw new AssertionError("check " + checks); checks++; }
++    public static void main(String[] args) {
++        Activity a = new Activity(); View v = new View();
++        java.util.function.BooleanSupplier allowed = () -> PluginReviewSurface.isUsable(a, v);
++        check(allowed.getAsBoolean()); check(PluginReviewSurface.mayTakeFocus(a, false));
++        check(!PluginReviewSurface.mayTakeFocus(a, true));
++        a.focus = false; check(!PluginReviewSurface.mayTakeFocus(a, false));
++        check(allowed.getAsBoolean()); // existing confirmation dialog owns focus
++        a.lock.locked = true; check(!allowed.getAsBoolean()); a.lock.locked = false;
++        a.power.interactive = false; check(!allowed.getAsBoolean()); a.power.interactive = true;
++        ApplicationLoader.mainInterfacePaused = true; check(!allowed.getAsBoolean()); ApplicationLoader.mainInterfacePaused = false;
++        SharedConfig.appLocked = true; check(!allowed.getAsBoolean()); SharedConfig.appLocked = false;
++        SharedConfig.isWaitingForPasscodeEnter = true; check(!allowed.getAsBoolean()); SharedConfig.isWaitingForPasscodeEnter = false;
++        AndroidUtilities.pending = true; check(!allowed.getAsBoolean()); AndroidUtilities.pending = false;
++        a.finishing = true; check(!allowed.getAsBoolean()); a.finishing = false;
++        a.destroyed = true; check(!allowed.getAsBoolean()); a.destroyed = false;
++        v.attached = false; check(!allowed.getAsBoolean()); v.attached = true;
++        v.shown = false; check(!allowed.getAsBoolean()); v.shown = true;
++        v.visibility = 8; check(!allowed.getAsBoolean()); v.visibility = View.VISIBLE;
++        a.throwsOnQuery = true; check(!allowed.getAsBoolean()); a.throwsOnQuery = false;
++        a.lock = null; check(!allowed.getAsBoolean()); a.lock = new KeyguardManager();
++        a.power = null; check(!allowed.getAsBoolean());
++        check(!PluginReviewSurface.isUsable(null, v)); check(!PluginReviewSurface.isUsable(a, null));
++        check(!PluginReviewSurface.mayTakeFocus(null, false));
++        System.out.println("Plugin review surface: " + checks + " checks passed");
++    }
++}""",
++}
++with TemporaryDirectory() as tmp:
++    work = Path(tmp)
++    files = []
++    for name, body in mock.items():
++        target = work / name
++        target.parent.mkdir(parents=True, exist_ok=True)
++        target.write_text(body)
++        files.append(str(target))
++    javac = ["javac"] if shutil.which("javac") else ["java", "-m", "jdk.compiler/com.sun.tools.javac.Main"]
++    subprocess.run([*javac, "-d", tmp, str(src), *files], check=True)
++    subprocess.run(["java", "-cp", tmp, "SurfaceTest"], check=True)

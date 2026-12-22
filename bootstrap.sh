@@ -458,6 +458,14 @@ git -C "$dest" apply --check "$kit/patches/internal-video-preload.patch"
 git -C "$dest" apply "$kit/patches/internal-video-preload.patch"
 git -C "$dest" apply --check "$kit/patches/safegram-bounded-single-media.patch"
 git -C "$dest" apply "$kit/patches/safegram-bounded-single-media.patch"
+git -C "$dest" apply --check "$kit/patches/exact-preview-eviction.patch"
+git -C "$dest" apply "$kit/patches/exact-preview-eviction.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-private-review-surface.patch"
+git -C "$dest" apply "$kit/patches/safegram-private-review-surface.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-project-seal.patch"
+git -C "$dest" apply "$kit/patches/safegram-project-seal.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-settings-route-lifecycle.patch"
+git -C "$dest" apply "$kit/patches/safegram-settings-route-lifecycle.patch"
 # Built-in Kotlin can discover the existing full Java tree even after AGP is
 # pointed elsewhere. Remove the old plugin implementation from the reconstructed
 # checkout before installing only the shim plus SafeGram's guarded UI there.

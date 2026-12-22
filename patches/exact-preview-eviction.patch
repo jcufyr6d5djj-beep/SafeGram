@@ -1,0 +1,178 @@
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesStorage.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesStorage.java
+@@ -4435,7 +4435,7 @@
+             try {
+                 ArrayList<Integer> mids = new ArrayList<>();
+                 cursor = database.queryFinalized("SELECT data FROM messages_v2 WHERE uid = " + dialogId);
+-                ArrayList<File> filesToDelete = new ArrayList<>();
++                MediaRemoval filesToDelete = new MediaRemoval();
+                 ArrayList<String> namesToDelete = new ArrayList<>();
+                 ArrayList<Pair<Long, Integer>> idsToDelete = new ArrayList<>();
+                 try {
+@@ -4465,7 +4465,7 @@
+                 });
+                 markMessagesAsDeletedInternal(dialogId, mids, false, 0, 0);
+                 updateDialogsWithDeletedMessagesInternal(dialogId, DialogObject.isChatDialog(dialogId) ? -dialogId : 0, mids, null);
+-                getFileLoader().deleteFiles(filesToDelete, 0);
++                filesToDelete.apply(getFileLoader(), 0);
+                 if (!mids.isEmpty()) {
+                     AndroidUtilities.runOnUIThread(() -> getNotificationCenter().postNotificationName(NotificationCenter.messagesDeleted, mids, DialogObject.isChatDialog(dialogId) ? -dialogId : 0, false));
+                 }
+@@ -4479,7 +4479,38 @@
+         });
+     }
+ 
+-    private boolean addFilesToDelete(TLRPC.Message message, ArrayList<File> filesToDelete, ArrayList<Pair<Long, Integer>> ids, ArrayList<String> namesToDelete, boolean forceCache) {
++    // Keep regenerable private previews separate from original media. FileLoader.deleteFiles
++    // expands an original into its sidecars; that logic must never run on a preview path.
++    private static final class MediaRemoval {
++        final ArrayList<File> originals = new ArrayList<>();
++        private final java.util.HashSet<File> previews = new java.util.HashSet<>();
++
++        void addPreview(int dc, long documentId) {
++            File preview = ImageLoader.qualityThumbnailFile(FileLoader.getInternalCacheDir(), dc, documentId);
++            if (preview != null) {
++                previews.add(preview);
++            }
++        }
++
++        void apply(FileLoader loader, int type) {
++            if (!previews.isEmpty()) {
++                loader.getFileLoaderQueue().postRunnable(() -> {
++                    for (File preview : previews) {
++                        try {
++                            if (preview.isFile() && !preview.delete()) {
++                                FileLog.e("Unable to remove a cached quality preview");
++                            }
++                        } catch (SecurityException e) {
++                            FileLog.e(e);
++                        }
++                    }
++                });
++            }
++            loader.deleteFiles(originals, type);
++        }
++    }
++
++    private boolean addFilesToDelete(TLRPC.Message message, MediaRemoval filesToDelete, ArrayList<Pair<Long, Integer>> ids, ArrayList<String> namesToDelete, boolean forceCache) {
+         if (message == null) {
+             return false;
+         }
+@@ -4533,7 +4564,7 @@
+                 }
+                 File file = getFileLoader().getPathToAttach(photoSize, forceCache);
+                 if (file.toString().length() > 0) {
+-                    filesToDelete.add(file);
++                    filesToDelete.originals.add(file);
+                 }
+             }
+             return true;
+@@ -4542,15 +4573,16 @@
+             if (!TextUtils.isEmpty(name)) {
+                 namesToDelete.add(name);
+             }
++            filesToDelete.addPreview(document.dc_id, document.id);
+             File file = getFileLoader().getPathToAttach(document, forceCache);
+             if (file.toString().length() > 0) {
+-                filesToDelete.add(file);
++                filesToDelete.originals.add(file);
+             }
+             for (int a = 0, N = document.thumbs.size(); a < N; a++) {
+                 TLRPC.PhotoSize photoSize = document.thumbs.get(a);
+                 file = getFileLoader().getPathToAttach(photoSize);
+                 if (file.toString().length() > 0) {
+-                    filesToDelete.add(file);
++                    filesToDelete.originals.add(file);
+                 }
+             }
+             return true;
+@@ -4579,7 +4611,7 @@
+                 }
+                 if (DialogObject.isEncryptedDialog(did) || messagesOnly == 2) {
+                     cursor = database.queryFinalized("SELECT data FROM messages_v2 WHERE uid = " + did);
+-                    ArrayList<File> filesToDelete = new ArrayList<>();
++                    MediaRemoval filesToDelete = new MediaRemoval();
+                     ArrayList<String> namesToDelete = new ArrayList<>();
+                     ArrayList<Pair<Long, Integer>> idsToDelete = new ArrayList<>();
+                     try {
+@@ -4599,7 +4631,7 @@
+                     cursor = null;
+                     deleteFromDownloadQueue(idsToDelete, true);
+                     AndroidUtilities.runOnUIThread(() -> getFileLoader().cancelLoadFiles(namesToDelete));
+-                    getFileLoader().deleteFiles(filesToDelete, messagesOnly);
++                    filesToDelete.apply(getFileLoader(), messagesOnly);
+                 }
+ 
+                 if (messagesOnly == 0 || messagesOnly == 3) {
+@@ -4905,7 +4937,7 @@
+             SQLitePreparedStatement state = null;
+             SQLitePreparedStatement state_saved = null;
+             try {
+-                ArrayList<File> filesToDelete = new ArrayList<>();
++                MediaRemoval filesToDelete = new MediaRemoval();
+                 ArrayList<String> namesToDelete = new ArrayList<>();
+                 ArrayList<Pair<Long, Integer>> idsToDelete = new ArrayList<>();
+                 ArrayList<TLRPC.Message> messages = new ArrayList<>();
+@@ -5036,7 +5068,7 @@
+                     });
+                 }
+                 AndroidUtilities.runOnUIThread(() -> getFileLoader().cancelLoadFiles(namesToDelete));
+-                getFileLoader().deleteFiles(filesToDelete, 0);
++                filesToDelete.apply(getFileLoader(), 0);
+                 if (changedSavedMessages != null) {
+                     final ArrayList<TLRPC.Message> finalChangedSavedMessages = changedSavedMessages;
+                     AndroidUtilities.runOnUIThread(() -> {
+@@ -14902,7 +14934,7 @@
+                 HashMap<TopicKey, int[]> topicsMessagesToUpdate = new HashMap<>();
+                 LongSparseArray<ArrayList<Integer>> messagesByDialogs = new LongSparseArray<>();
+                 String ids = TextUtils.join(",", messages);
+-                ArrayList<File> filesToDelete = new ArrayList<>();
++                MediaRemoval filesToDelete = new MediaRemoval();
+                 ArrayList<String> namesToDelete = new ArrayList<>();
+                 ArrayList<Pair<Long, Integer>> idsToDelete = new ArrayList<>();
+                 ArrayList<TopicsController.TopicUpdate> topicUpdatesInUi = null;
+@@ -15072,7 +15104,7 @@
+ 
+                 deleteFromDownloadQueue(idsToDelete, true);
+                 AndroidUtilities.runOnUIThread(() -> getFileLoader().cancelLoadFiles(namesToDelete));
+-                getFileLoader().deleteFiles(filesToDelete, 0);
++                filesToDelete.apply(getFileLoader(), 0);
+ 
+                 for (int a = 0; a < dialogsToUpdate.size(); a++) {
+                     long did = dialogsToUpdate.keyAt(a);
+@@ -15643,7 +15675,7 @@
+             ArrayList<Long> dialogsIds = new ArrayList<>();
+             LongSparseArray<Integer[]> dialogsToUpdate = new LongSparseArray<>();
+ 
+-            ArrayList<File> filesToDelete = new ArrayList<>();
++            MediaRemoval filesToDelete = new MediaRemoval();
+             ArrayList<String> namesToDelete = new ArrayList<>();
+             ArrayList<Pair<Long, Integer>> idsToDelete = new ArrayList<>();
+             long currentUser = getUserConfig().getClientUserId();
+@@ -15688,7 +15720,7 @@
+ 
+             deleteFromDownloadQueue(idsToDelete, true);
+             AndroidUtilities.runOnUIThread(() -> getFileLoader().cancelLoadFiles(namesToDelete));
+-            getFileLoader().deleteFiles(filesToDelete, 0);
++            filesToDelete.apply(getFileLoader(), 0);
+ 
+             for (int a = 0; a < dialogsToUpdate.size(); a++) {
+                 long did = dialogsToUpdate.keyAt(a);
+@@ -16557,7 +16589,7 @@
+                     //load_type == 2 ? load from first unread
+                     //load_type == 3 ? load around message
+                     //load_type == 4 ? load around date
+-                    ArrayList<File> filesToDelete = new ArrayList<>();
++                    MediaRemoval filesToDelete = new MediaRemoval();
+                     ArrayList<String> namesToDelete = new ArrayList<>();
+                     ArrayList<Pair<Long, Integer>> idsToDelete = new ArrayList<>();
+                     ArrayList<TLRPC.Message> changedSavedMessages = null;
+@@ -16956,7 +16988,7 @@
+                     }
+                     deleteFromDownloadQueue(idsToDelete, false);
+                     AndroidUtilities.runOnUIThread(() -> getFileLoader().cancelLoadFiles(namesToDelete));
+-                    getFileLoader().deleteFiles(filesToDelete, 0);
++                    filesToDelete.apply(getFileLoader(), 0);
+                     putUsersInternal(messages.users);
+                     putChatsInternal(messages.chats);
+ 
