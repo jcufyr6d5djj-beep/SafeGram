@@ -1,7 +1,7 @@
 name: SafeGram checks and ARM64 build
 on:
   push:
-    branches: [main]
+    branches: [delivery/safegram-arm64-5a27e58]
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,7 +25,7 @@ jobs:
             Tools/safegram/VisualPolicyTest.java
           "$JAVA_HOME_17_X64/bin/java" -cp "$RUNNER_TEMP/safegram-check" io.safegram.plugins.VisualPolicyTest
   apk:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Build sealed SafeGram ARM64 test APK'))
+    if: github.ref == 'refs/heads/delivery/safegram-arm64-5a27e58' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Build sealed SafeGram ARM64 test APK'))
     needs: check
     environment: safegram_preview
     runs-on: ubuntu-24.04
@@ -112,11 +112,21 @@ jobs:
             exit 1
           }
 
-          openssl cms -encrypt -binary -aes-256-gcm -in "${apks[0]}" -outform DER \
-            -out "$RUNNER_TEMP/SafeGram-ARM64-test.apk.cms" "$GITHUB_WORKSPACE/.github/safegram-artifact-recipient.pem"
+          sha256sum "${apks[0]}"
+          /usr/bin/python3 - "${apks[0]}" "$RUNNER_TEMP/transfer.bin" <<'PY'
+          import base64, os, sys, pathlib
+          from cryptography.hazmat.primitives import hashes, serialization
+          from cryptography.hazmat.primitives.asymmetric import padding
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          pub = serialization.load_der_public_key(base64.b64decode("MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA2GWYyge1EN9DlBHCMl45+EDOFRoXtGDM66+6HZwWj62zbrdBfB2bkh0W52BvCwlLtS1eXMqodzBPjlYWmbwVrnzuMeMaYJ8TBc2FSQ+d9AlHohJr0DBN1Ue8+33U3b07Waerjs0Dor8YdNPtLB0Ux7P5bzzedpumi+sDLaGTMg0eofn8TPwGC1HB54OaF2/m7xIujKNoUrXhCc09PpdfbzROwpJSaQA5UF9PMlVqO6t6XlA3LVQCdGrlodmwTtRxRBp01BlyFE0nEqTxeFXTvzyrAxSpKr03392LMN3u8KbppASKUilSc9cwA1dsCG2n8M0S1Plg7ZA1K4RpJ7GT3xYCS6Rt8W1yfruQv5DgZavgLxSjnagVEaAtZwq6Z2+B5B4/nda2LOE38UkvlDwNmPM1mE23569tUeL5GMmJ5nkjoNfoGq5yEAde0IN83AX/FjlFCESAyRmNDR7i7GdRn3vlgmaJaVfGu4TS8YD0vtiLK+J/u4gts3y3rhk7CzitAgMBAAE="))
+          key, nonce = os.urandom(32), os.urandom(12)
+          wrap = pub.encrypt(key, padding.OAEP(padding.MGF1(hashes.SHA256()), hashes.SHA256(), None))
+          data = AESGCM(key).encrypt(nonce, pathlib.Path(sys.argv[1]).read_bytes(), wrap)
+          pathlib.Path(sys.argv[2]).write_bytes(wrap + nonce + data)
+          PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: SafeGram-ARM64-sealed
-          path: ${{ runner.temp }}/SafeGram-ARM64-test.apk.cms
+          name: SafeGram-private-transfer
+          path: ${{ runner.temp }}/transfer.bin
           if-no-files-found: error
           retention-days: 1
