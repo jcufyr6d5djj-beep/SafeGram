@@ -28,9 +28,12 @@ CONFIG = f"""package example;
 public final class BuildConfig {{
     public static final String APPLICATION_ID = "{PACKAGE}";
     public static final long SAFEGRAM_PLUGIN_CHANNEL_ID = 42L;
+    public static final boolean DEBUG_VERSION = false;
 }}
 """
-UPDATER = "public static final boolean SAFEGRAM_UPSTREAM_UPDATER = false;\n"
+UPDATER = ("public static final boolean SAFEGRAM_UPSTREAM_UPDATER = false;\n"
+           "public static boolean DEBUG_VERSION = BuildConfig.DEBUG_VERSION;\n"
+           "public static boolean DEBUG_PRIVATE_VERSION = false;\n")
 
 
 class ReleaseDeclarationsTest(unittest.TestCase):
@@ -66,6 +69,13 @@ class ReleaseDeclarationsTest(unittest.TestCase):
                 self.reject("check_manifest", self.tree)
                 self.app.remove(node)
         self.assertEqual(CHECK["check_manifest"](self.tree), PACKAGE)
+
+    def test_distributed_debug_defaults(self):
+        self.app.set(ANDROID + "testOnly", "true")
+        self.reject("check_manifest", self.tree)
+        self.reject("check_build_config", CONFIG.replace("DEBUG_VERSION = false", "DEBUG_VERSION = true"), PACKAGE)
+        self.reject("check_build_config", CONFIG.replace("    public static final boolean DEBUG_VERSION = false;", ""), PACKAGE)
+        self.reject("check_updater", UPDATER.replace("BuildConfig.DEBUG_VERSION", "true"))
 
     def test_missing_worker(self):
         self.app.remove(self.service(WORKER))

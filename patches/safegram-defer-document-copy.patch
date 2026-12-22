@@ -1,0 +1,31 @@
+--- a/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
+@@ -1939,7 +1939,7 @@
+                                         }
+                                     }
+                                     if (exportingChatUri == null) {
+-                                        path = AndroidUtilities.getPath(uri);
++                                        path = BuildVars.NO_SCOPED_STORAGE ? AndroidUtilities.getPath(uri) : null;
+                                         if (!BuildVars.NO_SCOPED_STORAGE) {
+                                             if (type != null && (type.startsWith("video/") || type.startsWith("audio/ogg") && type.contains("codecs=opus"))) {
+                                                 path = MediaController.copyFileToCache(uri, "file");
+@@ -2044,7 +2044,8 @@
+                                         photoPathsArray.add(info);
+                                         continue;
+                                     }
+-                                    String path = AndroidUtilities.getPath(uri);
++                                    // Keep document selection as a URI until the existing background preparation.
++                                    String path = BuildVars.NO_SCOPED_STORAGE ? AndroidUtilities.getPath(uri) : null;
+                                     String originalPath = parcelable.toString();
+                                     if (originalPath == null) {
+                                         originalPath = path;
+@@ -2074,9 +2075,6 @@
+                                             exportingChatUri = uri;
+                                             continue;
+                                         }
+-                                    }
+-                                    if (!BuildVars.NO_SCOPED_STORAGE) {
+-                                        path = MediaController.copyFileToCache(uri, "file");
+                                     }
+                                     if (path != null) {
+                                         if (path.startsWith("file:")) {

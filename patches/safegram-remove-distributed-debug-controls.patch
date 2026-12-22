@@ -1,0 +1,68 @@
+--- a/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
+@@ -447,7 +447,6 @@
+     };
+ 
+     private FlagSecureReason flagSecureReason;
+-    private BroadcastReceiver debugThemeReceiver;
+     private boolean debugInstantThemeSwitch;
+     private WindowAnimatedInsetsProvider rootAnimatedInsetsListener;
+ 
+@@ -499,9 +498,6 @@
+         currentAccount = UserConfig.selectedAccount;
+         if (!DialogsActivity.dialogsLoaded[currentAccount]) {
+             DialogsActivity.setFirstCreate(true);
+-        }
+-        if (BuildVars.DEBUG_VERSION || BuildVars.DEBUG_PRIVATE_VERSION) {
+-            registerDebugThemeReceiver();
+         }
+         if (!UserConfig.getInstance(currentAccount).isClientActivated()) {
+             Intent intent = getIntent();
+@@ -7278,24 +7274,6 @@
+ 
+     private final int instanceId = System.identityHashCode(this);
+ 
+-    // debug builds only: adb shell am broadcast -a org.telegram.messenger.DEBUG_THEME -p <package> [--es mode toggle|day|night|keys|rebuild] [--es style reveal|fade|instant]
+-    // see Tools/theme_toggle.sh
+-    private void registerDebugThemeReceiver() {
+-        debugThemeReceiver = new BroadcastReceiver() {
+-            @Override
+-            public void onReceive(Context context, Intent intent) {
+-                final String mode = intent.getStringExtra("mode") != null ? intent.getStringExtra("mode") : "toggle";
+-                final String style = intent.getStringExtra("style") != null ? intent.getStringExtra("style") : "reveal";
+-                AndroidUtilities.runOnUIThread(() -> debugSetTheme(mode, style));
+-            }
+-        };
+-        final IntentFilter filter = new IntentFilter("org.telegram.messenger.DEBUG_THEME");
+-        if (Build.VERSION.SDK_INT >= 33) {
+-            registerReceiver(debugThemeReceiver, filter, Context.RECEIVER_EXPORTED);
+-        } else {
+-            registerReceiver(debugThemeReceiver, filter);
+-        }
+-    }
+ 
+     /** onThemeColorsChanged() of every fragment in every navigation layout (ThemeBind / Colorable are updated separately) */
+     public void notifyThemeColorsChanged() {
+@@ -7361,10 +7339,6 @@
+         PipCoordinator.getInstance().onActivityDestroy(this);
+         isActive = false;
+         activeInstanceCount--;
+-        if (debugThemeReceiver != null) {
+-            unregisterReceiver(debugThemeReceiver);
+-            debugThemeReceiver = null;
+-        }
+         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+             MonetUtils.unregisterReceiver(this);
+         }
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java
+@@ -400,9 +400,6 @@
+                         }
+                     }
+ 
+-                    android.content.ClipboardManager clipboard = (android.content.ClipboardManager) ApplicationLoader.applicationContext.getSystemService(Context.CLIPBOARD_SERVICE);
+-                    android.content.ClipData clip = android.content.ClipData.newPlainText("label", stackTrace);
+-                    clipboard.setPrimaryClip(clip);
+                 } catch (Exception ex) {
+                     FileLog.e(ex);
+                 }

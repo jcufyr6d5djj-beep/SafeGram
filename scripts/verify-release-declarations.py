@@ -74,6 +74,7 @@ def check_manifest(tree):
     require(app.get(ANDROID + "dataExtractionRules") == "@xml/safegram_no_transfer",
             "Merged manifest must retain SafeGram's Android 12+ extraction rules.")
     require(app.get(ANDROID + "debuggable", "false") == "false", "This variant must not be debuggable.")
+    require(app.get(ANDROID + "testOnly", "false") == "false", "Test-only builds are not distributable.")
 
     # Until an independently reviewed vehicle integration exists, it must not be exported
     # (or declared at all). Check the merged result, including transitive manifests.
@@ -127,11 +128,21 @@ def check_build_config(text, package):
             "BuildConfig must declare the pinned channel as a single non-negative long.")
 
 
+    debug = re.findall(r"^\s*public\s+static\s+final\s+boolean\s+DEBUG_VERSION\s*=\s*([^;\n]+);", text, re.M)
+    require([value.strip() for value in debug] == ["false"],
+            "The distributed BuildConfig must disable the test-only flag.")
+
+
 def check_updater(text):
     declarations = re.findall(
         r"^\s*public\s+static\s+final\s+boolean\s+SAFEGRAM_UPSTREAM_UPDATER\s*=\s*(\w+)\s*;",
         text, re.M)
     require(declarations == ["false"], "The retired upstream updater must remain disabled in BuildVars.")
+    debug = re.findall(r"^\s*public\s+static\s+boolean\s+DEBUG_VERSION\s*=\s*([^;\n]+);", text, re.M)
+    private = re.findall(r"^\s*public\s+static\s+boolean\s+DEBUG_PRIVATE_VERSION\s*=\s*([^;\n]+);", text, re.M)
+    require([value.strip() for value in debug] == ["BuildConfig.DEBUG_VERSION"]
+            and [value.strip() for value in private] == ["false"],
+            "Distributed BuildVars must honor the disabled debug flag.")
 
 
 def main():
