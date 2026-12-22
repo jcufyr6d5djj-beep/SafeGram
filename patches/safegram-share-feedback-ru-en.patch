@@ -1,0 +1,167 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
+index b74505a..2472f50 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
+@@ -1839,12 +1839,15 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
+                             || UserConfig.selectedAccount != account || !UserConfig.getInstance(account).isClientActivated()
+                             || SharedConfig.isWaitingForPasscodeEnter || AndroidUtilities.needShowPasscode(false)) return;
+                     if (!ready) {
+-                        if (card != null) {
+-                            Toast.makeText(this, io.safegram.SafeGramStrings.text(card.legacyBulkRefused ? R.string.SafeGramVcardLegacyBulk
+-                                    : R.string.SafeGramVcardImportFailed), Toast.LENGTH_LONG).show();
+-                        } else {
+-                            Toast.makeText(this, LocaleController.getString(R.string.UnsupportedContent), Toast.LENGTH_SHORT).show();
+-                        }
++                        int label = R.string.SafeGramShareUnreadable;
++                        if (media.outcome() == SafePendingMedia.Outcome.BUSY) {
++                            label = R.string.SafeGramShareReadBusy;
++                        } else if (media.outcome() == SafePendingMedia.Outcome.TIMED_OUT) {
++                            label = R.string.SafeGramShareTimedOut;
++                        } else if (card != null) {
++                            label = card.legacyBulkRefused ? R.string.SafeGramVcardLegacyBulk : R.string.SafeGramVcardImportFailed;
++                        }
++                        Toast.makeText(this, io.safegram.SafeGramStrings.text(label), Toast.LENGTH_LONG).show();
+                         return;
+                     }
+                     continueIntent(incoming, isNew, restore, progress, rebuildFragments, openedTelegram, intentAccount, media, card);
+@@ -1902,8 +1905,10 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
+                         || !UserConfig.getInstance(account).isClientActivated() || SharedConfig.isWaitingForPasscodeEnter
+                         || AndroidUtilities.needShowPasscode(false)) return;
+                 if (status != SafeBatchShare.Status.READY) {
+-                    Toast.makeText(this, io.safegram.SafeGramStrings.text(status == SafeBatchShare.Status.UNSUPPORTED
+-                            ? R.string.SafeGramBatchShareInvalid : R.string.SafeGramBatchShareRetry), Toast.LENGTH_LONG).show();
++                    int label = R.string.SafeGramBatchShareInvalid;
++                    if (status == SafeBatchShare.Status.BUSY) label = R.string.SafeGramShareReadBusy;
++                    else if (status == SafeBatchShare.Status.TIMED_OUT) label = R.string.SafeGramBatchShareRetry;
++                    Toast.makeText(this, io.safegram.SafeGramStrings.text(label), Toast.LENGTH_LONG).show();
+                     return;
+                 }
+                 java.util.function.Consumer<Boolean> proceed = importHistory -> {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/SafePendingMedia.java b/TMessagesProj/src/main/java/org/telegram/ui/SafePendingMedia.java
+index aeb0a17..37fe93d 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/SafePendingMedia.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/SafePendingMedia.java
+@@ -44,6 +44,8 @@ final class SafePendingMedia {
+         });
+     }
+ 
++    enum Outcome { READY, FAILED, BUSY, TIMED_OUT }
++
+     interface Listener { void done(SafePendingMedia media, boolean success); }
+ 
+     interface CardReader { boolean prepare(byte[] data) throws IOException; }
+@@ -51,7 +53,9 @@ final class SafePendingMedia {
+     private final SafeShareCopy.Lease lease = new SafeShareCopy.Lease();
+     private final CancellationSignal signal = new CancellationSignal();
+     private final long deadline = SystemClock.elapsedRealtime() + TIMEOUT_MS;
+-    private final Runnable timeout = () -> finish(false);
++    private final Runnable timeout = () -> finish(Outcome.TIMED_OUT);
++    // Published on the main looper before the existing listener is called.
++    private Outcome outcome = Outcome.FAILED;
+     private volatile boolean cancelled;
+     private volatile AssetFileDescriptor opened;
+     private final FutureTask<Void> task;
+@@ -119,7 +123,7 @@ final class SafePendingMedia {
+             } finally {
+                 if (!ready || cancelled) lease.discard();
+                 final boolean ok = ready;
+-                MAIN.post(() -> finish(ok));
++                MAIN.post(() -> finish(ok ? Outcome.READY : Outcome.FAILED));
+             }
+             return null;
+         });
+@@ -159,7 +163,7 @@ final class SafePendingMedia {
+             READS.execute(task);
+             MAIN.postDelayed(timeout, TIMEOUT_MS);
+         } catch (RejectedExecutionException busy) {
+-            finish(false);
++            finish(Outcome.BUSY);
+         }
+     }
+ 
+@@ -175,7 +179,9 @@ final class SafePendingMedia {
+         revoke();
+     }
+ 
+-    private void finish(boolean ready) {
++    Outcome outcome() { return outcome; }
++
++    private void finish(Outcome result) {
+         Listener target = listener;
+         listener = null;
+         MAIN.removeCallbacks(timeout);
+@@ -183,7 +189,8 @@ final class SafePendingMedia {
+             lease.discard();
+             return;
+         }
+-        boolean success = ready && !cancelled && SystemClock.elapsedRealtime() < deadline;
++        outcome = SystemClock.elapsedRealtime() >= deadline ? Outcome.TIMED_OUT : result;
++        boolean success = outcome == Outcome.READY && !cancelled;
+         if (!success) revoke();
+         try {
+             target.done(this, success);
+diff --git a/TMessagesProj/src/main/res/values/safegram_batch_share.xml b/TMessagesProj/src/main/res/values/safegram_batch_share.xml
+index 7aaeb31..da84c0d 100644
+--- a/TMessagesProj/src/main/res/values/safegram_batch_share.xml
++++ b/TMessagesProj/src/main/res/values/safegram_batch_share.xml
+@@ -6,4 +6,7 @@
+     <string name="SafeGramBatchHistoryInfo">Ordinary sharing opens the recipient picker. Importing history opens a separate confirmation before the file header is sent to Telegram.</string>
+     <string name="SafeGramBatchOrdinary">Share normally</string>
+     <string name="SafeGramBatchHistoryImport">Import…</string>
++    <string name="SafeGramShareReadBusy">Another attachment is still being prepared. Try again in a moment. Nothing was sent.</string>
++    <string name="SafeGramShareTimedOut">The file took too long to prepare. Try selecting a copy saved on this device. Nothing was sent.</string>
++    <string name="SafeGramShareUnreadable">Could not prepare the attachment. Check that the file is available and select it again. Nothing was sent.</string>
+ </resources>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_batch_share.xml b/TMessagesProj/src/main/res/values-ru/safegram_batch_share.xml
+index 5c1c6c1..bf7690e 100644
+--- a/TMessagesProj/src/main/res/values-ru/safegram_batch_share.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_batch_share.xml
+@@ -6,4 +6,7 @@
+     <string name="SafeGramBatchHistoryInfo">При обычной отправке откроется выбор получателя. Импорт истории откроет отдельное подтверждение перед отправкой начала файла в Telegram.</string>
+     <string name="SafeGramBatchOrdinary">К выбору чата</string>
+     <string name="SafeGramBatchHistoryImport">Импорт…</string>
++    <string name="SafeGramShareReadBusy">Другое вложение ещё готовится. Попробуйте чуть позже. Ничего не отправлено.</string>
++    <string name="SafeGramShareTimedOut">Не удалось подготовить файл вовремя. Попробуйте выбрать копию, сохранённую на устройстве. Ничего не отправлено.</string>
++    <string name="SafeGramShareUnreadable">Не удалось подготовить вложение. Проверьте, что файл доступен, и выберите его заново. Ничего не отправлено.</string>
+ </resources>
+diff --git a/Tools/safegram/batch-share-test/check.py b/Tools/safegram/batch-share-test/check.py
+index d7d9ba9..9cd3762 100644
+--- a/Tools/safegram/batch-share-test/check.py
++++ b/Tools/safegram/batch-share-test/check.py
+@@ -2,6 +2,8 @@
+ from pathlib import Path
+ import subprocess,sys,tempfile
+ root=Path(sys.argv[1]).resolve() if sys.argv[1:] else Path(__file__).resolve().parents[3]
++from feedback import check as check_feedback
++check_feedback(root)
+ ui=root/'TMessagesProj/src/main/java/org/telegram/ui'
+ stubs={
+  'android.net.Uri':'''public class Uri {public final String s,a,n; public Uri(String s,String a,String n){this.s=s;this.a=a;this.n=n;}
+diff --git a/Tools/safegram/batch-share-test/feedback.py b/Tools/safegram/batch-share-test/feedback.py
+new file mode 100644
+index 0000000..4f60901
+--- /dev/null
++++ b/Tools/safegram/batch-share-test/feedback.py
+@@ -0,0 +1,22 @@
++"""Check the localized resource bindings for ordinary external sharing."""
++import re
++import xml.etree.ElementTree as ET
++
++
++def check(root):
++    main = root / 'TMessagesProj/src/main'
++    activity = (main / 'java/org/telegram/ui/LaunchActivity.java').read_text()
++    expected = {
++        'SafePendingMedia.Outcome.BUSY': 'SafeGramShareReadBusy',
++        'SafePendingMedia.Outcome.TIMED_OUT': 'SafeGramShareTimedOut',
++        'SafeBatchShare.Status.BUSY': 'SafeGramShareReadBusy',
++        'SafeBatchShare.Status.TIMED_OUT': 'SafeGramBatchShareRetry',
++    }
++    for status, key in expected.items():
++        pattern = re.escape(status) + r'\)\s*\{?\s*label\s*=\s*R\.string\.' + key + r';'
++        assert re.search(pattern, activity), status
++    for language in ('values', 'values-ru'):
++        tree = ET.parse(main / 'res' / language / 'safegram_batch_share.xml')
++        for key in set(expected.values()) | {'SafeGramShareUnreadable', 'SafeGramBatchShareInvalid'}:
++            strings = tree.findall(f"./string[@name='{key}']")
++            assert len(strings) == 1 and (strings[0].text or '').strip(), (key, language)

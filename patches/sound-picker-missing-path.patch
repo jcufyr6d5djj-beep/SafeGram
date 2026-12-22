@@ -1,0 +1,41 @@
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertDocumentLayout.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAttachAlertDocumentLayout.java
+@@ -983,14 +983,26 @@
+                         MediaStore.Audio.Media.MIME_TYPE
+                 };
+                 try (Cursor cursor = ApplicationLoader.applicationContext.getContentResolver().query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, projection, MediaStore.Audio.Media.IS_MUSIC + " != 0", null, MediaStore.Audio.Media.DATE_ADDED + " DESC")) {
+-                    while (cursor.moveToNext()) {
+-                        File file = new File(cursor.getString(1));
++                    while (cursor != null && cursor.moveToNext()) {
++                        // Some provider rows have no filesystem path. The picker uses actual
++                        // file paths; skip just that row without losing later manual choices.
++                        String rawPath = cursor.getString(1);
++                        if (rawPath == null || rawPath.isEmpty()) continue;
++                        File file = new File(rawPath);
++                        if (!file.isAbsolute()) continue;
+                         long duration = cursor.getLong(2);
+                         long fileSize = cursor.getLong(3);
+                         String mimeType = cursor.getString(4);
+ 
+-                        if (duration > MessagesController.getInstance(UserConfig.selectedAccount).ringtoneDurationMax * 1000L || fileSize > MessagesController.getInstance(UserConfig.selectedAccount).ringtoneSizeMax || (!TextUtils.isEmpty(mimeType) && !("audio/mpeg".equals(mimeType) || !"audio/mpeg4".equals(mimeType)))) {
++                        if (duration > MessagesController.getInstance(UserConfig.selectedAccount).ringtoneDurationMax * 1000L || fileSize > MessagesController.getInstance(UserConfig.selectedAccount).ringtoneSizeMax) {
+                             continue;
++                        }
++                        if (!TextUtils.isEmpty(mimeType) && !RingtoneDataStore.ringtoneSupportedMimeType.contains(mimeType)) {
++                            // MediaStore can return a generic or alternate MIME; use the
++                            // same extension-based fallback as the explicit selection path.
++                            String ext = FileLoader.getFileExtension(file);
++                            String byExtension = ext == null ? null : MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
++                            if (!RingtoneDataStore.ringtoneSupportedMimeType.contains(byExtension)) continue;
+                         }
+                         
+                         ListItem item = new ListItem();
+@@ -999,7 +1011,7 @@
+                         String fname = file.getName();
+                         String[] sp = fname.split("\\.");
+                         item.ext = sp.length > 1 ? sp[sp.length - 1] : "?";
+-                        item.subtitle = AndroidUtilities.formatFileSize(file.length());
++                        item.subtitle = AndroidUtilities.formatFileSize(fileSize);
+                         fname = fname.toLowerCase();
+                         if (fname.endsWith(".jpg") || fname.endsWith(".png") || fname.endsWith(".gif") || fname.endsWith(".jpeg")) {
+                             item.thumb = file.getAbsolutePath();

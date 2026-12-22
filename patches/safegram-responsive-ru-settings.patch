@@ -1,0 +1,263 @@
+diff --git a/TMessagesProj/src/main/java/io/safegram/appearance/PalettePlaygroundActivity.kt b/TMessagesProj/src/main/java/io/safegram/appearance/PalettePlaygroundActivity.kt
+index 392e90b..4e48c3c 100644
+--- a/TMessagesProj/src/main/java/io/safegram/appearance/PalettePlaygroundActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/appearance/PalettePlaygroundActivity.kt
+@@ -390,9 +390,8 @@ class PalettePlaygroundActivity : BaseFragment() {
+             }
+         }
+ 
+-        private fun accentSwatches(): View = LinearLayout(context).apply {
+-            orientation = LinearLayout.HORIZONTAL
+-            for ((index, accent) in PaletteAccentSwatch.entries.withIndex()) {
++        private fun accentSwatches(): View = io.safegram.ui.ResponsiveActionRow(context, dp(6)).apply {
++            for (accent in PaletteAccentSwatch.entries) {
+                 val title = swatchName(accent)
+                 val swatch = button(context, title) {
+                     updatePalette(accent.withAccent(palette), nextRole = Role.ACCENT)
+@@ -406,9 +405,7 @@ class PalettePlaygroundActivity : BaseFragment() {
+                     setPaddingRelative(dp(4), dp(8), dp(4), dp(8))
+                     background = RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), rounded(accent.color, 14), null)
+                 }
+-                addView(swatch, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+-                    if (index > 0) marginStart = dp(6)
+-                })
++                addView(swatch)
+             }
+         }
+ 
+diff --git a/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramTextWorkshopActivity.kt b/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramTextWorkshopActivity.kt
+index 62a7618..16c9428 100644
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramTextWorkshopActivity.kt
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/draft/SafeGramTextWorkshopActivity.kt
+@@ -135,13 +135,13 @@ class SafeGramTextWorkshopActivity : BaseFragment() {
+         planCount = label(context, "").also { plan.addView(it) }
+         planRows = column(context).also { plan.addView(it, width()) }
+         appendButton = button(context, text(R.string.SafeGramWorkshopAdd)) { chooseAction() }.also { plan.addView(it) }
+-        val history = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
++        val history = io.safegram.ui.ResponsiveActionRow(context, dp(8f))
+         plan.addView(history, width())
+         undoButton = button(context, text(R.string.SafeGramWorkshopUndo)) { editPlan(model.undo()) }.also {
+-            history.addView(it, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(4f) })
++            history.addView(it)
+         }
+         redoButton = button(context, text(R.string.SafeGramWorkshopRedo)) { editPlan(model.redo()) }.also {
+-            history.addView(it, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginStart = dp(4f) })
++            history.addView(it)
+         }
+         clearButton = button(context, text(R.string.SafeGramWorkshopClearSteps)) { confirmClearSteps() }.also { plan.addView(it) }
+         if (Build.VERSION.SDK_INT >= 26) {
+diff --git a/TMessagesProj/src/main/java/io/safegram/ui/ResponsiveActionRow.java b/TMessagesProj/src/main/java/io/safegram/ui/ResponsiveActionRow.java
+new file mode 100644
+index 0000000..53ab71f
+--- /dev/null
++++ b/TMessagesProj/src/main/java/io/safegram/ui/ResponsiveActionRow.java
+@@ -0,0 +1,62 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.ui;
++
++import android.content.Context;
++import android.text.Layout;
++import android.text.method.TransformationMethod;
++import android.view.View;
++import android.widget.LinearLayout;
++import android.widget.TextView;
++
++/** Buttons stay attached and keep focus as the row changes between equal columns and a stack. */
++public final class ResponsiveActionRow extends LinearLayout {
++    private final int gapPx;
++
++    public ResponsiveActionRow(Context context, int gapPx) {
++        super(context);
++        this.gapPx = Math.max(0, gapPx);
++    }
++
++    @Override
++    protected void onMeasure(int widthSpec, int heightSpec) {
++        int count = 0;
++        int widest = 0;
++        for (int i = 0; i < getChildCount(); i++) {
++            View view = getChildAt(i);
++            if (view.getVisibility() == GONE) continue;
++            count++;
++            if (!(view instanceof TextView)) continue;
++            TextView button = (TextView) view;
++            CharSequence title = button.getText();
++            TransformationMethod transform = button.getTransformationMethod();
++            if (transform != null) {
++                CharSequence rendered = transform.getTransformation(title, button);
++                if (rendered != null) title = rendered;
++            }
++            int content = (int) Math.ceil(Layout.getDesiredWidth(title, button.getPaint()));
++            int needed = button.getCompoundPaddingLeft() + content + button.getCompoundPaddingRight();
++            widest = Math.max(widest, Math.max(needed, Math.max(button.getMinimumWidth(), button.getMinWidth())));
++        }
++        int available = MeasureSpec.getSize(widthSpec) - getPaddingLeft() - getPaddingRight();
++        boolean stack = count > 1 && MeasureSpec.getMode(widthSpec) != MeasureSpec.UNSPECIFIED
++                && (long) count * widest + (long) (count - 1) * gapPx > available;
++        int orientation = stack ? VERTICAL : HORIZONTAL;
++        if (getOrientation() != orientation) setOrientation(orientation);
++
++        int seen = 0;
++        for (int i = 0; i < getChildCount(); i++) {
++            View view = getChildAt(i);
++            if (view.getVisibility() == GONE) continue;
++            LayoutParams lp = (LayoutParams) view.getLayoutParams();
++            lp.width = stack ? LayoutParams.MATCH_PARENT : 0;
++            lp.height = LayoutParams.WRAP_CONTENT;
++            lp.weight = stack ? 0f : 1f;
++            lp.setMarginStart(!stack && seen > 0 ? gapPx : 0);
++            lp.setMarginEnd(0);
++            lp.topMargin = stack && seen > 0 ? gapPx : 0;
++            lp.resolveLayoutDirection(getLayoutDirection());
++            seen++;
++        }
++        super.onMeasure(widthSpec, heightSpec);
++    }
++}
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram.xml b/TMessagesProj/src/main/res/values-ru/safegram.xml
+index ca00070..39c60d0 100644
+--- a/TMessagesProj/src/main/res/values-ru/safegram.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram.xml
+@@ -122,16 +122,16 @@
+     <string name="SafeGramPluginSaveOnly">Сохранить копию</string>
+     <string name="SafeGramPluginSaveDetails">Можно сохранить обычную копию в «Загрузки» без установки. Файл не получит разрешений.</string>
+     <string name="SafeGramPluginSaveUnavailable">Это вложение нельзя сохранить из текущего чата.</string>
+-    <string name="SafeGramHookLabelContacts">Contacts</string>
+-    <string name="SafeGramHookHintContacts">Use search to find someone by username.</string>
+-    <string name="SafeGramHookLabelPrivacy">Privacy</string>
+-    <string name="SafeGramHookHintPrivacy">Choose who can see your phone number here.</string>
+-    <string name="SafeGramHookLabelNotifications">Notifications</string>
+-    <string name="SafeGramHookHintNotifications">Set notification sounds separately for chats, groups, and channels.</string>
+-    <string name="SafeGramHookLabelData">Data and storage</string>
+-    <string name="SafeGramHookHintData">Adjust automatic downloads to save mobile data.</string>
+-    <string name="SafeGramHookLabelLanguage">Language</string>
+-    <string name="SafeGramHookHintLanguage">Change the SafeGram language without changing your phone language.</string>
++    <string name="SafeGramHookLabelContacts">Контакты</string>
++    <string name="SafeGramHookHintContacts">Чтобы найти человека по имени пользователя, воспользуйся поиском.</string>
++    <string name="SafeGramHookLabelPrivacy">Конфиденциальность</string>
++    <string name="SafeGramHookHintPrivacy">Здесь можно выбрать, кто видит твой номер телефона.</string>
++    <string name="SafeGramHookLabelNotifications">Уведомления</string>
++    <string name="SafeGramHookHintNotifications">Звуки уведомлений можно настроить отдельно для личных чатов, групп и каналов.</string>
++    <string name="SafeGramHookLabelData">Данные и память</string>
++    <string name="SafeGramHookHintData">Настрой автозагрузку файлов, чтобы экономить мобильный трафик.</string>
++    <string name="SafeGramHookLabelLanguage">Язык</string>
++    <string name="SafeGramHookHintLanguage">Язык SafeGram можно изменить отдельно от языка телефона.</string>
+     <string name="SafeGramScreenLabelArchiveSettingsActivity">Архив</string>
+     <string name="SafeGramScreenHintArchiveSettingsActivity">Здесь настраивается, какие чаты остаются в архиве.</string>
+     <string name="SafeGramScreenLabelArchivedStickersActivity">Архив стикеров</string>
+diff --git a/Tools/safegram/responsive-actions-test/ResponsiveActionTest.java b/Tools/safegram/responsive-actions-test/ResponsiveActionTest.java
+new file mode 100644
+index 0000000..f304703
+--- /dev/null
++++ b/Tools/safegram/responsive-actions-test/ResponsiveActionTest.java
+@@ -0,0 +1,40 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package io.safegram.ui;
++
++import java.awt.Font;
++import java.io.File;
++import android.content.Context;
++import android.view.View;
++import android.widget.LinearLayout;
++import android.widget.TextView;
++
++public class ResponsiveActionTest {
++    static int checks;
++    static void yes(boolean value){if(!value)throw new AssertionError("check #"+(checks+1));checks++;}
++    static LinearLayout.LayoutParams lp(View view){return (LinearLayout.LayoutParams)view.getLayoutParams();}
++    static ResponsiveActionRow row(String[] labels,Font font,int pad,int gap){
++        ResponsiveActionRow r=new ResponsiveActionRow(new Context(),gap);
++        for(String s:labels)r.addView(new TextView(s,font,pad));
++        return r;
++    }
++    public static void main(String[] args)throws Exception{
++        Font base=args[0].isEmpty()?new Font("Dialog",Font.PLAIN,16):Font.createFont(Font.TRUETYPE_FONT,new File(args[0]));
++        String[] changes={args[1],args[2]}, swatches={args[3],args[4],args[5]};
++        ResponsiveActionRow edit=row(changes,base.deriveFont(16f),12,8);
++        View first=edit.getChildAt(0), second=edit.getChildAt(1);
++        // Workshop body has 14dp sides, inner card 15dp sides.
++        edit.measure(320-2*14-2*15);yes(edit.getOrientation()==LinearLayout.VERTICAL);
++        yes(lp(first).width==-1 && lp(second).topMargin==8 && lp(second).start==0);
++        edit.measure(480-2*14-2*15);yes(edit.getOrientation()==LinearLayout.HORIZONTAL);
++        yes(edit.getChildAt(0)==first && edit.getChildAt(1)==second); // no reinflation on resize
++        yes(lp(first).weight==1f && lp(second).start==8 && lp(second).topMargin==0);
++        edit.direction=1;edit.measure(480-2*14-2*15);yes(lp(second).leftMargin==0 && lp(second).rightMargin==8);
++        second.visibility=View.GONE;edit.measure(144);yes(edit.getOrientation()==LinearLayout.HORIZONTAL);
++        // Palette body has 16dp sides; keep three named colors in one row when they really fit.
++        ResponsiveActionRow colors=row(swatches,base.deriveFont(15f),4,6);
++        colors.measure(320-2*16);yes(colors.getOrientation()==LinearLayout.HORIZONTAL);yes(lp(colors.getChildAt(2)).start==6);
++        ResponsiveActionRow bigger=row(swatches,base.deriveFont(30f),4,6);
++        bigger.measure(320-2*16);yes(bigger.getOrientation()==LinearLayout.VERTICAL);yes(lp(bigger.getChildAt(2)).topMargin==6);
++        System.out.println(checks+" host geometry checks passed; font="+base.getFamily()+" (not Android rendering)");
++    }
++}
+diff --git a/Tools/safegram/responsive-actions-test/check.py b/Tools/safegram/responsive-actions-test/check.py
+new file mode 100644
+index 0000000..eb45ba9
+--- /dev/null
++++ b/Tools/safegram/responsive-actions-test/check.py
+@@ -0,0 +1,64 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-3.0-or-later
++"""Host source/XML/layout checks. Optional second argument: path to a system Roboto font."""
++from pathlib import Path
++import re, subprocess, sys, tempfile
++import xml.etree.ElementTree as ET
++here=Path(__file__).resolve().parent
++root=Path(sys.argv[1]).resolve() if sys.argv[1:] else here.parents[2]
++main=root/'TMessagesProj/src/main'
++def catalog(qualifier):
++    result={}
++    for file in (main/'res'/qualifier).glob('*safegram*.xml'):
++        for elem in ET.parse(file).getroot():
++            if elem.tag=='string':
++                key=elem.attrib['name']
++                assert key not in result, key
++                result[key]=''.join(elem.itertext())
++    return result
++base,ru=catalog('values'),catalog('values-ru')
++assert base.keys()==ru.keys()
++def fields(value):
++    return sorted(re.findall(r'%(?:\d+\$)?[-+,0# (]*\d*(?:\.\d+)?[sdfeEgGxXcbB]',value.replace('%%','')))
++for key in ru: assert fields(base[key])==fields(ru[key]),key
++for key in ('Contacts','Privacy','Notifications','Data','Language'):
++    for role in ('Label','Hint'):
++        value=ru['SafeGramHook'+role+key]
++        assert re.search('[А-Яа-яЁё]',value),key
++source=main/'java/io/safegram'
++work=(source/'plugins/draft/SafeGramTextWorkshopActivity.kt').read_text()
++palette=(source/'appearance/PalettePlaygroundActivity.kt').read_text()
++assert 'ResponsiveActionRow(context, dp(8f))' in work and 'ResponsiveActionRow(context, dp(6))' in palette
++assert 'setPaddingRelative(dp(14f), dp(12f), dp(14f), dp(24f))' in work
++assert 'setPaddingRelative(dp(15f), dp(12f), dp(15f), dp(12f))' in work
++assert 'body.setPaddingRelative(dp(16), dp(14), dp(16), dp(26))' in palette
++stubs={
++'android.content.Context':'public class Context{}',
++'android.view.View':'''public class View {public static final int GONE=8;public int visibility, direction; public Object lp;public int getVisibility(){return visibility;}
++ public int getLayoutDirection(){return direction;}public Object getLayoutParams(){return lp;}public int getMinimumWidth(){return 0;}
++ public static class MeasureSpec {public static final int UNSPECIFIED=0;public static int getSize(int s){return s&0x3fffffff;}public static int getMode(int s){return s>>>30;}}}''',
++'android.text.TextPaint':'''public class TextPaint {public java.awt.Font font;public TextPaint(java.awt.Font f){font=f;}}''',
++'android.text.Layout':'''public class Layout {public static float getDesiredWidth(CharSequence title,TextPaint p){
++ return (float)p.font.getStringBounds(title.toString(), new java.awt.font.FontRenderContext(null,true,true)).getWidth();}}''',
++'android.text.method.TransformationMethod':'''public interface TransformationMethod {CharSequence getTransformation(CharSequence s,android.view.View v);}''',
++'android.widget.TextView':'''public class TextView extends android.view.View {public final String title;public final android.text.TextPaint paint;public final int padding;
++ public TextView(String s,java.awt.Font f,int pad){title=s;paint=new android.text.TextPaint(f);padding=pad;}
++ public CharSequence getText(){return title;}public android.text.TextPaint getPaint(){return paint;}public int getCompoundPaddingLeft(){return padding;}
++ public int getCompoundPaddingRight(){return padding;}public int getMinWidth(){return 0;}public android.text.method.TransformationMethod getTransformationMethod(){return null;}}''',
++'android.widget.LinearLayout':'''public class LinearLayout extends android.view.View {public static final int VERTICAL=1,HORIZONTAL=0;int orientation=0;
++ public static class LayoutParams{public static final int MATCH_PARENT=-1,WRAP_CONTENT=-2;public int width,height,start,end,leftMargin,rightMargin,topMargin;public float weight;
++ public void setMarginStart(int x){start=x;}public void setMarginEnd(int x){end=x;}public void resolveLayoutDirection(int d){leftMargin=d==1?end:start;rightMargin=d==1?start:end;}}
++ final java.util.List<android.view.View> kids=new java.util.ArrayList<>();
++ public LinearLayout(android.content.Context c){}public void addView(android.view.View v){kids.add(v);v.lp=new LayoutParams();}
++ public int getChildCount(){return kids.size();}public android.view.View getChildAt(int i){return kids.get(i);}public int getPaddingLeft(){return 0;}public int getPaddingRight(){return 0;}
++ public int getOrientation(){return orientation;}public void setOrientation(int x){orientation=x;}protected void onMeasure(int w,int h){} public void measure(int w){onMeasure(0x40000000|w,0);}}'''}
++keys=['SafeGramWorkshopUndo','SafeGramWorkshopRedo','sg_palette_swatch_blue','sg_palette_swatch_teal','sg_palette_swatch_violet']
++with tempfile.TemporaryDirectory() as wd:
++    tmp=Path(wd);out=tmp/'classes';out.mkdir()
++    for q,src in stubs.items():
++        path=tmp/(q.replace('.','/')+'.java');path.parent.mkdir(parents=True,exist_ok=True);path.write_text('package '+q.rsplit('.',1)[0]+';\n'+src)
++    subprocess.run(['java','-m','jdk.compiler/com.sun.tools.javac.Main','-d',str(out),*map(str,tmp.rglob('*.java')),
++        str(source/'ui/ResponsiveActionRow.java'),str(here/'ResponsiveActionTest.java')],check=True)
++    subprocess.run(['java','-Djava.awt.headless=true','-cp',str(out),'io.safegram.ui.ResponsiveActionTest',
++                    sys.argv[2] if len(sys.argv)>2 else '', *[ru[k] for k in keys]],check=True)
++print(f"{len(ru)} SafeGram string keys match across default/Russian; format signatures match.")

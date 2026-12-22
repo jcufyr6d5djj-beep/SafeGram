@@ -1,0 +1,84 @@
+--- a/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
++++ b/TMessagesProj/src/lite/java/com/exteragram/messenger/plugins/ui/PluginsActivity.kt
+@@ -176,9 +176,13 @@
+         items.add(UItem.asHeader(safeString(R.string.SafeGramCenterSafetyTools)))
+         items.add(uButton(PreferenceItem.BATCH_PREFLIGHT, safeString(R.string.SafeGramBatchTitle), R.drawable.outline_shield_check))
+         items.add(uButton(PreferenceItem.PACK_PRIVACY, safeString(R.string.SafeGramPackPrivacyTitle), R.drawable.outline_shield_check))
+-        items.add(uButton(PreferenceItem.INVENTORY, safeString(R.string.SafeGramCheckPlugins),
+-            R.drawable.outline_shield_check, subtext = safeString(if (inventoryBusy)
+-                R.string.SafeGramAuditReading else R.string.SafeGramAuditLocalOnly)))
++        if (Build.VERSION.SDK_INT >= 28) {
++            items.add(uButton(PreferenceItem.INVENTORY, safeString(R.string.SafeGramCheckPlugins),
++                R.drawable.outline_shield_check, subtext = safeString(if (inventoryBusy)
++                    R.string.SafeGramAuditReading else R.string.SafeGramAuditLocalOnly)))
++        } else {
++            items.add(UItem.asShadow(safeString(R.string.SafeGramAuditUnsupported)))
++        }
+         items.add(uButton(PreferenceItem.CATALOG, safeString(R.string.SafeGramCatalogTitle), R.drawable.outline_shield_check))
+         items.add(uButton(PreferenceItem.EXPLORER, safeString(R.string.SafeGramExplorerTitle), R.drawable.outline_shield_check))
+         items.add(uButton(PreferenceItem.PLUGIN_PROVENANCE, safeString(R.string.SafeGramPluginReceiptTitle), R.drawable.outline_shield_check))
+@@ -610,7 +614,7 @@
+         val visit = inventoryScreenVisit
+         inventoryBusy = true
+         listView.adapter?.update(false)
+-        Utilities.globalQueue.postRunnable {
++        val work = Runnable {
+             val result = try { SafePluginInventory.inspect(File(app.filesDir, "plugins").toPath()) }
+                 catch (_: RuntimeException) { null }
+             val applied = try { app.getSharedPreferences("safegram_visual", 0).getInt("style", -1) }
+@@ -640,6 +644,16 @@
+                 panel.section(safeString(R.string.SafeGramAuditSavedStyle), safeString(visual))
+                 panel.section(safeString(R.string.SafeGramAuditLimits), safeString(R.string.SafeGramAuditScope))
+                 panel.show(null, null, null)
++            }
++        }
++        // A stopped DispatchQueue reports false; its completion callback will never arrive.
++        val queued = try { Utilities.globalQueue.postRunnable(work) } catch (_: RuntimeException) { false }
++        if (!queued) {
++            inventoryBusy = false
++            if (!owner.isCurrent()) return
++            listView.adapter?.update(false)
++            if (owner.mayPresent() && BulletinFactory.canShowBulletin(this)) {
++                BulletinFactory.of(this).createSimpleBulletin(R.raw.error, safeString(R.string.SafeGramAuditNotQueued)).show()
+             }
+         }
+     }
+--- a/TMessagesProj/src/main/res/values/safegram.xml
++++ b/TMessagesProj/src/main/res/values/safegram.xml
+@@ -296,4 +296,6 @@
+     <string name="SafeGramAuditSavedStyle">Saved appearance</string>
+     <string name="SafeGramAuditLimits">Scope of this check</string>
+     <string name="SafeGramAuditStatus">Check status</string>
++    <string name="SafeGramAuditNotQueued">The check did not start. No files were checked. Try again.</string>
++    <string name="SafeGramAuditUnsupported">Local plugin file checks require Android 9 or later.</string>
+ </resources>
+--- a/TMessagesProj/src/main/res/values-ru/safegram.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram.xml
+@@ -296,4 +296,6 @@
+     <string name="SafeGramAuditSavedStyle">Сохранённое оформление</string>
+     <string name="SafeGramAuditLimits">Что проверялось</string>
+     <string name="SafeGramAuditStatus">Статус проверки</string>
++    <string name="SafeGramAuditNotQueued">Проверка не началась. Файлы не проверены. Попробуйте ещё раз.</string>
++    <string name="SafeGramAuditUnsupported">Проверка файлов плагинов доступна на Android 9 и новее.</string>
+ </resources>
+--- a/Tools/safegram/plugin-inventory-ui-test/check.py
++++ b/Tools/safegram/plugin-inventory-ui-test/check.py
+@@ -17,10 +17,17 @@
+ assert 'result == null -> R.string.SafeGramAuditUnavailable' in s and 'if (result != null)' in s
+ assert 'result.incomplete -> R.string.SafeGramAuditPartial' in s
+ assert 'applied == null -> R.string.SafeGramAuditVisualUnreadable' in s
++# A rejected queue cannot run the posted callback; the manager must restore the row immediately.
++failed_enqueue = s.split('if (!queued) {', 1)[1]
++assert 'val queued = try { Utilities.globalQueue.postRunnable(work) }' in s
++assert failed_enqueue.index('inventoryBusy = false') < failed_enqueue.index('listView.adapter?.update(false)')
++assert 'R.string.SafeGramAuditNotQueued' in failed_enqueue and 'owner.mayPresent()' in failed_enqueue
++assert 'if (Build.VERSION.SDK_INT >= 28) {\n            items.add(uButton(PreferenceItem.INVENTORY' in host
++assert 'items.add(UItem.asShadow(safeString(R.string.SafeGramAuditUnsupported)))' in host
+ for lang in ('values','values-ru'):
+     xml = ET.parse(root / 'main/res' / lang / 'safegram.xml')
+     labels = {node.attrib['name']: node.text for node in xml.findall('string')}
+-    for key in set(re.findall(r'R\.string\.(SafeGramAudit\w+)',s)) | {'SafeGramAuditReading','SafeGramAuditLocalOnly'}:
++    for key in set(re.findall(r'R\.string\.(SafeGramAudit\w+)',s)) | {'SafeGramAuditReading','SafeGramAuditLocalOnly','SafeGramAuditUnsupported'}:
+         assert labels.get(key), key
+     assert sorted(re.findall(r'%[1-4]\$d',labels['SafeGramAuditSummary'])) == ['%1$d','%2$d','%3$d','%4$d']
+     assert 'block' not in labels['SafeGramAuditSummary'].lower() and 'блок' not in labels['SafeGramAuditSummary'].lower()

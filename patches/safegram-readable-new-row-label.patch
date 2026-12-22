@@ -1,0 +1,56 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java
+--- a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java
+@@ -1501,6 +1501,25 @@
+             return androidx.core.graphics.ColorUtils.calculateContrast(Color.WHITE, surface) >= 4.5 ? Color.WHITE : Color.BLACK;
+         }
+ 
++        // TextCell stores its decorative "NEW" chip over a single literal placeholder.
++        // In a scalable settings row use actual localized text, so it scales with the title,
++        // inherits its contrast, and is also meaningful when converted to a spoken label.
++        private static CharSequence readableSettingsTitle(CharSequence original) {
++            if (!(original instanceof Spanned) || original.length() == 0) return original;
++            final Spanned styled = (Spanned) original;
++            final int end = styled.length();
++            final FilterCreateActivity.NewSpan[] chips = styled.getSpans(end - 1, end, FilterCreateActivity.NewSpan.class);
++            if (chips.length != 1 || styled.getSpanStart(chips[0]) != end - 1
++                    || styled.getSpanEnd(chips[0]) != end || styled.charAt(end - 1) != 'd') return original;
++            final String label = io.safegram.SafeGramStrings.text(R.string.sg_settings_row_new);
++            final SpannableStringBuilder result = new SpannableStringBuilder(styled);
++            result.removeSpan(chips[0]);
++            result.replace(end - 1, end, label);
++            result.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD), end - 1,
++                    result.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
++            return result;
++        }
++
+         private static String rowLabel(CharSequence title, CharSequence subtitle, CharSequence value) {
+             final StringBuilder out = new StringBuilder();
+             for (CharSequence part : new CharSequence[]{title, subtitle, value}) {
+@@ -1524,7 +1543,7 @@
+ 
+             iconBackground.setColor(iconColorTop, iconColorBottom);
+             iconView.setImageResource(icon);
+-            titleView.setText(title);
++            titleView.setText(readableSettingsTitle(title));
+             final boolean hasSubtitle = !TextUtils.isEmpty(subtitle);
+             subtitleView.setVisibility(hasSubtitle ? View.VISIBLE : View.GONE);
+             setMinimumHeight(dp(hasSubtitle ? 60 : mini ? 48 : 50));
+diff --git a/TMessagesProj/src/main/res/values/safegram_settings_home.xml b/TMessagesProj/src/main/res/values/safegram_settings_home.xml
+--- a/TMessagesProj/src/main/res/values/safegram_settings_home.xml
++++ b/TMessagesProj/src/main/res/values/safegram_settings_home.xml
+@@ -3,4 +3,5 @@
+     <string name="sg_settings_home_all_sections_summary">Show the additional sections hidden on Settings home.</string>
+     <string name="sg_settings_home_collapse_sections">Collapse additional sections</string>
+     <string name="sg_settings_home_additional_heading">Additional sections</string>
++    <string name="sg_settings_row_new">New</string>
+ </resources>
+diff --git a/TMessagesProj/src/main/res/values-ru/safegram_settings_home.xml b/TMessagesProj/src/main/res/values-ru/safegram_settings_home.xml
+--- a/TMessagesProj/src/main/res/values-ru/safegram_settings_home.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_settings_home.xml
+@@ -3,4 +3,5 @@
+     <string name="sg_settings_home_all_sections_summary">Показать дополнительные разделы, скрытые на главной странице настроек.</string>
+     <string name="sg_settings_home_collapse_sections">Свернуть дополнительные разделы</string>
+     <string name="sg_settings_home_additional_heading">Дополнительные разделы</string>
++    <string name="sg_settings_row_new">Новое</string>
+ </resources>
