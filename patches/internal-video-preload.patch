@@ -1,0 +1,34 @@
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/FileLoadOperation.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/FileLoadOperation.java
+@@ -850,6 +850,16 @@
+         });
+     }
+ 
++    // Preload fragments contain video data. Their filename is generated above from numeric
++    // Telegram IDs; keep these regenerable fragments in a per-account internal cache namespace.
++    static File privateVideoPreload(File cache, int account, String generatedName) {
++        if (cache == null || account < 0 || generatedName == null
++                || !generatedName.matches("-?[0-9]+_-?[0-9]+_64\\.preload")) {
++            return null;
++        }
++        return new File(cache, "sg_video_" + account + "_" + generatedName);
++    }
++
+     public boolean start() {
+         return start(stream, streamOffset, streamPriority);
+     }
+@@ -1110,7 +1120,13 @@
+ 
+             boolean[] preloaded = new boolean[]{false};
+             if (supportsPreloading && fileNamePreload != null) {
+-                cacheFilePreload = new File(tempPath, fileNamePreload);
++                cacheFilePreload = privateVideoPreload(FileLoader.getInternalCacheDir(), currentAccount, fileNamePreload);
++                if (cacheFilePreload == null && isPreloadVideoOperation) {
++                    onFail(true, 0);
++                    return false;
++                }
++            }
++            if (cacheFilePreload != null) {
+                 boolean closeStream = false;
+                 try {
+                     preloadStream = new RandomAccessFile(cacheFilePreload, "rws");
