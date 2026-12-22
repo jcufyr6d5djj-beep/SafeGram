@@ -446,6 +446,14 @@ git -C "$dest" apply --check "$kit/patches/safegram-release-defaults.patch"
 git -C "$dest" apply "$kit/patches/safegram-release-defaults.patch"
 git -C "$dest" apply --check "$kit/patches/safegram-defer-document-copy.patch"
 git -C "$dest" apply "$kit/patches/safegram-defer-document-copy.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-private-call-components.patch"
+git -C "$dest" apply "$kit/patches/safegram-private-call-components.patch"
+git -C "$dest" apply --check "$kit/patches/safegram-hook-consent-migration.patch"
+git -C "$dest" apply "$kit/patches/safegram-hook-consent-migration.patch"
+git -C "$dest" apply --check "$kit/patches/weather-permission-locale.patch"
+git -C "$dest" apply "$kit/patches/weather-permission-locale.patch"
+git -C "$dest" apply --check "$kit/patches/quality-cache-and-auto-gallery.patch"
+git -C "$dest" apply "$kit/patches/quality-cache-and-auto-gallery.patch"
 # Built-in Kotlin can discover the existing full Java tree even after AGP is
 # pointed elsewhere. Remove the old plugin implementation from the reconstructed
 # checkout before installing only the shim plus SafeGram's guarded UI there.

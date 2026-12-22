@@ -22,6 +22,16 @@ VARIANT = f"""<manifest xmlns:android="http://schemas.android.com/apk/res/androi
     <service android:name="{WORKER}" android:isolatedProcess="true" android:exported="false" android:process=":safegram_plugin" />
     <service android:name="{PARSER}" android:isolatedProcess="true" android:exported="false" android:process=":safegram_visual_parser" />
     <service android:name="{CHECKER}" android:exported="false" />
+    <activity android:name="org.telegram.ui.VoIPPermissionActivity" android:exported="false" />
+    <activity android:name="org.telegram.ui.VoIPFeedbackActivity" android:exported="false" />
+    <receiver android:name="org.telegram.messenger.CallReceiver" android:exported="false" />
+    <receiver android:name="org.telegram.messenger.voip.VoIPActionsReceiver" android:exported="false" />
+    <receiver android:name="org.telegram.messenger.voip.VoIPMediaButtonReceiver" android:exported="false" />
+    <service android:name="org.telegram.messenger.voip.VoIPService" android:exported="false" />
+    <service android:name="org.telegram.messenger.voip.TelegramConnectionService" android:exported="true"
+        android:permission="android.permission.BIND_TELECOM_CONNECTION_SERVICE">
+      <intent-filter><action android:name="android.telecom.ConnectionService" /></intent-filter>
+    </service>
   </application>
 </manifest>"""
 CONFIG = f"""package example;
@@ -69,6 +79,40 @@ class ReleaseDeclarationsTest(unittest.TestCase):
                 self.reject("check_manifest", self.tree)
                 self.app.remove(node)
         self.assertEqual(CHECK["check_manifest"](self.tree), PACKAGE)
+
+    def test_call_endpoints_require_explicit_privacy(self):
+        for node in self.app:
+            if node.get(ANDROID + "name") not in CHECK["PRIVATE_CALL_COMPONENTS"]:
+                continue
+            with self.subTest(tag=node.tag, name=node.get(ANDROID + "name")):
+                node.set(ANDROID + "exported", "true")
+                self.reject("check_manifest", self.tree)
+                node.attrib.pop(ANDROID + "exported")
+                self.reject("check_manifest", self.tree)
+                node.set(ANDROID + "exported", "false")
+
+    def test_explicit_activity_alias_cannot_reexport_internal_screen(self):
+        alias = ET.SubElement(self.app, "activity-alias", {
+            ANDROID + "name": ".CallScreenAlias", ANDROID + "exported": "false",
+            ANDROID + "targetActivity": "org.telegram.ui.VoIPFeedbackActivity"})
+        self.assertEqual(CHECK["check_manifest"](self.tree), PACKAGE)
+        alias.set(ANDROID + "exported", "true")
+        self.reject("check_manifest", self.tree)
+
+    def test_platform_telecom_contract(self):
+        service = self.service(CHECK["TELECOM_SERVICE"])
+        for attr, wrong in (("permission", ""), ("permission", "example.permission.OTHER"), ("exported", "false")):
+            with self.subTest(attribute=attr):
+                previous = service.get(ANDROID + attr)
+                service.set(ANDROID + attr, wrong)
+                self.reject("check_manifest", self.tree)
+                service.set(ANDROID + attr, previous)
+        service.remove(service.find("intent-filter"))
+        self.reject("check_manifest", self.tree)
+
+    def test_missing_call_component_fails(self):
+        self.app.remove(self.service("org.telegram.messenger.voip.VoIPService"))
+        self.reject("check_manifest", self.tree)
 
     def test_distributed_debug_defaults(self):
         self.app.set(ANDROID + "testOnly", "true")

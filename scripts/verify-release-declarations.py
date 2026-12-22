@@ -19,6 +19,16 @@ PRIVATE_WORKERS = {
     "io.safegram.plugins.PluginWorker": ":safegram_plugin",
     "io.safegram.plugins.SafeVisualPluginService": ":safegram_visual_parser",
 }
+PRIVATE_CALL_COMPONENTS = {
+    "org.telegram.ui.VoIPPermissionActivity": "activity",
+    "org.telegram.ui.VoIPFeedbackActivity": "activity",
+    "org.telegram.messenger.CallReceiver": "receiver",
+    "org.telegram.messenger.voip.VoIPActionsReceiver": "receiver",
+    "org.telegram.messenger.voip.VoIPMediaButtonReceiver": "receiver",
+    "org.telegram.messenger.voip.VoIPService": "service",
+}
+TELECOM_SERVICE = "org.telegram.messenger.voip.TelegramConnectionService"
+TELECOM_PERMISSION = "android.permission.BIND_TELECOM_CONNECTION_SERVICE"
 BUNDLED_CHECKER = "io.safegram.runner.CheckService"
 RETIRED = {"FilesMigrationService", "HookInitProvider", "PluginAnalyzerService",
            "PluginWorker$Client"}
@@ -88,6 +98,7 @@ def check_manifest(tree):
     processes |= {package + suffix for suffix in processes}
     components = {"service", "provider", "activity", "activity-alias", "receiver"}
     by_name = {}
+    call_components = set()
     for component in app:
         if component.tag not in components:
             continue
@@ -95,6 +106,27 @@ def check_manifest(tree):
         name = resolved_name(raw_name, package)
         leaf = name.rsplit(".", 1)[-1]
         require(leaf not in RETIRED, "A retired migration or plugin component is present.")
+        # Check the actual merged names, including activity aliases supplied by overlays.
+        if component.tag == "activity-alias":
+            target = resolved_name(component.get(ANDROID + "targetActivity", ""), package)
+            if target in PRIVATE_CALL_COMPONENTS:
+                require(component.get(ANDROID + "exported") == "false",
+                        "An alias exposes a private call screen.")
+        if name in PRIVATE_CALL_COMPONENTS or name == TELECOM_SERVICE:
+            require(name not in call_components and component.get(TOOLS + "node") is None,
+                    "A call component is duplicated or carries a merge directive.")
+            call_components.add(name)
+            if name == TELECOM_SERVICE:
+                require(component.tag == "service" and component.get(ANDROID + "exported") == "true"
+                        and component.get(ANDROID + "permission") == TELECOM_PERMISSION,
+                        "Android Telecom must retain its platform binding permission.")
+                require(any(action.get(ANDROID + "name") == "android.telecom.ConnectionService"
+                            for action in component.findall("./intent-filter/action")),
+                        "The Android Telecom service must retain its platform binding action.")
+            else:
+                require(component.tag == PRIVATE_CALL_COMPONENTS[name]
+                        and component.get(ANDROID + "exported") == "false",
+                        "Internal call components must be explicitly private.")
         if component.get(ANDROID + "process") in processes:
             require(name in PRIVATE_WORKERS and component.tag == "service",
                     "An unexpected component shares a plugin worker process.")
@@ -104,6 +136,8 @@ def check_manifest(tree):
             require(component.get(ANDROID + "exported") == "false", "Plugin services must be explicitly private.")
             require(component.find("./intent-filter") is None, "Plugin services must not be implicit intent targets.")
             by_name[name] = component
+    require(call_components == set(PRIVATE_CALL_COMPONENTS) | {TELECOM_SERVICE},
+            "An expected call component is missing or renamed.")
     require(set(by_name) == set(PRIVATE_WORKERS) | {BUNDLED_CHECKER}, "An expected plugin service is missing.")
     for name, process in PRIVATE_WORKERS.items():
         service = by_name[name]

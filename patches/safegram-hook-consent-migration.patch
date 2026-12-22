@@ -1,0 +1,123 @@
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeGrantStorageReport.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeGrantStorageReport.java
+@@ -62,6 +62,8 @@
+         else if (value instanceof Integer) {
+             mask = (Integer) value;
+             if ((mask & ~LEGACY_HOOK_MASK) != 0) return Field.UNKNOWN;
++            // Match effective grants: a legacy declaration survives; auto-enabled int bits do not.
++            if (ENABLED.equals(key)) return Field.EMPTY;
+         } else return Field.CORRUPT;
+         return (mask & ~SafeHookPolicy.ALL) == 0 ? new Field(Health.VALID, mask) : Field.UNKNOWN;
+     }
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/SafeHookUi.java
+@@ -24,8 +24,13 @@
+         try {
+             return prefs(context).getLong(key, 0L);
+         } catch (ClassCastException oldFormat) {
+-            try { return prefs(context).getInt(key, 0) & 0xFFFL; }
+-            catch (ClassCastException invalid) { return 0L; }
++            // Historical int grants could be assigned automatically at import. Recover only
++            // the declaration. Explicit approval in this version writes a fresh long value.
++            if (!"configured".equals(key)) return 0L;
++            try {
++                int old = prefs(context).getInt(key, 0);
++                return (old & ~0xFFF) == 0 ? old : 0L;
++            } catch (ClassCastException invalid) { return 0L; }
+         }
+     }
+ 
+--- a/TMessagesProj/src/main/java/io/safegram/plugins/PluginLauncher.java
++++ b/TMessagesProj/src/main/java/io/safegram/plugins/PluginLauncher.java
+@@ -75,8 +75,9 @@
+         }
+         prompt.section(text(R.string.SafeGramImportReviewFindings), text(extera
+                 ? R.string.SafeGramExteraWarning : R.string.SafeGramRunIsolatedWarning));
+-        prompt.section(text(R.string.SafeGramImportReviewFile),
+-                SafeGramStrings.format(R.string.SafeGramRunFile, program.name, program.fingerprint));
++        // Keep the provider's label physically separate from the app-computed digest.
++        prompt.section(text(R.string.SafeGramImportReviewFile), program.name);
++        prompt.section(text(R.string.SafeGramImportReviewDigest), program.fingerprint);
+         prompt.section(text(R.string.SafeGramImportReviewStatus), text(save == null
+                 ? R.string.SafeGramReviewNoRun : R.string.SafeGramImportReviewNotStarted));
+         prompt.show(save == null ? null : () -> {
+--- a/TMessagesProj/src/main/res/values-ru/safegram.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram.xml
+@@ -96,7 +96,7 @@
+     <string name="SafeGramV3ReplyBackgroundOff">Использовать простой фон ответов</string>
+     <string name="SafeGramHooksTitle">Разрешения хуков</string>
+     <string name="SafeGramHooksRemove">Удалить набор подсказок</string>
+-    <string name="SafeGramHooksConfirm">Импортировать набор без разрешений? Он заменит прежний набор и отзовёт его разрешения. Включить допустимое действие можно в разделе «Плагины и защита».</string>
++    <string name="SafeGramHooksConfirm">После импорта все действия будут выключены. Чтобы включить отдельное действие, откройте «Плагины и защита».</string>
+     <string name="SafeGramHookLabelChats">Список чатов</string>
+     <string name="SafeGramHookHintChats">Открой нужный чат или воспользуйся поиском сверху.</string>
+     <string name="SafeGramHookLabelChat">Переписка</string>
+@@ -237,7 +237,7 @@
+     <string name="SafeGramDraftPlainOnly">Это действие доступно только для обычного текста без форматирования. Сначала закончи ввод с клавиатуры.</string>
+     <string name="SafeGramVisualControlsTitle">Оформление и поведение</string>
+     <string name="SafeGramAbilityControl">Настроить: %1$s</string>
+-    <string name="SafeGramAbilityImport">Набор будет добавлен без разрешений. Включить нужные действия можно отдельно в настройках плагинов.</string>
++    <string name="SafeGramAbilityImport">После импорта все разрешения будут выключены. Нужные действия можно включить по отдельности в настройках плагинов.</string>
+     <string name="SafeGramAbilityRemove">Удалить набор из этого раздела</string>
+     <string name="SafeGramAbilityReopen">Настройка сохранена. Если изменение не видно, открой экран заново или перезапусти SafeGram.</string>
+     <string name="SafeGramAbilityOn">Включить</string>
+--- a/TMessagesProj/src/main/res/values-ru/safegram_import_review.xml
++++ b/TMessagesProj/src/main/res/values-ru/safegram_import_review.xml
+@@ -7,6 +7,7 @@
+     <string name="SafeGramImportOnlySave">Только сохранить файл</string>
+     <string name="SafeGramImportReviewNotStarted">Файл пока не запускался. Сохранение копии не запускает и не устанавливает файл и не даёт ему разрешений.</string>
+     <string name="SafeGramImportRunTitle">Изолированный запуск: %1$s</string>
++    <string name="SafeGramImportReviewDigest">Контрольная сумма файла (SHA-256)</string>
+     <string name="SafeGramImportReviewFile">Выбранный файл</string>
+     <string name="SafeGramImportReviewRunOnce">Запустить один раз в изоляции</string>
+     <string name="SafeGramImportReviewPreviewOnce">Открыть изолированный предпросмотр</string>
+--- a/TMessagesProj/src/main/res/values/safegram.xml
++++ b/TMessagesProj/src/main/res/values/safegram.xml
+@@ -96,7 +96,7 @@
+     <string name="SafeGramV3ReplyBackgroundOff">Use a plain reply background</string>
+     <string name="SafeGramHooksTitle">Hook permissions</string>
+     <string name="SafeGramHooksRemove">Remove hint preset</string>
+-    <string name="SafeGramHooksConfirm">Import this preset with all actions off? It replaces the previous preset and revokes its permissions. To enable an allowed action, open Plugins and Protection.</string>
++    <string name="SafeGramHooksConfirm">All actions will be off after import. To enable an action individually, open Plugins and Protection.</string>
+     <string name="SafeGramHookLabelChats">Chat list</string>
+     <string name="SafeGramHookHintChats">Browse your conversations or search from the top.</string>
+     <string name="SafeGramHookLabelChat">Conversation</string>
+@@ -237,7 +237,7 @@
+     <string name="SafeGramDraftPlainOnly">This action needs plain text without formatting. Finish typing with the keyboard first.</string>
+     <string name="SafeGramVisualControlsTitle">Appearance and behavior</string>
+     <string name="SafeGramAbilityControl">Configure: %1$s</string>
+-    <string name="SafeGramAbilityImport">The pack is added with no grants. Enable actions individually in plugin settings.</string>
++    <string name="SafeGramAbilityImport">All permissions will be off after import. Enable individual actions in plugin settings.</string>
+     <string name="SafeGramAbilityRemove">Remove pack from this section</string>
+     <string name="SafeGramAbilityReopen">Preference saved. Reopen the screen or restart SafeGram if the change is not visible.</string>
+     <string name="SafeGramAbilityOn">Enable</string>
+--- a/TMessagesProj/src/main/res/values/safegram_import_review.xml
++++ b/TMessagesProj/src/main/res/values/safegram_import_review.xml
+@@ -7,6 +7,7 @@
+     <string name="SafeGramImportOnlySave">Save file only</string>
+     <string name="SafeGramImportReviewNotStarted">Nothing has started. Saving a copy does not launch or install it and does not grant access.</string>
+     <string name="SafeGramImportRunTitle">Isolated run: %1$s</string>
++    <string name="SafeGramImportReviewDigest">File checksum (SHA-256)</string>
+     <string name="SafeGramImportReviewFile">Selected file</string>
+     <string name="SafeGramImportReviewRunOnce">Run once in isolation</string>
+     <string name="SafeGramImportReviewPreviewOnce">Open isolated preview</string>
+--- a/Tools/safegram/grant-storage-report-test/SafeGrantStorageReportTest.java
++++ b/Tools/safegram/grant-storage-report-test/SafeGrantStorageReportTest.java
+@@ -76,7 +76,16 @@
+         check(SafeGrantReporting.support(app, Pack.SCREENS).enabled == 1, "64-bit hook grant retained");
+         screens.edit().putInt("configured", 3).putInt("enabled", 1).apply();
+         check(SafeGrantReporting.support(app, Pack.SCREENS).requested == 2
+-                && SafeGrantReporting.support(app, Pack.SCREENS).enabled == 1, "valid legacy int mask supported");
++                && SafeGrantReporting.support(app, Pack.SCREENS).enabled == 0, "old declaration retained, old int grant ignored");
++        var legacy = SafeHookUi.snapshot(app);
++        check(legacy.configured == 3 && legacy.enabled == 0 && !legacy.isEnabled(app, SafeHookPolicy.Event.CHATS),
++                "pre-upgrade automatic grants cannot activate hooks");
++        check(legacy.setEnabled(app, SafeHookPolicy.Event.CHAT, true), "granting one declared hook is still possible");
++        check(SafeHookUi.enabled(app) == SafeHookPolicy.Event.CHAT.bit && !legacy.isCurrent(app),
++                "explicit update grants only the selected hook");
++        check(SafeGrantReporting.support(app, Pack.SCREENS).enabled == 1
++                && SafeHookUi.snapshot(app).enabled == SafeHookPolicy.Event.CHAT.bit,
++                "support report agrees with effective grants after reconfirmation");
+         screens.edit().putInt("configured", 1 << 15).apply();
+         readIssue(app, Pack.SCREENS, Quality.UNKNOWN_IDS,
+                 SafePackPrivacyReview.Status.UNKNOWN_IDS, SafeGramSupportSummary.Status.UNKNOWN_IDS);

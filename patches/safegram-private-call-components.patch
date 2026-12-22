@@ -1,0 +1,16 @@
+--- a/TMessagesProj/src/main/AndroidManifest.xml
++++ b/TMessagesProj/src/main/AndroidManifest.xml
+@@ -347,11 +347,13 @@
+             android:windowSoftInputMode="adjustResize|stateHidden">
+         </activity>
+         <activity android:name="org.telegram.ui.VoIPPermissionActivity"
++                  android:exported="false"
+                   android:configChanges="keyboard|keyboardHidden|orientation|screenSize|uiMode"
+                   android:taskAffinity="${applicationId}.voip"
+                   android:excludeFromRecents="true"
+                 android:theme="@style/Theme.TMessages.Transparent"/>
+         <activity android:name="org.telegram.ui.VoIPFeedbackActivity"
++                  android:exported="false"
+                   android:configChanges="keyboard|keyboardHidden|orientation|screenSize|uiMode"
+ 				  android:taskAffinity="${applicationId}.voip_feedback"
+                   android:excludeFromRecents="true"

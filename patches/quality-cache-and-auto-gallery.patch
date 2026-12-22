@@ -1,0 +1,56 @@
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/ImageLoader.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/ImageLoader.java
+@@ -740,6 +740,15 @@
+         }
+     }
+ 
++    // Quality thumbnails are derived previews. Without a message parent at every call site
++    // their privacy cannot be inferred. Always regenerate them in the app's internal cache.
++    static File qualityThumbnailFile(File internalCache, int dc, long documentId) {
++        if (internalCache == null) {
++            return null; // do not resolve relative to the process directory
++        }
++        return new File(internalCache, "q_" + dc + "_" + documentId + ".jpg");
++    }
++
+     private class ThumbGenerateTask implements Runnable {
+ 
+         private File originalPath;
+@@ -768,8 +777,8 @@
+                     return;
+                 }
+                 final String key = "q_" + info.parentDocument.dc_id + "_" + info.parentDocument.id;
+-                File thumbFile = new File(FileLoader.getDirectory(FileLoader.MEDIA_DIR_CACHE), key + ".jpg");
+-                if (thumbFile.exists() || !originalPath.exists()) {
++                File thumbFile = qualityThumbnailFile(FileLoader.getInternalCacheDir(), info.parentDocument.dc_id, info.parentDocument.id);
++                if (thumbFile == null || thumbFile.exists() || !originalPath.exists()) {
+                     removeTask();
+                     return;
+                 }
+@@ -3098,8 +3107,8 @@
+                     }
+                     if (parentDocument != null) {
+                         if (finalIsNeedsQualityThumb) {
+-                            cacheFile = new File(FileLoader.getDirectory(FileLoader.MEDIA_DIR_CACHE), "q_" + parentDocument.dc_id + "_" + parentDocument.id + ".jpg");
+-                            if (!cacheFile.exists()) {
++                            cacheFile = qualityThumbnailFile(FileLoader.getInternalCacheDir(), parentDocument.dc_id, parentDocument.id);
++                            if (cacheFile == null || !cacheFile.exists()) {
+                                 cacheFile = null;
+                             } else {
+                                 cacheFileExists = true;
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/SaveToGallerySettingsHelper.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/SaveToGallerySettingsHelper.java
+@@ -59,6 +59,13 @@
+     }
+ 
+     public static boolean needSave(int flag, FilePathDatabase.FileMeta metaData, MessageObject messageObject, int currentAccount) {
++        // A completed download can arrive with only dialog metadata (no MessageObject).
++        // Automatic gallery publication must never treat an encrypted chat as a normal DM.
++        if (metaData == null || DialogObject.isEncryptedDialog(metaData.dialogId)
++                || (messageObject != null && (messageObject.isSecret()
++                || DialogObject.isEncryptedDialog(messageObject.getDialogId())))) {
++            return false;
++        }
+         SharedSettings settings;
+         if (flag == SharedConfig.SAVE_TO_GALLERY_FLAG_PEER) {
+             settings = user;

@@ -1,0 +1,81 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/PermissionRequest.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/PermissionRequest.java
+index 745487f..b10a68b 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/PermissionRequest.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/PermissionRequest.java
+@@ -36,6 +36,11 @@ public class PermissionRequest {
+     }
+ 
+     public static void ensureEitherPermission(int iconResId, int stringResId, String[] checkPermissions, String[] requestPermissions, Utilities.Callback<Boolean> whenDone) {
++        ensureEitherPermission(iconResId, () -> LocaleController.getString(stringResId), checkPermissions, requestPermissions, whenDone);
++    }
++
++    /** Resolve fork-owned permission copy in its own locale catalog, only if the dialog is shown. */
++    public static void ensureEitherPermission(int iconResId, Utilities.Callback0Return<String> rationale, String[] checkPermissions, String[] requestPermissions, Utilities.Callback<Boolean> whenDone) {
+         Activity _activity = LaunchActivity.instance;
+         if (_activity == null) _activity = AndroidUtilities.findActivity(ApplicationLoader.applicationContext);
+         if (_activity == null) return;
+@@ -63,7 +68,7 @@ public class PermissionRequest {
+             if (needsPermissionRationale) {
+                 new AlertDialog.Builder(activity, null)
+                     .setTopAnimation(iconResId, AlertsCreator.PERMISSIONS_REQUEST_TOP_ICON_SIZE, false, Theme.getColor(Theme.key_dialogTopBackground)).setTopBackgroundColorKey(Theme.key_dialogTopBackground, null)
+-                    .setMessage(AndroidUtilities.replaceTags(LocaleController.getString(stringResId)))
++                    .setMessage(AndroidUtilities.replaceTags(rationale.run()))
+                     .setPositiveButton(LocaleController.getString(R.string.PermissionOpenSettings), (dialogInterface, i) -> {
+                         try {
+                             Intent intent = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Stories/recorder/Weather.java b/TMessagesProj/src/main/java/org/telegram/ui/Stories/recorder/Weather.java
+index 653965d..6d343c7 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Stories/recorder/Weather.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Stories/recorder/Weather.java
+@@ -572,7 +572,8 @@ public class Weather {
+         }
+ 
+         requestingLocation = true;
+-        PermissionRequest.ensureEitherPermission(R.raw.permission_request_location, R.string.safegram_weather_location_needed,
++        PermissionRequest.ensureEitherPermission(R.raw.permission_request_location,
++            () -> io.safegram.SafeGramStrings.text(R.string.safegram_weather_location_needed),
+             new String[] { Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION },
+             new String[] { Manifest.permission.ACCESS_COARSE_LOCATION }, granted -> {
+ 
+diff --git a/Tools/safegram/weather-rationale-test/check.py b/Tools/safegram/weather-rationale-test/check.py
+new file mode 100644
+index 0000000..c2c3f17
+--- /dev/null
++++ b/Tools/safegram/weather-rationale-test/check.py
+@@ -0,0 +1,36 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-3.0-or-later
++"""Source contract for weather permission copy; does not launch Android."""
++from pathlib import Path
++import re
++import sys
++import xml.etree.ElementTree as ET
++
++root = Path(sys.argv[1]).resolve() if sys.argv[1:] else Path(__file__).resolve().parents[3]
++main = root / "TMessagesProj/src/main"
++java = main / "java"
++key = "safegram_weather_location_needed"
++
++def require(ok, message):
++    if not ok:
++        raise SystemExit(message)
++
++for qualifiers in ("values", "values-ru"):
++    xml = ET.parse(main / "res" / qualifiers / "safegram_brand_storage.xml")
++    matches = xml.findall(f"string[@name='{key}']")
++    require(len(matches) == 1 and "SafeGram" in (matches[0].text or ""),
++            f"missing {qualifiers} weather permission rationale")
++
++weather = (java / "org/telegram/ui/Stories/recorder/Weather.java").read_text()
++dialog = (java / "org/telegram/ui/Components/PermissionRequest.java").read_text()
++require(re.search(
++    r"PermissionRequest\.ensureEitherPermission\(R\.raw\.permission_request_location,\s*"
++    r"\(\)\s*->\s*(?:io\.safegram\.)?SafeGramStrings\.text\(R\.string\."
++    + key + r"\)\s*,", weather),
++    "weather dialog must resolve the packaged string in the selected application language")
++require(re.search(r"setMessage\(AndroidUtilities\.replaceTags\(rationale\.run\(\)\)\)", dialog),
++        "permission dialog must use its supplied rationale")
++require(re.search(r"ensureEitherPermission\(iconResId,\s*\(\)\s*->\s*"
++                  r"LocaleController\.getString\(stringResId\)", dialog),
++        "existing Telegram permission strings must use the Telegram catalog")
++print("Weather rationale source contract passed (default + ru, fork + Telegram routing).")
