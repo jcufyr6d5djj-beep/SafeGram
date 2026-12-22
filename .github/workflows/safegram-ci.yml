@@ -61,6 +61,10 @@ jobs:
           CATALOG_ID: ${{ vars.SAFEGRAM_PLUGIN_CHANNEL_ID }}
         run: |
           set -euo pipefail
+          APP_ID="${APP_ID#"${APP_ID%%[![:space:]]*}"}"
+          APP_ID="${APP_ID%"${APP_ID##*[![:space:]]}"}"
+          APP_HASH="${APP_HASH#"${APP_HASH%%[![:space:]]*}"}"
+          APP_HASH="${APP_HASH%"${APP_HASH##*[![:space:]]}"}"
           if [[ ! "$APP_ID" =~ ^[1-9][0-9]{0,9}$ || ! "$APP_HASH" =~ ^[0-9a-fA-F]{32}$ ]]; then
             echo 'Set TELEGRAM_APP_ID and TELEGRAM_APP_HASH in repository Actions secrets.' >&2
             exit 1
